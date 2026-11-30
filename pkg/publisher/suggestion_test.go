@@ -211,3 +211,12 @@ func TestMultiLineSuggestionNeverCollapsesToOneLine(t *testing.T) {
 		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
 	}
 }
+
+func TestCommentWithTwoSuggestionsPostsBothAsPlainCode(t *testing.T) {
+	finding := routesFinding()
+	finding.Comment = routesSuggestion + "\n\nAlso:\n\n```suggestion\n-    oldCall()\n```"
+	got := postOne(t, finding, linesFrom(220, 249))
+	if got.StartLine != 0 || strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}

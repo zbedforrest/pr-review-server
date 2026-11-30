@@ -13,10 +13,15 @@ import (
 // source window or leaves the lines a review comment may target
 // (commentable, or the finding's diff hunk when that is nil).
 func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end int, ok bool) {
-	m := suggestionFenceRe.FindStringSubmatch(commentText(f))
-	if m == nil {
+	fences := suggestionFenceRe.FindAllStringSubmatch(commentText(f), -1)
+	switch len(fences) {
+	case 0:
 		return f.Line, f.Line, true
+	case 1:
+	default:
+		return 0, 0, false
 	}
+	m := fences[0]
 	suggested := strings.Split(m[1], "\n")
 	if looksLikeDiff(m[1]) {
 		return 0, 0, false

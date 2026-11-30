@@ -19,9 +19,9 @@
 
 {{define "finding-verify"}}{{if .Detail.VerifyCondition}}<p><strong>How to verify:</strong> {{.Detail.VerifyCondition | markdownInline}}. Expected: {{.Detail.VerifyExpected | markdownInline}}.</p>{{end}}{{end}}
 
-{{define "finding-suggestion"}}{{if .}}
-<div class="finding-suggestion"><div class="finding-suggestion-label">Suggested change</div><pre><code>{{.}}</code></pre></div>
-{{end}}{{end}}
+{{define "finding-suggestion"}}
+<div class="finding-suggestion"><div class="finding-suggestion-label">Suggested change</div>{{if .}}<pre><code>{{.}}</code></pre>{{else}}<div class="finding-suggestion-empty">Deletes the commented lines.</div>{{end}}</div>
+{{end}}
 
 {{define "finding-body"}}{{if .DisplayBody}}
 <div class="finding-display"><div class="finding-display-title">{{.DisplayTitle | markdownInline}}</div>{{.DisplayBody | markdownify}}</div>{{range .Suggestions}}{{template "finding-suggestion" .}}{{end}}

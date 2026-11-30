@@ -51,3 +51,9 @@ func TestReportShowsEverySuggestionBlock(t *testing.T) {
 	assert.Contains(t, report, "<code>firstFix()</code>")
 	assert.Contains(t, report, "<code>secondFix()</code>")
 }
+
+func TestReportShowsAnEmptySuggestionAsADeletion(t *testing.T) {
+	report := reportWith(t, types.LineComment{FilePath: "a.go", LineNumber: 2, Importance: "MEDIUM", CommentBody: "Remove it.\n\n```suggestion\n```"})
+
+	assert.Contains(t, report, `<div class="finding-suggestion-empty">Deletes the commented lines.</div>`)
+}
