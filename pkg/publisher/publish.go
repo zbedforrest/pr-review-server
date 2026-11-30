@@ -359,7 +359,8 @@ func (p *Publisher) postInline(ctx context.Context, r Round, sel Selection, prio
 	}
 	inputs := make([]ReviewCommentInput, 0, len(sel.Inline))
 	for _, f := range sel.Inline {
-		inputs = append(inputs, ReviewCommentInput{Path: f.File, Line: f.Line, Body: renderInline(f, r.sourceTag(f.ID), r.AgentLinkBase, r.BadgeBaseURL, r.SettleFooter, r.LegacyTitles, r.LegacyClamp)})
+		start, line, posted := anchorInline(f, r.Commentable[f.File])
+		inputs = append(inputs, ReviewCommentInput{Path: f.File, Line: line, StartLine: start, Body: renderInline(posted, r.sourceTag(f.ID), r.AgentLinkBase, r.BadgeBaseURL, r.SettleFooter, r.LegacyTitles, r.LegacyClamp)})
 	}
 	reviewID, commentIDs, err := p.GH.CreateReview(ctx, r.Owner, r.Repo, r.Number, r.HeadSHA, "", inputs)
 	if err != nil {

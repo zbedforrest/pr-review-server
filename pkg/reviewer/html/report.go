@@ -94,7 +94,10 @@ type CommentView struct {
 	// the original body; empty when no rewrite ran.
 	DisplayTitle string
 	DisplayBody  string
-	Detail       FindingDetail
+	// Suggestion is the code of the finding's suggestion block, lifted out
+	// of CommentBody so it shows where GitHub shows it.
+	Suggestion string
+	Detail     FindingDetail
 	// AlsoCovers titles the first-pass claims folded into this finding.
 	AlsoCovers []string
 	// HeldReason says why the publisher keeps this finding off the PR.
@@ -476,8 +479,9 @@ func findingGroup(provenance string) (group, pill, class string) {
 }
 
 var (
-	verdictLineRe    = regexp.MustCompile(`(?i)^[\s*_#>-]*verdict:`)
-	suggestionsParRe = regexp.MustCompile(`(?i)^[\s*_#>-]*suggestions?:`)
+	verdictLineRe     = regexp.MustCompile(`(?i)^[\s*_#>-]*verdict:`)
+	suggestionFenceRe = regexp.MustCompile("(?s)```suggestion[ \t]*\n(.*?)\n?```")
+	suggestionsParRe  = regexp.MustCompile(`(?i)^[\s*_#>-]*suggestions?:`)
 	// The label with its leading list/emphasis marks and any emphasis that
 	// closed right after it ("**Suggestions:** rest").
 	suggestionsLabelRe = regexp.MustCompile(`(?i)^[\s#>-]*([*_]*)suggestions?:\s*([*_]*)\s*`)
@@ -1589,7 +1593,16 @@ func generateReport(in ReportInput) (string, error) {
 			Counter:     counters[i],
 			Total:       totalComments,
 		}
-		view.CommentBody = refs.markdown(payload.StripProvenanceNote(comment.CommentBody))
+		body := payload.StripProvenanceNote(comment.CommentBody)
+		if m := suggestionFenceRe.FindStringSubmatch(body); m != nil {
+			view.Suggestion = m[1]
+			marker := ""
+			if displayOf(comment) != nil {
+				marker = "*(suggested change above)*"
+			}
+			body = suggestionFenceRe.ReplaceAllString(body, marker)
+		}
+		view.CommentBody = refs.markdown(strings.TrimSpace(body))
 		if d := displayOf(comment); d != nil {
 			view.DisplayTitle, view.DisplayBody = strings.TrimSpace(d.Title), refs.markdown(strings.TrimSpace(d.Body))
 		}

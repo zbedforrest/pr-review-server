@@ -19,12 +19,16 @@
 
 {{define "finding-verify"}}{{if .Detail.VerifyCondition}}<p><strong>How to verify:</strong> {{.Detail.VerifyCondition | markdownInline}}. Expected: {{.Detail.VerifyExpected | markdownInline}}.</p>{{end}}{{end}}
 
+{{define "finding-suggestion"}}{{if .}}
+<div class="finding-suggestion"><div class="finding-suggestion-label">Suggested change</div><pre><code>{{.}}</code></pre></div>
+{{end}}{{end}}
+
 {{define "finding-body"}}{{if .DisplayBody}}
-<div class="finding-display"><div class="finding-display-title">{{.DisplayTitle | markdownInline}}</div>{{.DisplayBody | markdownify}}</div>
+<div class="finding-display"><div class="finding-display-title">{{.DisplayTitle | markdownInline}}</div>{{.DisplayBody | markdownify}}</div>{{template "finding-suggestion" .Suggestion}}
 <details class="finding-reasoning"><summary>Reasoning and how to verify</summary>
 {{template "finding-detail-line" .Detail.Impact}}{{.CommentBody | markdownify}}{{template "finding-detail-line" .Detail.Uncertainty}}{{template "finding-verify" .}}
 </details>
-{{else}}{{.CommentBody | markdownify}}{{if .HasDetail}}
+{{else}}{{.CommentBody | markdownify}}{{template "finding-suggestion" .Suggestion}}{{if .HasDetail}}
 <details class="finding-reasoning"><summary>Impact and how to verify</summary>
 {{template "finding-detail-line" .Detail.Impact}}{{template "finding-detail-line" .Detail.Uncertainty}}{{template "finding-verify" .}}
 </details>

@@ -945,3 +945,13 @@ func parseHunkHeader(line string) (newStart, newCount int, ok bool) {
 	}
 	return s, c, true
 }
+
+// HunkNewRange is the post-image start line and line count of a hunk
+// returned by HunkForLine.
+func HunkNewRange(hunk string) (newStart, newCount int, ok bool) {
+	header, _, _ := strings.Cut(hunk, "\n")
+	if !strings.HasPrefix(header, "@@") {
+		return 0, 0, false
+	}
+	return parseHunkHeader(header)
+}

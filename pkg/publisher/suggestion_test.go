@@ -1,0 +1,156 @@
+package publisher
+
+import (
+	"strings"
+	"testing"
+
+	"pr-review-server/pkg/reviewer/payload"
+)
+
+const routesSuggestion = "Add the GET route.\n\n```suggestion\n      \"routes\": [\n        \"GET /admin/v1/journeys\",\n        \"POST /admin/entries\",\n        \"POST /admin/v1/journeys\"\n      ],\n```"
+
+func routesFinding() payload.Finding {
+	x := f("r1", "medium", "flows.json", 233, routesSuggestion)
+	x.SourceBefore = []string{`    {`, `      "name": "list filters",`, `      "routes": [`}
+	x.SourceAfter = []string{`        "POST /admin/entries",`, `        "POST /admin/v1/journeys"`, `      ],`, `      "tests": ["TestAdminAPI_ListFilters"]`, `    },`}
+	x.DiffHunk = "@@ -220,10 +220,30 @@\n context"
+	return x
+}
+
+func linesFrom(from, to int) map[int]bool {
+	lines := map[int]bool{}
+	for line := from; line <= to; line++ {
+		lines[line] = true
+	}
+	return lines
+}
+
+func postOne(t *testing.T, finding payload.Finding, commentable map[int]bool) ReviewCommentInput {
+	t.Helper()
+	gh, ledger := newFakeGitHub(), newFakeLedger()
+	publishRound(t, gh, ledger, Round{
+		Owner: "acme", Repo: "example", Number: 7, HeadSHA: "sha-1", RoundNumber: 1,
+		Findings:    []payload.Finding{f("sum", "unknown", "SUMMARY", 0, "Narrative."), finding},
+		Commentable: map[string]map[int]bool{finding.File: commentable},
+	})
+	if len(gh.reviews) != 1 || len(gh.reviews[0].comments) != 1 {
+		t.Fatalf("reviews = %+v, want one inline comment", gh.reviews)
+	}
+	return gh.reviews[0].comments[0]
+}
+
+func TestMultiLineSuggestionAnchorsTheLinesItReplaces(t *testing.T) {
+	got := postOne(t, routesFinding(), linesFrom(220, 249))
+	if got.StartLine != 233 || got.Line != 236 {
+		t.Errorf("anchor = %d..%d, want 233..236", got.StartLine, got.Line)
+	}
+	if !strings.Contains(got.Body, "```suggestion\n") {
+		t.Errorf("body lost its suggestion block:\n%s", got.Body)
+	}
+}
+
+func TestSuggestionLeavingCommentableLinesPostsAsPlainCode(t *testing.T) {
+	got := postOne(t, routesFinding(), linesFrom(230, 234))
+	if got.StartLine != 0 || got.Line != 233 {
+		t.Errorf("anchor = %d..%d, want the finding's own line 233", got.StartLine, got.Line)
+	}
+	if strings.Contains(got.Body, "```suggestion") || !strings.Contains(got.Body, "```\n      \"routes\": [") {
+		t.Errorf("want the code as a plain block:\n%s", got.Body)
+	}
+}
+
+func TestSuggestionWithoutSourceWindowPostsAsPlainCode(t *testing.T) {
+	finding := routesFinding()
+	finding.SourceBefore, finding.SourceAfter = nil, nil
+	got := postOne(t, finding, linesFrom(220, 249))
+	if got.StartLine != 0 || strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("anchor start %d, body:\n%s", got.StartLine, got.Body)
+	}
+}
+
+func TestSuggestionRangeFallsBackToTheHunkWithoutCommentableLines(t *testing.T) {
+	start, end, ok := suggestionRange(routesFinding(), nil)
+	if !ok || start != 233 || end != 236 {
+		t.Errorf("range = %d..%d ok=%v, want 233..236 inside hunk 220..249", start, end, ok)
+	}
+	outside := routesFinding()
+	outside.DiffHunk = "@@ -220,10 +220,15 @@\n context"
+	if _, _, ok := suggestionRange(outside, nil); ok {
+		t.Errorf("a range past the hunk end (234) must not be accepted")
+	}
+}
+
+func TestSingleLineSuggestionKeepsItsLine(t *testing.T) {
+	finding := f("s1", "medium", "a.go", 10, "Use the constant.\n\n```suggestion\n\treturn limit\n```")
+	got := postOne(t, finding, linesFrom(1, 20))
+	if got.StartLine != 0 || got.Line != 10 || !strings.Contains(got.Body, "```suggestion\n\treturn limit\n```") {
+		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}
+
+func TestSuggestionStartingAboveTheCitedLineAnchorsFromItsFirstLine(t *testing.T) {
+	finding := routesFinding()
+	finding.Line = 234
+	finding.SourceBefore = append(finding.SourceBefore, finding.SourceAfter[0])
+	finding.SourceAfter = finding.SourceAfter[1:]
+	got := postOne(t, finding, linesFrom(220, 249))
+	if got.StartLine != 233 || got.Line != 236 {
+		t.Errorf("anchor = %d..%d, want 233..236", got.StartLine, got.Line)
+	}
+}
+
+func TestSuggestionThatOnlyAddsLinesReplacesItsAnchorLine(t *testing.T) {
+	finding := routesFinding()
+	finding.Comment = "Add a check.\n\n```suggestion\n      \"routes\": [\n        \"GET /admin/v1/health\",\n```"
+	got := postOne(t, finding, linesFrom(220, 249))
+	if got.StartLine != 0 || got.Line != 233 || !strings.Contains(got.Body, "```suggestion\n") {
+		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}
+
+func TestSuggestionWrittenAsADiffPostsAsADiffBlock(t *testing.T) {
+	finding := routesFinding()
+	finding.Comment = "Swap the call.\n\n```suggestion\n-\tn, ok := next(x)\n+\tn, ok := nextLive(x)\n \treturn n\n```"
+	got := postOne(t, finding, linesFrom(220, 249))
+	if strings.Contains(got.Body, "```suggestion") || !strings.Contains(got.Body, "```diff\n-\tn, ok := next(x)") {
+		t.Errorf("body:\n%s", got.Body)
+	}
+}
+
+func TestSuggestionEndingInABraceSkipsAnInnerCloser(t *testing.T) {
+	finding := f("b1", "medium", "row.scss", 53, "Drop the svg rule.\n\n```suggestion\n&:has(> svg:only-child) {\n    flex: 0 0 auto;\n}\n```")
+	finding.SourceBefore = []string{"&:has(> svg:only-child) {"}
+	finding.SourceAfter = []string{"    flex: 1 1 24px;", "", "    svg {", "        min-width: 0;", "    }", "}", ".next {"}
+	got := postOne(t, finding, linesFrom(40, 70))
+	if got.StartLine != 53 || got.Line != 59 {
+		t.Errorf("anchor = %d..%d, want 53..59 so the outer brace is replaced", got.StartLine, got.Line)
+	}
+}
+
+func TestSuggestionWhoseFirstLineIsNotInTheFilePostsAsPlainCode(t *testing.T) {
+	finding := routesFinding()
+	finding.Comment = "Guard it.\n\n```suggestion\nif len(routes) == 0 {\n        \"POST /admin/v1/journeys\"\n      ],\n```"
+	got := postOne(t, finding, linesFrom(220, 249))
+	if got.StartLine != 0 || strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}
+
+func TestSuggestionThatLostItsIndentationPostsAsPlainCode(t *testing.T) {
+	finding := routesFinding()
+	finding.Comment = "Add the route.\n\n```suggestion\n\"routes\": [\n  \"GET /admin/v1/journeys\",\n],\n```"
+	got := postOne(t, finding, linesFrom(220, 249))
+	if got.StartLine != 0 || strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}
+
+func TestMarkdownListSuggestionIsNotMistakenForADiff(t *testing.T) {
+	finding := f("md", "medium", "rfc.md", 185, "Name the PRs.\n\n```suggestion\n- Whether configuration PRs may merge without review; the RFC\n  decides that.\n```")
+	finding.SourceBefore = []string{"- Whether bump PRs may merge without review; the RFC"}
+	finding.SourceAfter = []string{"  decides that.", ""}
+	got := postOne(t, finding, linesFrom(180, 190))
+	if got.StartLine != 185 || got.Line != 186 || !strings.Contains(got.Body, "```suggestion\n") {
+		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}
