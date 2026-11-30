@@ -83,6 +83,7 @@ func TestSuggestionRangeFallsBackToTheHunkWithoutCommentableLines(t *testing.T) 
 
 func TestSingleLineSuggestionKeepsItsLine(t *testing.T) {
 	finding := f("s1", "medium", "a.go", 10, "Use the constant.\n\n```suggestion\n\treturn limit\n```")
+	finding.SourceBefore = []string{"\treturn 100"}
 	got := postOne(t, finding, linesFrom(1, 20))
 	if got.StartLine != 0 || got.Line != 10 || !strings.Contains(got.Body, "```suggestion\n\treturn limit\n```") {
 		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
@@ -316,5 +317,23 @@ func TestSuggestionWithAnAmbiguousStartPostsAsPlainCode(t *testing.T) {
 func TestDeletionDiffWithAContextLineIsADiff(t *testing.T) {
 	if !looksLikeDiff("- old\n keep") || looksLikeDiff("- item\n  continued") {
 		t.Error("want a one-space context line to mark a diff and a two-space continuation a list")
+	}
+}
+
+func TestOneLineSuggestionWithoutSourcePostsAsPlainCode(t *testing.T) {
+	finding := f("s2", "medium", "a.go", 10, "Use the constant.\n\n```suggestion\n\treturn limit\n```")
+	got := postOne(t, finding, linesFrom(1, 20))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("body:\n%s", got.Body)
+	}
+}
+
+func TestSuggestionWithTwoBalancedEndsPostsAsPlainCode(t *testing.T) {
+	finding := f("e2", "medium", "a.go", 1, "Expand it.\n\n```suggestion\nif x {\n\ta()\n\tb()\n\tc()\n}\n```")
+	finding.SourceBefore = []string{"if x {"}
+	finding.SourceAfter = []string{"}", "if y {", "\tz()", "}"}
+	got := postOne(t, finding, linesFrom(1, 20))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
 	}
 }

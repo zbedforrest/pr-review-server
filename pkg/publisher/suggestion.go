@@ -31,14 +31,14 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 	}
 	if len(suggested) == 1 {
 		n := len(f.SourceBefore)
-		if n > 0 && bracketDepth(f.SourceBefore[n-1:]) != bracketDepth(suggested) {
+		if n == 0 || bracketDepth(f.SourceBefore[n-1:]) != bracketDepth(suggested) {
 			return 0, 0, false
 		}
-		if n > 0 && strings.TrimSpace(suggested[0]) != "" && indent(f.SourceBefore[n-1]) != indent(suggested[0]) {
+		if strings.TrimSpace(suggested[0]) != "" && indent(f.SourceBefore[n-1]) != indent(suggested[0]) {
 			return 0, 0, false
 		}
 		// "- x" on a line that was not a list item is a deletion written as diff.
-		if strings.HasPrefix(suggested[0], "- ") && (n == 0 || !strings.HasPrefix(strings.TrimSpace(f.SourceBefore[n-1]), "- ")) {
+		if strings.HasPrefix(suggested[0], "- ") && !strings.HasPrefix(strings.TrimSpace(f.SourceBefore[n-1]), "- ") {
 			return 0, 0, false
 		}
 		return f.Line, f.Line, true
@@ -57,7 +57,7 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 	if start == 0 {
 		return 0, 0, false
 	}
-	for line := f.Line - len(suggested) + 1; line <= f.Line; line++ {
+	for line := first; line <= f.Line; line++ {
 		if line != start && source[line] == strings.TrimSpace(suggested[0]) {
 			return 0, 0, false
 		}
@@ -81,7 +81,18 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 		}
 		return bracketDepth(replaced) == bracketDepth(suggested)
 	}
-	end = closestMatch(source, strings.TrimSpace(suggested[len(suggested)-1]), start+1, f.Line+len(f.SourceAfter), start+len(suggested)-1, balanced)
+	last := strings.TrimSpace(suggested[len(suggested)-1])
+	ends := 0
+	for line := start + 1; line <= f.Line+len(f.SourceAfter); line++ {
+		if source[line] == last && last != "" && balanced(line) {
+			ends++
+		}
+	}
+	// Two balanced ends mean adjacent blocks; either could be the target.
+	if ends != 1 {
+		return 0, 0, false
+	}
+	end = closestMatch(source, last, start+1, f.Line+len(f.SourceAfter), start+len(suggested)-1, balanced)
 	if end == 0 || end < f.Line || !targetable(f, commentable, start, end) {
 		return 0, 0, false
 	}
