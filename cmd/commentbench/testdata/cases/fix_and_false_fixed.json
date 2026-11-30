@@ -490,7 +490,7 @@
    {
     "round": 1,
     "new": 1,
-    "still_open": 1,
+    "still_open": 0,
     "fixed": 1,
     "gold": true
    },

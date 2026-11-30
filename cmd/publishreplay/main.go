@@ -30,6 +30,7 @@ import (
 func main() {
 	dumpsDir := flag.String("dumps", "", "directory of PR dumps (*.json)")
 	sidecarsDir := flag.String("sidecars", "", "sidecar cache directory")
+	flag.StringVar(&summaryDir, "summaries", "", "write each round's summary body here")
 	limit := flag.Int("limit", 0, "replay at most this many PRs (0 = all)")
 	prFilter := flag.String("pr", "", "replay one PR, as repo#number or owner/repo#number")
 	csvPath := flag.String("csv", "", "write the per-PR CSV here")

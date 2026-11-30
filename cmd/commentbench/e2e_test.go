@@ -145,7 +145,7 @@ func TestE2E_FixCommitCountsAndAbsenceDoesNot(t *testing.T) {
 	assertPosted(t, run, 0, "api/handler.go:2:d4d4d4d4d4d4", "api/limits.go:6:e5e5e5e5e5e5")
 	assertReply(t, run, 211, ActionConcede)
 	assertPosted(t, run, 1, "api/handler_test.go:1:f6f6f6f6f6f6")
-	assertSince(t, run, 1, "1 new · 1 still open · 1 fixed")
+	assertSince(t, run, 1, "1 new · 0 still open · 1 fixed")
 	assertReply(t, run, 212, ActionConcede)
 
 	assertPosted(t, run, 2)

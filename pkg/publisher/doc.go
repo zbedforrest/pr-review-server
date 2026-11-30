@@ -93,10 +93,10 @@
 //
 //	state                        present  same head  hunk changed  result
 //	open                         yes      any        any           still open; LastSeenSHA = head; Line = cited line; severity clamp (below)
-//	open                         no       yes        n/a           still open, untouched
+//	open                         no       yes        n/a           open, untouched, not listed
 //	open                         no       no         yes           fixed: thread resolved with no reply (Policy.ResolveNotes adds "Not seen at <sha7>")
-//	open                         no       no         unknown       still open, untouched, nothing posted; counted in Report.HunksUnknown and logged once when the compare had no hunks at all
-//	open                         no       no         no            still open, untouched, nothing posted
+//	open                         no       no         unknown       open, untouched, not listed, nothing posted; counted in Report.HunksUnknown and logged once when the compare had no hunks at all
+//	open                         no       no         no            open, untouched, not listed, nothing posted
 //	fixed / resolved (legacy)    yes      any        any           reopened: open, LastSeenSHA = head, one reply "Back at <sha7>" in its thread, thread unresolved, never a new root
 //	fixed (conceded, see below)  no       no         any           counted as fixed once; Rounds = this round
 //	fixed / resolved             no       any        any           untouched
@@ -242,11 +242,13 @@
 // does not retry it. Every thread change runs inside the publish gate, since
 // both callers are reached only for authors publish_enabled_authors admits.
 //
-// Counts. "Since last review" is the number of records that transitioned:
-// new (shown findings with no row), still open (rows that end the round
-// open, including reopened ones and absent rows no change could have
-// fixed), fixed (rows flipped to fixed this round). Hash-set differences
-// are not used.
+// Counts. "Since last review" counts what the summary lists: new (shown
+// findings with no row), still open (shown findings whose row ends the round
+// open, reopened ones included), fixed (rows flipped to fixed this round,
+// named in a folded list). An open row the round did not report is neither
+// listed nor counted. Its thread stays open. An open row whose thread someone
+// resolved on GitHub is dismissed and neither listed nor counted, unless the
+// round finds it fixed. Hash-set differences are not used.
 //
 // Memory columns. New rows store the raw agent prose (CommentText), the
 // contract's finding kind (FindingKind) and the sorted subject names

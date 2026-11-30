@@ -52,7 +52,7 @@ func TestLedger_AbsentFindingOutsideTheChangedHunksStaysOpen(t *testing.T) {
 	gone := absentRound("sha-2", previewFile, 100)
 	gone.Changes = hunked(previewFile, Hunk{3, 7, 3, 6}, Hunk{113, 9, 112, 7})
 	rep := publishThreads(t, gh, ledger, gone)
-	if rep.Fixed != 0 || rep.StillOpen != 1 || rep.ThreadsResolved != 0 || rep.ThreadReplies != 0 {
+	if rep.Fixed != 0 || rep.StillOpen != 0 || rep.ThreadsResolved != 0 || rep.ThreadReplies != 0 {
 		t.Fatalf("a change elsewhere in the file is not a fix: %+v", rep)
 	}
 	if got := gh.repliesTo(1001); len(got) != 0 {
@@ -61,7 +61,7 @@ func TestLedger_AbsentFindingOutsideTheChangedHunksStaysOpen(t *testing.T) {
 	if row := ledger.rows[fid(previewFile, 100, previewText)]; row.State != db.PublishedStateOpen || row.LastSeenSHA != "sha-1" {
 		t.Fatalf("row = %+v", row)
 	}
-	if !strings.Contains(gh.issueEdits[501], "0 new · 1 still open · 0 fixed") {
+	if !strings.Contains(gh.issueEdits[501], "0 new · 0 still open · 0 fixed") {
 		t.Fatalf("summary:\n%s", gh.issueEdits[501])
 	}
 }
@@ -99,7 +99,7 @@ func TestLedger_AbsentFindingWhoseFilePatchIsMissingStaysOpen(t *testing.T) {
 	gone.Changes = func(string) (ChangeSet, bool) {
 		return ChangeSet{Files: map[string]bool{previewFile: true}, Hunks: map[string][]Hunk{"other.go": {{1, 2, 1, 2}}}}, true
 	}
-	if rep := publishThreads(t, gh, ledger, gone); rep.Fixed != 0 || rep.StillOpen != 1 {
+	if rep := publishThreads(t, gh, ledger, gone); rep.Fixed != 0 || rep.StillOpen != 0 {
 		t.Fatalf("a file whose patch the compare did not carry cannot prove a fix: %+v", rep)
 	}
 }
@@ -422,7 +422,7 @@ func TestLedger_AbsentFindingWithoutAnyHunksStaysOpen(t *testing.T) {
 		return ChangeSet{Files: map[string]bool{previewFile: true}}, true
 	}
 	rep := publishThreads(t, gh, ledger, gone)
-	if rep.Fixed != 0 || rep.StillOpen != 1 || rep.HunksUnknown != 1 || rep.ThreadsResolved != 0 {
+	if rep.Fixed != 0 || rep.StillOpen != 0 || rep.HunksUnknown != 1 || rep.ThreadsResolved != 0 {
 		t.Fatalf("a file change without hunks proves nothing: %+v", rep)
 	}
 	if got := gh.repliesTo(1001); len(got) != 0 {

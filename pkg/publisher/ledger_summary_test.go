@@ -1,0 +1,111 @@
+package publisher
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"pr-review-server/db"
+	"pr-review-server/pkg/reviewer/types"
+)
+
+func secondRound(r Round, head string) Round {
+	r.HeadSHA, r.RoundNumber = head, 0
+	return r
+}
+
+func TestThreadResolvedOnGitHubIsSettledInsteadOfListedAsHeld(t *testing.T) {
+	gh, ledger := newFakeThreadGitHub(), newFakeLedger()
+	publishThreads(t, gh, ledger, withoutCriticalAndOffHunk(ledgerRoundOne()))
+	gh.resolved[threadNode(ledger.get(db.PublishedKindFinding, m1ID).CommentID)] = true
+
+	r2 := secondRound(withM1(withoutCriticalAndOffHunk(ledgerRoundOne()), verified(f(m1ID, "medium", "b.go", 20, "Medium thing."), types.VerifyHold, true)), "sha-2")
+	r2.Changes = changed("b.go")
+	rep := publishThreads(t, gh, ledger, r2)
+
+	summary := gh.issueEdits[501]
+	if strings.Contains(summary, unbackedMarker) || strings.Contains(summary, "Medium thing") {
+		t.Fatalf("a thread resolved on GitHub is still listed:\n%s", summary)
+	}
+	if rep.SettledOnGitHub != 1 || rep.StillOpen != 0 {
+		t.Fatalf("report = %+v", rep)
+	}
+	if row := ledger.get(db.PublishedKindFinding, m1ID); row.State != db.PublishedStateDismissed {
+		t.Fatalf("m1 = %+v, want dismissed so the point is not raised again", row)
+	}
+}
+
+func TestThreadResolvedOnGitHubSettlesAFindingStillReported(t *testing.T) {
+	gh, ledger := newFakeThreadGitHub(), newFakeLedger()
+	publishThreads(t, gh, ledger, ledgerRoundOne())
+	gh.resolved[threadNode(ledger.get(db.PublishedKindFinding, c1ID).CommentID)] = true
+
+	rep := publishThreads(t, gh, ledger, secondRound(ledgerRoundOne(), "sha-2"))
+
+	if summary := gh.issueEdits[501]; strings.Contains(summary, "Critical thing") || !strings.Contains(summary, "Medium thing") {
+		t.Fatalf("summary:\n%s", summary)
+	}
+	if rep.SettledOnGitHub != 1 || rep.StillOpen != 2 || len(gh.resolves) != 0 {
+		t.Fatalf("report = %+v resolves=%v", rep, gh.resolves)
+	}
+}
+
+func TestFixedCountNamesWhatWasFixed(t *testing.T) {
+	gh, ledger := newFakeGitHub(), newFakeLedger()
+	publishRound(t, gh, ledger, ledgerRoundOne())
+
+	r2 := summaryOnly("sha-2")
+	r2.Changes = changed("b.go")
+	publishRound(t, gh, ledger, r2)
+
+	summary := gh.issueEdits[501]
+	if !strings.Contains(summary, "· 1 fixed") || !strings.Contains(summary, "<details><summary>1 fixed since last review</summary>") {
+		t.Fatalf("summary:\n%s", summary)
+	}
+	fixed := summary[strings.Index(summary, "fixed since last review"):]
+	if !strings.Contains(fixed, "Medium thing") || !strings.Contains(fixed, "#discussion_r1002") {
+		t.Fatalf("the fixed list does not name the fixed point and its thread:\n%s", fixed)
+	}
+}
+
+func TestStillOpenCountsOnlyTheListedFindings(t *testing.T) {
+	gh, ledger := newFakeGitHub(), newFakeLedger()
+	publishRound(t, gh, ledger, ledgerRoundOne())
+
+	r2 := secondRound(withoutCriticalAndOffHunk(ledgerRoundOne()), "sha-2")
+	publishRound(t, gh, ledger, r2)
+
+	summary := gh.issueEdits[501]
+	main, _, _ := strings.Cut(summary, "<details>")
+	listed := strings.Count(main, "\n- ")
+	if !strings.Contains(summary, "0 new · 1 still open · 0 fixed") || listed != 1 {
+		t.Fatalf("want one listed and one counted, got %d bullets:\n%s", listed, summary)
+	}
+	if row := ledger.get(db.PublishedKindFinding, c1ID); row.State != db.PublishedStateOpen {
+		t.Fatalf("the unlisted finding's row must stay open: %+v", row)
+	}
+}
+
+func TestRefreshKeepsTheFixedList(t *testing.T) {
+	gh, ledger := newFakeGitHub(), newFakeLedger()
+	publishRound(t, gh, ledger, ledgerRoundOne())
+	r2 := summaryOnly("sha-2")
+	r2.Changes = changed("b.go")
+	publishRound(t, gh, ledger, r2)
+	posted := gh.issueEdits[501]
+	gh.existingIssueComments = []IssueComment{{ID: 501, Body: posted}}
+	delete(gh.issueEdits, 501)
+
+	p := &Publisher{GH: gh, Ledger: ledger, Policy: testPolicy()}
+	refresh := summaryOnly("")
+	refresh.RoundNumber, refresh.Previous = 0, nil
+	if err := p.RefreshSummary(context.Background(), refresh); err != nil {
+		t.Fatal(err)
+	}
+	if body, edited := gh.issueEdits[501]; edited && !strings.Contains(body, "1 fixed since last review") {
+		t.Fatalf("refresh dropped the fixed list:\n%s", body)
+	}
+	if !strings.Contains(posted, "1 fixed since last review") {
+		t.Fatalf("round summary lacks the fixed list:\n%s", posted)
+	}
+}

@@ -156,7 +156,7 @@ func TestPriorID_PlacedFindingIsNotRematchedByText(t *testing.T) {
 	r := priorIDRound("sha-2", m2ID)
 	r.Findings = r.Findings[:3]
 	rep := publishRound(t, gh, ledger, r)
-	if rep.InlinePosted != 1 || rep.StillOpen != 3 {
+	if rep.InlinePosted != 1 || rep.StillOpen != 2 {
 		t.Fatalf("report = %+v", rep)
 	}
 	if row := ledger.rows[m2ID]; row.LastSeenSHA != "sha-2" || row.CommentID == 0 {

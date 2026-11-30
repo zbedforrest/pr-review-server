@@ -103,6 +103,9 @@ type Report struct {
 	ThreadsResolved       int
 	ThreadsUnresolved     int
 	ThreadResolveFailures int
+	// SettledOnGitHub counts open findings whose thread someone resolved on
+	// GitHub, which the round settled instead of listing.
+	SettledOnGitHub int
 	// ExternalMatched counts the findings this round matched to another
 	// reviewer's root instead of posting; ExternalReplies the delta replies
 	// posted under those roots, ExternalReplyFailures the ones GitHub
@@ -524,7 +527,8 @@ func (p *Publisher) RefreshSummary(ctx context.Context, r Round) error {
 	// listed until a round withdraws it.
 	r.Findings = append(r.Findings, sortedFindings(refuted)...)
 	d := r.ledgerTransitions()
-	d.Fixed = fixed
+	r.fixedRows = fixedInRound(r.Previous, r.RoundNumber)
+	d.Fixed = max(fixed, len(r.fixedRows))
 	r.transitions = &d
 	body := RenderSummary(r, Selection{})
 	if RenderHygieneEnabled() && sameBody(body, current) {
@@ -698,4 +702,16 @@ func withoutConceded(findings []payload.Finding, previous []db.PublishedFinding)
 
 func isNotFound(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "404")
+}
+
+// fixedInRound are the finding rows a round moved to fixed, by a fix or by a
+// concession the round recorded.
+func fixedInRound(rows []db.PublishedFinding, round int) []db.PublishedFinding {
+	var out []db.PublishedFinding
+	for _, row := range rows {
+		if row.State == db.PublishedStateFixed && row.Rounds == round && round > 0 && isFindingRow(&row) {
+			out = append(out, row)
+		}
+	}
+	return out
 }
