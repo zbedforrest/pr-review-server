@@ -22,7 +22,12 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 		return 0, 0, false
 	}
 	if len(suggested) == 1 {
-		if n := len(f.SourceBefore); n > 0 && bracketDepth(f.SourceBefore[n-1:]) != bracketDepth(suggested) {
+		n := len(f.SourceBefore)
+		if n > 0 && bracketDepth(f.SourceBefore[n-1:]) != bracketDepth(suggested) {
+			return 0, 0, false
+		}
+		// "- x" on a line that was not a list item is a deletion written as diff.
+		if strings.HasPrefix(suggested[0], "- ") && (n == 0 || !strings.HasPrefix(strings.TrimSpace(f.SourceBefore[n-1]), "- ")) {
 			return 0, 0, false
 		}
 		return f.Line, f.Line, true
@@ -57,7 +62,7 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 		}
 		return bracketDepth(replaced) == bracketDepth(suggested)
 	}
-	end = closestMatch(source, strings.TrimSpace(suggested[len(suggested)-1]), max(start, f.Line), f.Line+len(f.SourceAfter), start+len(suggested)-1, balanced)
+	end = closestMatch(source, strings.TrimSpace(suggested[len(suggested)-1]), max(start+1, f.Line), f.Line+len(f.SourceAfter), start+len(suggested)-1, balanced)
 	if end == 0 || !targetable(f, commentable, start, end) {
 		return 0, 0, false
 	}

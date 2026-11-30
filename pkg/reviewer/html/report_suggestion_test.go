@@ -42,3 +42,12 @@ func TestReportShowsTheSuggestionAfterACommentWithoutRewrite(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(report, "&#34;GET /a&#34;,"))
 	assert.NotContains(t, report, "suggested change above")
 }
+
+func TestReportShowsEverySuggestionBlock(t *testing.T) {
+	body := "Two fixes.\r\n\r\n```suggestion\r\nfirstFix()\r\n```\r\n\r\nAnd:\n\n```suggestion\nsecondFix()\n```"
+	report := reportWith(t, types.LineComment{FilePath: "a.go", LineNumber: 2, Importance: "MEDIUM", CommentBody: body})
+
+	assert.Equal(t, 2, strings.Count(report, `<div class="finding-suggestion-label">Suggested change</div>`))
+	assert.Contains(t, report, "<code>firstFix()</code>")
+	assert.Contains(t, report, "<code>secondFix()</code>")
+}

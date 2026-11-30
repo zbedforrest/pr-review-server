@@ -192,3 +192,22 @@ func TestMarkdownListSuggestionIsNotMistakenForADiff(t *testing.T) {
 		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
 	}
 }
+
+func TestIndentedDeletionLineIsNotPostedAsASuggestion(t *testing.T) {
+	finding := f("d1", "medium", "a.go", 10, "Drop the call.\n\n```suggestion\n-    oldCall()\n```")
+	finding.SourceBefore = []string{"    oldCall()"}
+	got := postOne(t, finding, linesFrom(1, 20))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("body:\n%s", got.Body)
+	}
+}
+
+func TestMultiLineSuggestionNeverCollapsesToOneLine(t *testing.T) {
+	finding := f("e1", "medium", "a.go", 10, "Wrap it.\n\n```suggestion\nfoo()\nnew1()\nfoo()\n```")
+	finding.SourceBefore = []string{"foo()"}
+	finding.SourceAfter = []string{"old1()", "old2()"}
+	got := postOne(t, finding, linesFrom(1, 20))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}
