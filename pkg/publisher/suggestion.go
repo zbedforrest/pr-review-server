@@ -63,8 +63,14 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 	if indent(raw[start]) != indent(suggested[0]) {
 		return 0, 0, false
 	}
+	if strings.HasPrefix(suggested[0], "- ") && !strings.HasPrefix(source[start], "- ") {
+		return 0, 0, false
+	}
+	// Without brackets the depth check proves nothing, so only a line for
+	// line replacement is trusted.
+	bracketed := strings.ContainsAny(m[1], "{}[]()")
 	balanced := func(line int) bool {
-		if edited && line-start+1 != len(suggested) {
+		if (edited || !bracketed) && line-start+1 != len(suggested) {
 			return false
 		}
 		replaced := make([]string, 0, line-start+1)

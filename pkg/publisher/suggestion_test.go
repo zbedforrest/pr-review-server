@@ -266,3 +266,23 @@ func TestBackticksInsideSuggestedCodeDoNotCloseTheBlock(t *testing.T) {
 		t.Errorf("block cut short:\n%s", got.Body)
 	}
 }
+
+func TestBracketFreeSuggestionIsNotStretchedToARepeatedLine(t *testing.T) {
+	finding := f("p1", "medium", "doc.md", 10, "Tighten it.\n\n```suggestion\nIntro\nnew paragraph\nConclusion\n```")
+	finding.SourceBefore = []string{"Intro"}
+	finding.SourceAfter = []string{"old paragraph", "", "Next section", "Conclusion"}
+	got := postOne(t, finding, linesFrom(1, 30))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("a bracket-free block must be replaced line for line; got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}
+
+func TestMultiLineDeletionWrittenAsAListIsNotASuggestion(t *testing.T) {
+	finding := f("p2", "medium", "a.py", 10, "Drop the call.\n\n```suggestion\n- oldCall()\n keep()\n```")
+	finding.SourceBefore = []string{"oldCall()"}
+	finding.SourceAfter = []string{"keep()"}
+	got := postOne(t, finding, linesFrom(1, 30))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("body:\n%s", got.Body)
+	}
+}
