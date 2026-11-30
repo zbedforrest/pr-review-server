@@ -14,10 +14,12 @@ type ReviewThreadInfo struct {
 	RootCommentID int64
 	Resolved      bool
 	Outdated      bool
+	// ResolvedByUser is set when a person, not an app, resolved the thread.
+	ResolvedByUser bool
 }
 
 const (
-	listReviewThreadsQuery  = `query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$after){nodes{id isResolved isOutdated comments(first:1){nodes{fullDatabaseId}}} pageInfo{hasNextPage endCursor}}}}}`
+	listReviewThreadsQuery  = `query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$after){nodes{id isResolved isOutdated resolvedBy{__typename} comments(first:1){nodes{fullDatabaseId}}} pageInfo{hasNextPage endCursor}}}}}`
 	resolveThreadMutation   = `mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}`
 	unresolveThreadMutation = `mutation($id:ID!){unresolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}`
 )
@@ -54,6 +56,9 @@ func (c *Client) ListReviewThreads(ctx context.Context, owner, repo string, numb
 							ID       string `json:"id"`
 							Resolved bool   `json:"isResolved"`
 							Outdated bool   `json:"isOutdated"`
+							By       *struct {
+								Type string `json:"__typename"`
+							} `json:"resolvedBy"`
 							Comments struct {
 								Nodes []struct {
 									ID threadDatabaseID `json:"fullDatabaseId"`
@@ -75,6 +80,7 @@ func (c *Client) ListReviewThreads(ctx context.Context, owner, repo string, numb
 		conn := data.Repository.PullRequest.Threads
 		for _, node := range conn.Nodes {
 			info := ReviewThreadInfo{NodeID: node.ID, Resolved: node.Resolved, Outdated: node.Outdated}
+			info.ResolvedByUser = node.Resolved && node.By != nil && node.By.Type == "User"
 			if len(node.Comments.Nodes) > 0 {
 				info.RootCommentID = int64(node.Comments.Nodes[0].ID)
 			}

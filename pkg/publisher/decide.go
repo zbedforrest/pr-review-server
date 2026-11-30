@@ -472,6 +472,9 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 		case concededSinceLastRound(row, isPresent, lastPublished, r.HeadSHA):
 			d.Fixed++
 			next := *row
+			if filled, ok := backfilled(row, r.PriorComments[id]); ok {
+				next = *filled
+			}
 			next.Rounds = r.RoundNumber
 			writes = append(writes, pending{row: &next})
 		case fixedState(row.State) && isPresent:
@@ -497,11 +500,21 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 			}
 		}
 	}
+	// A retry of a round that already wrote its fixes finds them in the
+	// ledger rather than among this attempt's transitions.
+	fixedNow := map[string]db.PublishedFinding{}
+	for _, row := range fixedInRound(r.Previous, r.RoundNumber) {
+		fixedNow[row.Fingerprint] = row
+	}
 	for _, w := range writes {
 		if w.row.State == db.PublishedStateFixed && w.row.Rounds == r.RoundNumber && isFindingRow(w.row) {
-			r.fixedRows = append(r.fixedRows, *w.row)
+			fixedNow[w.row.Fingerprint] = *w.row
 		}
 	}
+	for _, row := range fixedNow {
+		r.fixedRows = append(r.fixedRows, row)
+	}
+	d.Fixed = len(r.fixedRows)
 	rep.StillOpen, rep.Fixed = d.StillOpen, d.Fixed
 	rep.Confidence = r.confidence()
 
@@ -1231,16 +1244,15 @@ func roundDecisions(handed []string, originalIDs map[string]string, r Round, hel
 	return d
 }
 
-// resolvedOnGitHub reports whether someone on the PR resolved the open row's
-// thread. PRism resolves only rows it moves out of open, and a row it once
-// fixed carries that round (a failed unresolve after a return would leave its
-// thread resolved), so only a never-fixed row is read as a human resolution.
+// resolvedOnGitHub reports whether a person resolved the open row's thread
+// on GitHub. A thread PRism resolved itself (a fix, a concession, or a
+// return whose unresolve failed) never settles the point.
 func resolvedOnGitHub(ctx context.Context, threads *threadIndex, row *db.PublishedFinding) bool {
-	if row.CommentID == 0 || row.Kind != db.PublishedKindFinding || row.Rounds != 0 {
+	if row.CommentID == 0 || row.Kind != db.PublishedKindFinding {
 		return false
 	}
 	t, listed := threads.lookup(ctx, row.CommentID)
-	return listed && t.Resolved
+	return listed && t.Resolved && t.ResolvedByUser
 }
 
 func withoutID(findings []payload.Finding, id string) []payload.Finding {

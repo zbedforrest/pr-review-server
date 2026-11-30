@@ -18,7 +18,7 @@ func secondRound(r Round, head string) Round {
 func TestThreadResolvedOnGitHubIsSettledInsteadOfListedAsHeld(t *testing.T) {
 	gh, ledger := newFakeThreadGitHub(), newFakeLedger()
 	publishThreads(t, gh, ledger, withoutCriticalAndOffHunk(ledgerRoundOne()))
-	gh.resolved[threadNode(ledger.get(db.PublishedKindFinding, m1ID).CommentID)] = true
+	gh.resolveAsUser(threadNode(ledger.get(db.PublishedKindFinding, m1ID).CommentID))
 
 	r2 := secondRound(withM1(withoutCriticalAndOffHunk(ledgerRoundOne()), verified(f(m1ID, "medium", "b.go", 20, "Medium thing."), types.VerifyHold, true)), "sha-2")
 	r2.Changes = changed("b.go")
@@ -39,7 +39,7 @@ func TestThreadResolvedOnGitHubIsSettledInsteadOfListedAsHeld(t *testing.T) {
 func TestThreadResolvedOnGitHubSettlesAFindingStillReported(t *testing.T) {
 	gh, ledger := newFakeThreadGitHub(), newFakeLedger()
 	publishThreads(t, gh, ledger, ledgerRoundOne())
-	gh.resolved[threadNode(ledger.get(db.PublishedKindFinding, c1ID).CommentID)] = true
+	gh.resolveAsUser(threadNode(ledger.get(db.PublishedKindFinding, c1ID).CommentID))
 
 	rep := publishThreads(t, gh, ledger, secondRound(ledgerRoundOne(), "sha-2"))
 
@@ -111,16 +111,14 @@ func TestRefreshKeepsTheFixedList(t *testing.T) {
 	}
 }
 
-func TestThreadPRismResolvedForAFixIsNotReadAsAHumanSettlement(t *testing.T) {
+func TestThreadPRismResolvedIsNotReadAsAHumanSettlement(t *testing.T) {
 	gh, ledger := newFakeThreadGitHub(), newFakeLedger()
 	publishThreads(t, gh, ledger, ledgerRoundOne())
-	row := ledger.get(db.PublishedKindFinding, c1ID)
-	row.State, row.Rounds = db.PublishedStateOpen, 2
-	gh.resolved[threadNode(row.CommentID)] = true
+	gh.resolved[threadNode(ledger.get(db.PublishedKindFinding, c1ID).CommentID)] = true
 
 	rep := publishThreads(t, gh, ledger, secondRound(ledgerRoundOne(), "sha-3"))
 	if rep.SettledOnGitHub != 0 || ledger.get(db.PublishedKindFinding, c1ID).State == db.PublishedStateDismissed {
-		t.Fatalf("a returned finding whose unresolve failed was dismissed: %+v", rep)
+		t.Fatalf("a thread an app resolved settled a reported finding: %+v", rep)
 	}
 }
 
@@ -129,7 +127,7 @@ func TestThreadResolvedOnGitHubSettlesEvenWhenTheScopeGuardBlocksFixes(t *testin
 	r1 := ledgerRoundOne()
 	r1.Scope = &payload.ReviewScope{MergeBase: "mb-1"}
 	publishThreads(t, gh, ledger, r1)
-	gh.resolved[threadNode(ledger.get(db.PublishedKindFinding, c1ID).CommentID)] = true
+	gh.resolveAsUser(threadNode(ledger.get(db.PublishedKindFinding, c1ID).CommentID))
 
 	r2 := summaryOnly("sha-2")
 	r2.Scope = &payload.ReviewScope{MergeBase: "mb-2"}
