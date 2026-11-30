@@ -648,7 +648,7 @@ var kindLabels = map[string]string{
 	"description_drift":   "Description drift",
 }
 
-var suggestionFenceRe = regexp.MustCompile("(?s)```suggestion\n(.*?)\n```")
+var suggestionFenceRe = regexp.MustCompile("(?s)```suggestion[ \t]*\r?\n(.*?)\r?\n```")
 
 // headline is the bold line of an inline comment: the kind label when the
 // contract carries an effect sentence, then the finding's title cut to fit.

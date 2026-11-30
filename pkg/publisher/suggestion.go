@@ -22,6 +22,9 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 		return 0, 0, false
 	}
 	if len(suggested) == 1 {
+		if n := len(f.SourceBefore); n > 0 && bracketDepth(f.SourceBefore[n-1:]) != bracketDepth(suggested) {
+			return 0, 0, false
+		}
 		return f.Line, f.Line, true
 	}
 	if len(f.SourceBefore) == 0 {
@@ -55,33 +58,10 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 		return bracketDepth(replaced) == bracketDepth(suggested)
 	}
 	end = closestMatch(source, strings.TrimSpace(suggested[len(suggested)-1]), max(start, f.Line), f.Line+len(f.SourceAfter), start+len(suggested)-1, balanced)
-	if end == 0 && insertsAfter(source, start, suggested) {
-		end = start
-	}
 	if end == 0 || !targetable(f, commentable, start, end) {
 		return 0, 0, false
 	}
 	return start, end, true
-}
-
-// insertsAfter reports whether the suggestion keeps line start and only adds
-// lines after it, so replacing that one line applies it.
-func insertsAfter(source map[int]string, start int, suggested []string) bool {
-	if source[start] != strings.TrimSpace(suggested[0]) {
-		return false
-	}
-	existing := map[string]bool{}
-	for line, text := range source {
-		if line > start && text != "" {
-			existing[text] = true
-		}
-	}
-	for _, added := range suggested[1:] {
-		if existing[strings.TrimSpace(added)] {
-			return false
-		}
-	}
-	return true
 }
 
 // targetable reports whether every line in [start, end] can carry a review
@@ -125,44 +105,52 @@ func distance(a, b int) int {
 	return a - b
 }
 
-// anchorInline is where a finding's inline comment goes and the finding as it
-// should render there. A suggestion whose replaced range is unknown is posted
-// as a plain code block: the code still shows but cannot be committed onto
-// the wrong lines.
-func anchorInline(f payload.Finding, commentable map[int]bool) (startLine, line int, posted payload.Finding) {
+// anchorInline is the line range a finding's inline comment goes on.
+// placed is false when the finding has a suggestion whose replaced range is
+// unknown; its rendered body must then go through demoteSuggestions.
+func anchorInline(f payload.Finding, commentable map[int]bool) (startLine, line int, placed bool) {
 	start, end, ok := suggestionRange(f, commentable)
-	if !ok {
-		f.Comment = suggestionFenceRe.ReplaceAllStringFunc(f.Comment, func(fence string) string {
-			code := suggestionFenceRe.FindStringSubmatch(fence)[1]
-			if looksLikeDiff(code) {
-				return "```diff\n" + code + "\n```"
-			}
-			return "```\n" + code + "\n```"
-		})
-		return 0, f.Line, f
+	switch {
+	case !ok:
+		return 0, f.Line, false
+	case start == end:
+		return 0, end, true
 	}
-	if start == end {
-		return 0, end, f
-	}
-	return start, end, f
+	return start, end, true
 }
 
-// looksLikeDiff reports whether a suggestion body was written as diff lines
-// (every line prefixed by +, - or a space, at least one by +; a markdown
-// list alone is "-" and space). Committed, those prefixes would land in the
-// file.
+// demoteSuggestions turns the suggestion blocks of a rendered comment into
+// plain code blocks (diff blocks when written as diff lines): the code still
+// shows where the suggestion would, but cannot be committed onto the wrong
+// lines.
+func demoteSuggestions(body string) string {
+	return suggestionFenceRe.ReplaceAllStringFunc(body, func(fence string) string {
+		code := suggestionFenceRe.FindStringSubmatch(fence)[1]
+		if looksLikeDiff(code) {
+			return "```diff\n" + code + "\n```"
+		}
+		return "```\n" + code + "\n```"
+	})
+}
+
+// looksLikeDiff reports whether a suggestion body was written as diff lines:
+// every line prefixed by +, - or a space, and at least one by + or by a -
+// not followed by a space (a markdown list alone is "- " and space).
+// Committed, those prefixes would land in the file.
 func looksLikeDiff(code string) bool {
-	added := false
+	marked := false
 	for _, line := range strings.Split(code, "\n") {
 		switch {
-		case line == "" || line[0] == '-' || line[0] == ' ':
+		case line == "" || line[0] == ' ':
 		case line[0] == '+':
-			added = true
+			marked = true
+		case line[0] == '-':
+			marked = marked || !strings.HasPrefix(line, "- ")
 		default:
 			return false
 		}
 	}
-	return added
+	return marked
 }
 
 // bracketDepth is the net count of opening over closing brackets in lines.

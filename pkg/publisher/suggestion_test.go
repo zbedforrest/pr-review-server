@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"pr-review-server/pkg/reviewer/payload"
+	"pr-review-server/pkg/reviewer/types"
 )
 
 const routesSuggestion = "Add the GET route.\n\n```suggestion\n      \"routes\": [\n        \"GET /admin/v1/journeys\",\n        \"POST /admin/entries\",\n        \"POST /admin/v1/journeys\"\n      ],\n```"
@@ -99,12 +100,49 @@ func TestSuggestionStartingAboveTheCitedLineAnchorsFromItsFirstLine(t *testing.T
 	}
 }
 
-func TestSuggestionThatOnlyAddsLinesReplacesItsAnchorLine(t *testing.T) {
+func TestSuggestionKeepingOnlyItsFirstLinePostsAsPlainCode(t *testing.T) {
 	finding := routesFinding()
-	finding.Comment = "Add a check.\n\n```suggestion\n      \"routes\": [\n        \"GET /admin/v1/health\",\n```"
+	finding.Comment = "Rename the routes.\n\n```suggestion\n      \"routes\": [\n        \"POST /admin/v2/entries\",\n        \"POST /admin/v2/journeys\"\n```"
 	got := postOne(t, finding, linesFrom(220, 249))
-	if got.StartLine != 0 || got.Line != 233 || !strings.Contains(got.Body, "```suggestion\n") {
-		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	if got.StartLine != 0 || strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("an insertion and an edit of the following lines look the same; got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}
+
+func TestDemotedSuggestionStaysInTheVisibleBody(t *testing.T) {
+	finding := routesFinding()
+	finding.SourceBefore, finding.SourceAfter = nil, nil
+	finding.Display = &types.Display{Title: "Route missing", Body: "Add the GET route."}
+	got := postOne(t, finding, linesFrom(220, 249))
+	code := strings.Index(got.Body, "```\n      \"routes\": [")
+	fold := strings.Index(got.Body, "<details>")
+	if code < 0 || fold < 0 || code > fold || strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("want the plain block above the fold:\n%s", got.Body)
+	}
+}
+
+func TestSuggestionOpenerWithTrailingSpacesIsRecognized(t *testing.T) {
+	finding := routesFinding()
+	finding.Comment = strings.Replace(routesSuggestion, "```suggestion\n", "```suggestion  \n", 1)
+	got := postOne(t, finding, linesFrom(220, 249))
+	if got.StartLine != 233 || got.Line != 236 {
+		t.Errorf("anchor = %d..%d, want 233..236", got.StartLine, got.Line)
+	}
+}
+
+func TestOneLineSuggestionCollapsingABlockPostsAsPlainCode(t *testing.T) {
+	finding := f("c1", "medium", "a.go", 10, "Return early.\n\n```suggestion\n\treturn err\n```")
+	finding.SourceBefore = []string{"\tif err != nil {"}
+	finding.SourceAfter = []string{"\t\treturn err", "\t}"}
+	got := postOne(t, finding, linesFrom(1, 20))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("body:\n%s", got.Body)
+	}
+}
+
+func TestDeletionOnlyDiffIsRecognized(t *testing.T) {
+	if !looksLikeDiff("-return nil") || looksLikeDiff("- a list item\n  continued") {
+		t.Error("want -x treated as a diff line and a markdown list not")
 	}
 }
 
