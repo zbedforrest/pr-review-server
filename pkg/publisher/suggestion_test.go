@@ -220,3 +220,12 @@ func TestCommentWithTwoSuggestionsPostsBothAsPlainCode(t *testing.T) {
 		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
 	}
 }
+
+func TestOneLineSuggestionWithDifferentIndentationPostsAsPlainCode(t *testing.T) {
+	finding := f("i1", "medium", "a.json", 10, "Add the ticket.\n\n```suggestion\n  \"ticket\": \"XO-1\",\n```")
+	finding.SourceBefore = []string{"        \"GET /admin/v1/journeys\","}
+	got := postOne(t, finding, linesFrom(1, 20))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("body:\n%s", got.Body)
+	}
+}

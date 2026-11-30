@@ -31,6 +31,9 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 		if n > 0 && bracketDepth(f.SourceBefore[n-1:]) != bracketDepth(suggested) {
 			return 0, 0, false
 		}
+		if n > 0 && strings.TrimSpace(suggested[0]) != "" && indent(f.SourceBefore[n-1]) != indent(suggested[0]) {
+			return 0, 0, false
+		}
 		// "- x" on a line that was not a list item is a deletion written as diff.
 		if strings.HasPrefix(suggested[0], "- ") && (n == 0 || !strings.HasPrefix(strings.TrimSpace(f.SourceBefore[n-1]), "- ")) {
 			return 0, 0, false
