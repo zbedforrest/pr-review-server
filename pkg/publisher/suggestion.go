@@ -54,11 +54,8 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 	}
 
 	start = closestMatch(source, strings.TrimSpace(suggested[0]), f.Line-len(suggested)+1, f.Line, f.Line, nil)
-	// An edited first line is only trusted when the block is replaced line
-	// for line, so the size pins the end.
-	edited := start == 0
-	if edited {
-		start = f.Line
+	if start == 0 {
+		return 0, 0, false
 	}
 	if indent(raw[start]) != indent(suggested[0]) {
 		return 0, 0, false
@@ -70,7 +67,7 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 	// line replacement is trusted.
 	bracketed := strings.ContainsAny(m[1], "{}[]()")
 	balanced := func(line int) bool {
-		if (edited || !bracketed) && line-start+1 != len(suggested) {
+		if !bracketed && line-start+1 != len(suggested) {
 			return false
 		}
 		replaced := make([]string, 0, line-start+1)
@@ -164,7 +161,7 @@ func demoteSuggestions(body string) string {
 // Committed, those prefixes would land in the file.
 func looksLikeDiff(code string) bool {
 	marked := false
-	for _, line := range strings.Split(code, "\n") {
+	for _, line := range strings.Split(strings.ReplaceAll(code, "\r\n", "\n"), "\n") {
 		switch {
 		case line == "" || line[0] == ' ':
 		case line[0] == '+':

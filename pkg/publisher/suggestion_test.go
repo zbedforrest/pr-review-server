@@ -184,11 +184,11 @@ func TestSuggestionThatLostItsIndentationPostsAsPlainCode(t *testing.T) {
 }
 
 func TestMarkdownListSuggestionIsNotMistakenForADiff(t *testing.T) {
-	finding := f("md", "medium", "rfc.md", 185, "Name the PRs.\n\n```suggestion\n- Whether configuration PRs may merge without review; the RFC\n  decides that.\n```")
-	finding.SourceBefore = []string{"- Whether bump PRs may merge without review; the RFC"}
-	finding.SourceAfter = []string{"  decides that.", ""}
+	finding := f("md", "medium", "rfc.md", 185, "Name the RFC.\n\n```suggestion\n- Whether bump PRs may merge without review; the\n  automerge RFC\n  decides that.\n```")
+	finding.SourceBefore = []string{"- Whether bump PRs may merge without review; the"}
+	finding.SourceAfter = []string{"  RFC", "  decides that.", ""}
 	got := postOne(t, finding, linesFrom(180, 190))
-	if got.StartLine != 185 || got.Line != 186 || !strings.Contains(got.Body, "```suggestion\n") {
+	if got.StartLine != 185 || got.Line != 187 || !strings.Contains(got.Body, "```suggestion\n") {
 		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
 	}
 }
@@ -284,5 +284,21 @@ func TestMultiLineDeletionWrittenAsAListIsNotASuggestion(t *testing.T) {
 	got := postOne(t, finding, linesFrom(1, 30))
 	if strings.Contains(got.Body, "```suggestion") {
 		t.Errorf("body:\n%s", got.Body)
+	}
+}
+
+func TestSuggestionWhoseFirstLineWasReworded(t *testing.T) {
+	finding := f("rw", "medium", "rfc.md", 185, "Name the PRs.\n\n```suggestion\n- Whether configuration PRs may merge without review; the RFC\n  decides that.\n```")
+	finding.SourceBefore = []string{"- Whether bump PRs may merge without review; the RFC"}
+	finding.SourceAfter = []string{"  decides that.", ""}
+	got := postOne(t, finding, linesFrom(180, 190))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("an unknown start must not be guessed:\n%s", got.Body)
+	}
+}
+
+func TestCRLFDiffWithABlankLineIsADiff(t *testing.T) {
+	if !looksLikeDiff("-old()\r\n\r\n+new()") {
+		t.Error("a CRLF diff with a blank line must be recognized")
 	}
 }
