@@ -22,6 +22,9 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 		return 0, 0, false
 	}
 	m := fences[0]
+	if strings.TrimSpace(m[1]) == "" {
+		return 0, 0, false
+	}
 	suggested := strings.Split(m[1], "\n")
 	if looksLikeDiff(m[1]) {
 		return 0, 0, false
@@ -70,8 +73,8 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 		}
 		return bracketDepth(replaced) == bracketDepth(suggested)
 	}
-	end = closestMatch(source, strings.TrimSpace(suggested[len(suggested)-1]), max(start+1, f.Line), f.Line+len(f.SourceAfter), start+len(suggested)-1, balanced)
-	if end == 0 || !targetable(f, commentable, start, end) {
+	end = closestMatch(source, strings.TrimSpace(suggested[len(suggested)-1]), start+1, f.Line+len(f.SourceAfter), start+len(suggested)-1, balanced)
+	if end == 0 || end < f.Line || !targetable(f, commentable, start, end) {
 		return 0, 0, false
 	}
 	return start, end, true
@@ -139,6 +142,9 @@ func anchorInline(f payload.Finding, commentable map[int]bool) (startLine, line 
 func demoteSuggestions(body string) string {
 	return suggestionFenceRe.ReplaceAllStringFunc(body, func(fence string) string {
 		code := suggestionFenceRe.FindStringSubmatch(fence)[1]
+		if strings.TrimSpace(code) == "" {
+			return "*(suggests deleting the commented line)*"
+		}
 		if looksLikeDiff(code) {
 			return "```diff\n" + code + "\n```"
 		}

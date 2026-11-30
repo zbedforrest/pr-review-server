@@ -229,3 +229,31 @@ func TestOneLineSuggestionWithDifferentIndentationPostsAsPlainCode(t *testing.T)
 		t.Errorf("body:\n%s", got.Body)
 	}
 }
+
+func TestDemotedCommentKeepsTheCodeOfEverySuggestion(t *testing.T) {
+	finding := routesFinding()
+	finding.Comment = routesSuggestion + "\n\nAlso:\n\n```suggestion\n        \"GET /admin/v1/filters\",\n```"
+	got := postOne(t, finding, linesFrom(220, 249))
+	if !strings.Contains(got.Body, "\"GET /admin/v1/journeys\",") || !strings.Contains(got.Body, "\"GET /admin/v1/filters\",") || strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("both blocks must survive as plain code:\n%s", got.Body)
+	}
+}
+
+func TestEmptySuggestionIsNotPostedAsADeletion(t *testing.T) {
+	finding := routesFinding()
+	finding.Comment = "Remove the stale route.\n\n```suggestion\n```"
+	got := postOne(t, finding, linesFrom(220, 249))
+	if strings.Contains(got.Body, "```suggestion") || !strings.Contains(got.Body, "suggests deleting the commented line") {
+		t.Errorf("body:\n%s", got.Body)
+	}
+}
+
+func TestSuggestionEndingAboveTheCitedLineIsNotStretchedToALaterBlock(t *testing.T) {
+	finding := f("u1", "medium", "a.go", 12, "Fill the block.\n\n```suggestion\nif ok {\n\tuse(x)\n\tuse(y)\n}\n```")
+	finding.SourceBefore = []string{"if ok {", "}", "log(x)", "x++"}
+	finding.SourceAfter = []string{"if ok {", "\tother()", "}"}
+	got := postOne(t, finding, linesFrom(1, 30))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}

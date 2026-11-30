@@ -39,7 +39,7 @@ func renderDisplayInline(f payload.Finding, d types.Display, sourceTag, agentLin
 			details.WriteString(impact + "\n\n")
 		}
 	}
-	if reasoning := StripFindingIDAsides(strings.TrimSpace(suggestionFenceRe.ReplaceAllString(comment, "*(suggestion above)*"))); reasoning != "" {
+	if reasoning := StripFindingIDAsides(strings.TrimSpace(markLiftedSuggestion(comment))); reasoning != "" {
 		details.WriteString(reasoning + "\n")
 	}
 	if hasContract {

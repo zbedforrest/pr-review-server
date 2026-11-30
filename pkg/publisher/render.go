@@ -648,7 +648,18 @@ var kindLabels = map[string]string{
 	"description_drift":   "Description drift",
 }
 
-var suggestionFenceRe = regexp.MustCompile("(?s)```suggestion[ \t]*\r?\n(.*?)\r?\n```")
+var suggestionFenceRe = regexp.MustCompile("(?s)```suggestion[ \t]*\r?\n(.*?)(?:\r?\n)?```")
+
+// markLiftedSuggestion replaces the first suggestion fence, the one the
+// inline comment shows above its details, with a pointer to it. Later fences
+// stay where they are so their code is not lost.
+func markLiftedSuggestion(comment string) string {
+	loc := suggestionFenceRe.FindStringIndex(comment)
+	if loc == nil {
+		return comment
+	}
+	return comment[:loc[0]] + "*(suggestion above)*" + comment[loc[1]:]
+}
 
 // headline is the bold line of an inline comment: the kind label when the
 // contract carries an effect sentence, then the finding's title cut to fit.
@@ -892,7 +903,7 @@ func impactBelowTitle(f payload.Finding, legacy, legacyClamp bool) string {
 // comment after the sentences its title used, with the suggestion fence
 // replaced and internal labels stripped.
 func reasoningAfterTitle(comment string) string {
-	return StripFindingIDAsides(strings.TrimSpace(suggestionFenceRe.ReplaceAllString(commentAfterTitle(comment), "*(suggestion above)*")))
+	return StripFindingIDAsides(strings.TrimSpace(markLiftedSuggestion(commentAfterTitle(comment))))
 }
 
 // RenderInline keeps the visible part Greptile-sized: headline, one
@@ -932,7 +943,7 @@ func renderInline(f payload.Finding, sourceTag string, agentLinkBase string, bad
 		b.WriteString("\n" + fence + "\n")
 	}
 
-	reasoning := StripFindingIDAsides(strings.TrimSpace(suggestionFenceRe.ReplaceAllString(comment, "*(suggestion above)*")))
+	reasoning := StripFindingIDAsides(strings.TrimSpace(markLiftedSuggestion(comment)))
 	if !compact {
 		// Without an impact sentence the headline came from the comment's first
 		// sentence; the rest of the comment is the only explanation, so show it.
