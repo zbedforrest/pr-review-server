@@ -215,7 +215,8 @@ type PublishedFinding struct {
 	ReviewID     int64
 	CheckRunID   int64
 	State        string
-	// Rounds counts publication rounds; meaningful on the summary row only.
+	// Rounds counts publication rounds on the summary row. On a finding row
+	// it is the round whose summary counted the row fixed, 0 if none did.
 	Rounds      int
 	PublishedAt time.Time
 	// CommentText is the agent's raw prose the row was posted with, so a later

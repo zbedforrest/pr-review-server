@@ -1109,7 +1109,7 @@ func (r Round) writeFixed(b *strings.Builder) {
 		if row.CommentID != 0 {
 			link = fmt.Sprintf("https://github.com/%s/%s/pull/%d#discussion_r%d", r.Owner, r.Repo, r.Number, row.CommentID)
 		}
-		text := r.clampBullet(firstSentence(StripRendered(row.CommentText)))
+		text := r.clampBullet(strings.TrimSpace(emphasisMarkers.Replace(StripConfidenceLabel(StripFindingIDAsides(firstSentence(StripRendered(row.CommentText)))))))
 		if text == "" {
 			text = "Earlier finding"
 		}

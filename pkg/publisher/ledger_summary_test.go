@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"pr-review-server/db"
+	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/types"
 )
 
@@ -107,5 +108,47 @@ func TestRefreshKeepsTheFixedList(t *testing.T) {
 	}
 	if !strings.Contains(posted, "1 fixed since last review") {
 		t.Fatalf("round summary lacks the fixed list:\n%s", posted)
+	}
+}
+
+func TestThreadPRismResolvedForAFixIsNotReadAsAHumanSettlement(t *testing.T) {
+	gh, ledger := newFakeThreadGitHub(), newFakeLedger()
+	publishThreads(t, gh, ledger, ledgerRoundOne())
+	row := ledger.get(db.PublishedKindFinding, c1ID)
+	row.State, row.Rounds = db.PublishedStateOpen, 2
+	gh.resolved[threadNode(row.CommentID)] = true
+
+	rep := publishThreads(t, gh, ledger, secondRound(ledgerRoundOne(), "sha-3"))
+	if rep.SettledOnGitHub != 0 || ledger.get(db.PublishedKindFinding, c1ID).State == db.PublishedStateDismissed {
+		t.Fatalf("a returned finding whose unresolve failed was dismissed: %+v", rep)
+	}
+}
+
+func TestThreadResolvedOnGitHubSettlesEvenWhenTheScopeGuardBlocksFixes(t *testing.T) {
+	gh, ledger := newFakeThreadGitHub(), newFakeLedger()
+	r1 := ledgerRoundOne()
+	r1.Scope = &payload.ReviewScope{MergeBase: "mb-1"}
+	publishThreads(t, gh, ledger, r1)
+	gh.resolved[threadNode(ledger.get(db.PublishedKindFinding, c1ID).CommentID)] = true
+
+	r2 := summaryOnly("sha-2")
+	r2.Scope = &payload.ReviewScope{MergeBase: "mb-2"}
+	rep := publishThreads(t, gh, ledger, r2)
+	if rep.SettledOnGitHub != 1 || ledger.get(db.PublishedKindFinding, c1ID).State != db.PublishedStateDismissed {
+		t.Fatalf("report = %+v", rep)
+	}
+}
+
+func TestFixedListNamesARowWrittenBeforeCommentTextExisted(t *testing.T) {
+	gh, ledger := newFakeThreadGitHub(), newFakeLedger()
+	publishThreads(t, gh, ledger, ledgerRoundOne())
+	ledger.get(db.PublishedKindFinding, m1ID).CommentText = ""
+
+	r2 := summaryOnly("sha-2")
+	r2.Changes = changed("b.go")
+	r2.PriorComments = map[string]PriorComment{m1ID: {Line: 20, Text: "**[MEDIUM] Medium thing.** More detail."}}
+	publishThreads(t, gh, ledger, r2)
+	if summary := gh.issueEdits[501]; strings.Contains(summary, "Earlier finding") || !strings.Contains(summary, "Medium thing") {
+		t.Fatalf("summary:\n%s", summary)
 	}
 }

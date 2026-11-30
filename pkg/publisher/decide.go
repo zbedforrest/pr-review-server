@@ -347,6 +347,13 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 			// the summary stops listing it and it is not raised again.
 			log.Printf("[PUBLISH] %s/%s#%d: thread of %s was resolved on GitHub, settled", r.Owner, r.Repo, r.Number, id)
 			r.Findings = withoutID(r.Findings, id)
+			kept := notes[:0]
+			for _, n := range notes {
+				if n.commentID != row.CommentID {
+					kept = append(kept, n)
+				}
+			}
+			notes = kept
 			next := *row
 			next.State = db.PublishedStateDismissed
 			next.LastSeenSHA = r.HeadSHA
@@ -414,6 +421,9 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 		case row.State == db.PublishedStateOpen:
 			file, _ := payload.FingerprintParts(id)
 			if guard.blocksFix(file) {
+				if resolvedOnGitHub(ctx, threads, row) {
+					settle()
+				}
 				// The round cannot tell whether the point is fixed, so it is
 				// neither fixed nor counted as still open.
 				continue
@@ -428,6 +438,9 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 			if fixed {
 				d.Fixed++
 				next := *row
+				if filled, ok := backfilled(row, r.PriorComments[id]); ok {
+					next = *filled
+				}
 				next.State = db.PublishedStateFixed
 				next.Rounds = r.RoundNumber
 				writes = append(writes, pending{row: &next, thread: resolveThread})
@@ -1218,11 +1231,12 @@ func roundDecisions(handed []string, originalIDs map[string]string, r Round, hel
 	return d
 }
 
-// resolvedOnGitHub reports whether the open row's thread is resolved on
-// GitHub. PRism resolves only rows it moves out of open, so an open row
-// under a resolved thread was resolved by someone on the PR.
+// resolvedOnGitHub reports whether someone on the PR resolved the open row's
+// thread. PRism resolves only rows it moves out of open, and a row it once
+// fixed carries that round (a failed unresolve after a return would leave its
+// thread resolved), so only a never-fixed row is read as a human resolution.
 func resolvedOnGitHub(ctx context.Context, threads *threadIndex, row *db.PublishedFinding) bool {
-	if row.CommentID == 0 || row.Kind != db.PublishedKindFinding {
+	if row.CommentID == 0 || row.Kind != db.PublishedKindFinding || row.Rounds != 0 {
 		return false
 	}
 	t, listed := threads.lookup(ctx, row.CommentID)
