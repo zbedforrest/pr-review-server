@@ -648,7 +648,7 @@ var kindLabels = map[string]string{
 	"description_drift":   "Description drift",
 }
 
-var suggestionFenceRe = regexp.MustCompile("(?s)```suggestion[ \t]*\r?\n(.*?)(?:\r?\n)?```")
+var suggestionFenceRe = regexp.MustCompile("(?s)```suggestion[ \t]*\r?\n(?:(.*?)\r?\n)?```")
 
 // markLiftedSuggestion replaces the first suggestion fence, the one the
 // inline comment shows above its details, with a pointer to it. Later fences

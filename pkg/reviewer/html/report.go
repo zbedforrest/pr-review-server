@@ -480,7 +480,7 @@ func findingGroup(provenance string) (group, pill, class string) {
 
 var (
 	verdictLineRe     = regexp.MustCompile(`(?i)^[\s*_#>-]*verdict:`)
-	suggestionFenceRe = regexp.MustCompile("(?s)```suggestion[ \t]*\r?\n(.*?)(?:\r?\n)?```")
+	suggestionFenceRe = regexp.MustCompile("(?s)```suggestion[ \t]*\r?\n(?:(.*?)\r?\n)?```")
 	suggestionsParRe  = regexp.MustCompile(`(?i)^[\s*_#>-]*suggestions?:`)
 	// The label with its leading list/emphasis marks and any emphasis that
 	// closed right after it ("**Suggestions:** rest").

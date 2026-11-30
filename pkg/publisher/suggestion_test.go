@@ -257,3 +257,12 @@ func TestSuggestionEndingAboveTheCitedLineIsNotStretchedToALaterBlock(t *testing
 		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
 	}
 }
+
+func TestBackticksInsideSuggestedCodeDoNotCloseTheBlock(t *testing.T) {
+	finding := f("b2", "medium", "a.go", 10, "Quote the fence.\n\n```suggestion\n\tfence := \"```\"\n```")
+	finding.SourceBefore = []string{"\tfence := \"'''\""}
+	got := postOne(t, finding, linesFrom(1, 20))
+	if !strings.Contains(got.Body, "```suggestion\n\tfence := \"```\"\n```") {
+		t.Errorf("block cut short:\n%s", got.Body)
+	}
+}
