@@ -57,6 +57,11 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 	if start == 0 {
 		return 0, 0, false
 	}
+	for line := f.Line - len(suggested) + 1; line <= f.Line; line++ {
+		if line != start && source[line] == strings.TrimSpace(suggested[0]) {
+			return 0, 0, false
+		}
+	}
 	if indent(raw[start]) != indent(suggested[0]) {
 		return 0, 0, false
 	}
@@ -160,19 +165,27 @@ func demoteSuggestions(body string) string {
 // not followed by a space (a markdown list alone is "- " and space).
 // Committed, those prefixes would land in the file.
 func looksLikeDiff(code string) bool {
-	marked := false
+	marked, dashSpace, oneSpaceContext := false, false, false
 	for _, line := range strings.Split(strings.ReplaceAll(code, "\r\n", "\n"), "\n") {
 		switch {
-		case line == "" || line[0] == ' ':
+		case line == "":
+		case line[0] == ' ':
+			oneSpaceContext = oneSpaceContext || !strings.HasPrefix(line, "  ")
 		case line[0] == '+':
 			marked = true
 		case line[0] == '-':
-			marked = marked || !strings.HasPrefix(line, "- ")
+			if strings.HasPrefix(line, "- ") {
+				dashSpace = true
+			} else {
+				marked = true
+			}
 		default:
 			return false
 		}
 	}
-	return marked
+	// A markdown list continues with two spaces; "- x" then " y" is a
+	// deletion with a diff context line.
+	return marked || dashSpace && oneSpaceContext
 }
 
 // bracketDepth is the net count of opening over closing brackets in lines.

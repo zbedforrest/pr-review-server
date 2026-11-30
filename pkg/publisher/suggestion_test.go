@@ -302,3 +302,19 @@ func TestCRLFDiffWithABlankLineIsADiff(t *testing.T) {
 		t.Error("a CRLF diff with a blank line must be recognized")
 	}
 }
+
+func TestSuggestionWithAnAmbiguousStartPostsAsPlainCode(t *testing.T) {
+	finding := f("dup", "medium", "a.go", 10, "Guard it.\n\n```suggestion\nif x {\n\tnewCall()\n}\n```")
+	finding.SourceBefore = []string{"if x {", "if x {"}
+	finding.SourceAfter = []string{"\told()", "}", "next()", "}"}
+	got := postOne(t, finding, linesFrom(1, 30))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}
+
+func TestDeletionDiffWithAContextLineIsADiff(t *testing.T) {
+	if !looksLikeDiff("- old\n keep") || looksLikeDiff("- item\n  continued") {
+		t.Error("want a one-space context line to mark a diff and a two-space continuation a list")
+	}
+}
