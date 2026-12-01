@@ -1098,14 +1098,18 @@ type liteDiff struct {
 	ChangedLines int
 }
 
-// changedLines counts a unified diff's added and removed lines, leaving out
-// the file headers.
+// changedLines counts a unified diff's added and removed lines inside its
+// hunks, so file headers are left out and a content line such as "-- x" (an
+// SQL comment removed) still counts.
 func changedLines(diff string) int {
-	n := 0
+	n, inHunk := 0, false
 	for _, line := range strings.Split(diff, "\n") {
 		switch {
-		case strings.HasPrefix(line, "+++ "), strings.HasPrefix(line, "--- "):
-		case strings.HasPrefix(line, "+"), strings.HasPrefix(line, "-"):
+		case strings.HasPrefix(line, "@@"):
+			inHunk = true
+		case strings.HasPrefix(line, "diff --git "):
+			inHunk = false
+		case inHunk && (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")):
 			n++
 		}
 	}

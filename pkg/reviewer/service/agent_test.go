@@ -1251,3 +1251,10 @@ func TestLiteWallClockTakesTheLongestBudget(t *testing.T) {
 		t.Errorf("without a size budget the wall clock stays: %s", got)
 	}
 }
+
+func TestChangedLinesCountsSQLCommentLines(t *testing.T) {
+	diff := "diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n--- old comment\n+++ new comment\n select 1\n"
+	if got := changedLines(diff); got != 2 {
+		t.Fatalf("changedLines = %d, want the two comment lines counted", got)
+	}
+}

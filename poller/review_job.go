@@ -620,6 +620,23 @@ func reviewTimeoutWithMargin(cfg runconfig.Effective, margin time.Duration) time
 	timeout := margin
 	// Preserve the deployment's historical total-review allowance even when
 	// the agent stage is disabled; first-pass-only reviews can still be large.
+	wallClock := longestAgentWallClock(cfg)
+	// An ensemble that comes back with too few valid runs starts its
+	// fallback agent afterwards, so the lease holds both budgets.
+	if cfg.Ensemble != nil && cfg.Ensemble.FallbackProfile != "" {
+		if fallback, err := runconfig.Expand(cfg.Ensemble.FallbackProfile, runconfig.Effective{}); err == nil {
+			wallClock += longestAgentWallClock(fallback)
+		}
+	}
+	if wallClock > 0 {
+		timeout += time.Duration(wallClock) * time.Second
+	}
+	return timeout
+}
+
+// longestAgentWallClock is the most agent time one run of cfg can get: its
+// wall clock, capped-diff budget or largest size tier.
+func longestAgentWallClock(cfg runconfig.Effective) int {
 	wallClock := cfg.Agent.WallClockSeconds
 	if capped := runconfig.CappedDiffWallClockSeconds(cfg); capped > wallClock {
 		wallClock = capped
@@ -627,10 +644,7 @@ func reviewTimeoutWithMargin(cfg runconfig.Effective, margin time.Duration) time
 	if sized := runconfig.MaxSizeWallClockSeconds(cfg); sized > wallClock {
 		wallClock = sized
 	}
-	if wallClock > 0 {
-		timeout += time.Duration(wallClock) * time.Second
-	}
-	return timeout
+	return wallClock
 }
 
 func (p *Poller) reviewTimeout(cfg runconfig.Effective) time.Duration {
@@ -711,7 +725,7 @@ func (p *Poller) agentConfigForExecution(exec *reviewExecution, gitToken string)
 		CloneRootDir: p.cfg.AgentCloneRootDir, LogsDir: p.cfg.AgentLogsDir,
 		WallClock: time.Duration(agent.WallClockSeconds) * time.Second, MaxTurns: agent.MaxTurns,
 		CappedDiffWallClock: time.Duration(runconfig.CappedDiffWallClockSeconds(effective)) * time.Second,
-		SizeWallClock:       sizeWallClock(effective),
+		SizeWallClock:       sizeWallClock(effective, p.wallClockCeiling()),
 		GitHubToken:         gitToken, Backend: agent.Backend, Model: agent.Model, Effort: agent.Effort,
 		Tools: agent.Tools, Prompt: agent.Prompt, SkipGates: !effective.Gates,
 		CollectCitedFiles: !effective.FirstPass.Enabled,
@@ -1247,9 +1261,28 @@ func (p *Poller) providerAttemptObserver(exec *reviewExecution) service.Provider
 	}
 }
 
-// sizeWallClock is the agent's size-scaled wall clock for the run's profile.
-func sizeWallClock(effective runconfig.Effective) func(int) time.Duration {
+// sizeWallClock is the agent's size-scaled wall clock for the run's
+// profile, held to the deployment's wall-clock ceiling (0 = no ceiling, below
+// 0 = ceiling unknown, so no size budget).
+func sizeWallClock(effective runconfig.Effective, ceilingSeconds int) func(int) time.Duration {
 	return func(changedLines int) time.Duration {
-		return time.Duration(runconfig.SizeWallClockSeconds(effective, changedLines)) * time.Second
+		if ceilingSeconds < 0 {
+			return 0
+		}
+		seconds := runconfig.SizeWallClockSeconds(effective, changedLines)
+		if ceilingSeconds > 0 && seconds > ceilingSeconds {
+			seconds = ceilingSeconds
+		}
+		return time.Duration(seconds) * time.Second
 	}
+}
+
+// wallClockCeiling is the deployment's agent wall-clock ceiling, or -1 when
+// the policy cannot be read (the size tiers then stay off).
+func (p *Poller) wallClockCeiling() int {
+	_, policy, err := p.ReviewConfigDefaultsAndPolicy()
+	if err != nil {
+		return -1
+	}
+	return policy.MaxWallClockSeconds
 }

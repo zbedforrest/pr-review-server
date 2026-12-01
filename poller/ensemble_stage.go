@@ -201,7 +201,7 @@ func (p *Poller) ensembleFallbackConfig(profile string, base service.AgentConfig
 	cfg.Tools, cfg.Prompt, cfg.MaxTurns = eff.Agent.Tools, eff.Agent.Prompt, eff.Agent.MaxTurns
 	cfg.WallClock = time.Duration(eff.Agent.WallClockSeconds) * time.Second
 	cfg.CappedDiffWallClock = time.Duration(runconfig.CappedDiffWallClockSeconds(eff)) * time.Second
-	cfg.SizeWallClock = sizeWallClock(eff)
+	cfg.SizeWallClock = sizeWallClock(eff, p.wallClockCeiling())
 	cfg.Invocation = 0
 	return cfg, nil
 }
