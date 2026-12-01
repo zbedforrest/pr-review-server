@@ -24,6 +24,9 @@ import (
 
 func main() {
 	// Load configuration
+	if os.Getenv(github.ReadOnlyEnv) == "true" {
+		github.EnableReadOnly()
+	}
 	cfg := config.Load()
 
 	// Unified startup - always use the same architecture
