@@ -202,3 +202,39 @@ func TestFailureCauseNamesBudgetTimeout(t *testing.T) {
 	summary := errReviewRunBudgetExceeded.Error() + ": agent failed after 57 turns: read stdout: file already closed"
 	assert.Equal(t, "the review ran out of time", failureCause(errors.New(summary)))
 }
+
+func TestRejectedQueuedRunAlertsOnlyWhenFailed(t *testing.T) {
+	database := NewMockDatabase()
+	p := newTestPoller(NewMockGitHubClient(), database)
+	rec := recordAlerts(t, p)
+
+	failed := customReviewJob(t, "run-29500000000000000000000000000001")
+	require.True(t, p.rejectQueuedReviewJob(failed, db.ReviewRunStatusFailed, "provider_init_failed", "dispatch", errors.New("no provider key")))
+	cancelled := customReviewJob(t, "run-29500000000000000000000000000002")
+	cancelled.PR.CommitSHA = "89abcdef0123456789abcdef0123456789abcdef"
+	require.True(t, p.rejectQueuedReviewJob(cancelled, db.ReviewRunStatusCancelled, "cancelled", "dispatch", context.Canceled))
+
+	posts := rec.posts()
+	require.Len(t, posts, 1)
+	assert.Contains(t, posts[0], "no provider key")
+}
+
+func TestAbandonedRunAlertsOnce(t *testing.T) {
+	database := NewMockDatabase()
+	p := newTestPoller(NewMockGitHubClient(), database)
+	rec := recordAlerts(t, p)
+	job := customReviewJob(t, "run-29600000000000000000000000000001")
+	require.NoError(t, p.ensureReviewRun(job))
+	running := db.ReviewRunStatusRunning
+	expired := time.Now().UTC().Add(-time.Minute)
+	require.NoError(t, database.PatchReviewRun(job.RunID, db.ReviewRunPatch{Status: &running, LeaseExpiresAt: &expired}))
+
+	abandoned, err := database.AbandonExpiredReviewRuns(time.Now().UTC(), 0, ReviewQueueAbandonAfter)
+	require.NoError(t, err)
+	require.Equal(t, []string{job.RunID}, abandoned)
+	p.alertAbandonedRuns(abandoned)
+
+	posts := rec.posts()
+	require.Len(t, posts, 1)
+	assert.Contains(t, posts[0], "the review worker crashed or hung")
+}

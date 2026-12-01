@@ -15,6 +15,8 @@ import (
 // the error text, so the alert says what broke without the raw chain.
 var failureCauses = []struct{ match, label string }{
 	{"wall-clock budget exceeded", "the review ran out of time"},
+	{"lease expired before terminal completion", "the review worker crashed or hung"},
+	{"remained queued beyond", "the review never left the queue"},
 	{"couldn't find remote ref", "GitHub has no head ref for the PR"},
 	{"file already closed", "every agent run hit the wall clock"},
 	{"status 406", "the diff is too large for GitHub to serve"},
@@ -50,6 +52,19 @@ func (p *Poller) alertTerminalFailure(exec *reviewExecution, patch db.ReviewRunP
 	}
 	pr := exec.Job.PR
 	p.alertReviewFailure(pr.Owner, pr.Repo, pr.Number, pr.Author, pr.CommitSHA, exec.Job.RunID, errors.New(summary))
+}
+
+// alertAbandonedRuns alerts on runs the lease sweep timed out after their
+// worker crashed or hung, or that never left the queue.
+func (p *Poller) alertAbandonedRuns(runIDs []string) {
+	for _, id := range runIDs {
+		run, err := p.db.GetReviewRun(id)
+		if err != nil || run == nil {
+			log.Printf("[ALERT] load abandoned run %s: %v", id, err)
+			continue
+		}
+		p.alertReviewFailure(run.RepoOwner, run.RepoName, run.PRNumber, "", run.CommitSHA, run.RunID, errors.New(run.ErrorSummary))
+	}
 }
 
 // alertReviewFailure posts a failed review to the alert channel, once per

@@ -589,14 +589,15 @@ func (g *GormDB) RenewReviewRunLease(runID, holder string, now, leaseExpiresAt t
 
 // AbandonExpiredReviewRuns terminalizes running rows whose worker lease stayed
 // expired through the grace period and queued rows left behind by a dispatcher
-// crash. Both updates race safely with the atomic queued-to-running claim.
-func (g *GormDB) AbandonExpiredReviewRuns(now time.Time, runningGrace, queuedMaxAge time.Duration) (int, error) {
+// crash, and returns the abandoned run IDs. Both updates race safely with
+// the atomic queued-to-running claim.
+func (g *GormDB) AbandonExpiredReviewRuns(now time.Time, runningGrace, queuedMaxAge time.Duration) ([]string, error) {
 	if now.IsZero() || runningGrace < 0 || queuedMaxAge <= 0 {
-		return 0, fmt.Errorf("abandon expired review runs: current time, non-negative running grace, and positive queue max age are required")
+		return nil, fmt.Errorf("abandon expired review runs: current time, non-negative running grace, and positive queue max age are required")
 	}
 	runningCutoff := now.Add(-runningGrace)
 	queuedCutoff := now.Add(-queuedMaxAge)
-	abandoned := 0
+	var abandoned []string
 	err := g.db.Transaction(func(tx *gorm.DB) error {
 		var candidateIDs []string
 		if err := tx.Model(&ReviewRunModel{}).
@@ -639,8 +640,7 @@ func (g *GormDB) AbandonExpiredReviewRuns(now time.Time, runningGrace, queuedMax
 		if queued.Error != nil {
 			return fmt.Errorf("queued rows: %w", queued.Error)
 		}
-		abandoned = int(running.RowsAffected + queued.RowsAffected)
-		if abandoned == 0 {
+		if running.RowsAffected+queued.RowsAffected == 0 {
 			return nil
 		}
 		var runIDs []string
@@ -652,6 +652,7 @@ func (g *GormDB) AbandonExpiredReviewRuns(now time.Time, runningGrace, queuedMax
 		if len(runIDs) == 0 {
 			return nil
 		}
+		abandoned = runIDs
 		result := tx.Model(&PRModel{}).
 			Where("projection_run_id IN ?", runIDs).
 			Where("status <> ?", "completed").
@@ -673,7 +674,7 @@ func (g *GormDB) AbandonExpiredReviewRuns(now time.Time, runningGrace, queuedMax
 		return nil
 	})
 	if err != nil {
-		return 0, fmt.Errorf("abandon expired review runs: %w", err)
+		return nil, fmt.Errorf("abandon expired review runs: %w", err)
 	}
 	return abandoned, nil
 }

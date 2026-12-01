@@ -1712,12 +1712,12 @@ func (m *MockDatabase) RenewReviewRunLease(runID, holder string, now, leaseExpir
 	return true, nil
 }
 
-func (m *MockDatabase) AbandonExpiredReviewRuns(now time.Time, runningGrace, queuedMaxAge time.Duration) (int, error) {
+func (m *MockDatabase) AbandonExpiredReviewRuns(now time.Time, runningGrace, queuedMaxAge time.Duration) ([]string, error) {
 	const mockReviewRunAbandonBatchSize = 500
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if now.IsZero() || runningGrace < 0 || queuedMaxAge <= 0 {
-		return 0, fmt.Errorf("abandon expired review runs: invalid arguments")
+		return nil, fmt.Errorf("abandon expired review runs: invalid arguments")
 	}
 	runningCutoff := now.Add(-runningGrace)
 	queuedCutoff := now.Add(-queuedMaxAge)
@@ -1772,7 +1772,11 @@ func (m *MockDatabase) AbandonExpiredReviewRuns(now time.Time, runningGrace, que
 			pr.GeneratingSince = nil
 		}
 	}
-	return len(abandonedRuns), nil
+	ids := make([]string, 0, len(abandonedRuns))
+	for _, run := range abandonedRuns {
+		ids = append(ids, run.RunID)
+	}
+	return ids, nil
 }
 
 func (m *MockDatabase) FinalizeReviewRunSuccess(input db.ReviewRunSuccessFinalization) (db.ReviewRunFinalizationResult, error) {

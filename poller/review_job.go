@@ -1098,6 +1098,10 @@ func (p *Poller) rejectQueuedReviewJob(job ReviewJob, status, terminalCode, fail
 		log.Printf("[REVIEWER] WARN: reject queued run %s: %v", job.RunID, err)
 		return false
 	}
+	if updated && status == db.ReviewRunStatusFailed {
+		pr := job.PR
+		p.alertReviewFailure(pr.Owner, pr.Repo, pr.Number, pr.Author, pr.CommitSHA, job.RunID, errors.New(errorSummary))
+	}
 	return updated
 }
 

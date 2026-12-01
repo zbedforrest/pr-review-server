@@ -1153,9 +1153,9 @@ func TestGormDBAbandonsOnlyLeasesExpiredBeyondGrace(t *testing.T) {
 		"Expired run", "alice", nil, false, expired.RunID,
 	))
 
-	count, err := database.AbandonExpiredReviewRuns(now, 2*time.Minute, time.Hour)
+	ids, err := database.AbandonExpiredReviewRuns(now, 2*time.Minute, time.Hour)
 	require.NoError(t, err)
-	assert.Equal(t, 1, count)
+	assert.Len(t, ids, 1)
 
 	abandoned, err := database.GetReviewRun(expired.RunID)
 	require.NoError(t, err)
@@ -1181,9 +1181,9 @@ func TestGormDBAbandonsOnlyLeasesExpiredBeyondGrace(t *testing.T) {
 		assert.Equal(t, ReviewRunStatusRunning, run.Status)
 	}
 
-	count, err = database.AbandonExpiredReviewRuns(now.Add(time.Minute), -time.Second, time.Hour)
+	ids, err = database.AbandonExpiredReviewRuns(now.Add(time.Minute), -time.Second, time.Hour)
 	require.Error(t, err)
-	assert.Zero(t, count)
+	assert.Empty(t, ids)
 }
 
 func TestGormDBAbandonsOnlyStaleQueuedRuns(t *testing.T) {
@@ -1200,9 +1200,9 @@ func TestGormDBAbandonsOnlyStaleQueuedRuns(t *testing.T) {
 		require.NoError(t, database.CreateReviewRun(run))
 	}
 
-	count, err := database.AbandonExpiredReviewRuns(now, 2*time.Minute, time.Hour)
+	ids, err := database.AbandonExpiredReviewRuns(now, 2*time.Minute, time.Hour)
 	require.NoError(t, err)
-	assert.Equal(t, 1, count)
+	assert.Len(t, ids, 1)
 	abandoned, err := database.GetReviewRun(stale.RunID)
 	require.NoError(t, err)
 	require.NotNil(t, abandoned)
@@ -1230,16 +1230,16 @@ func TestGormDBAbandonsExpiredRunsInBoundedBatches(t *testing.T) {
 	// Keep each INSERT below SQLite's older 999-bind-parameter ceiling too.
 	require.NoError(t, database.db.CreateInBatches(&models, 20).Error)
 
-	count, err := database.AbandonExpiredReviewRuns(now, 2*time.Minute, time.Hour)
+	ids, err := database.AbandonExpiredReviewRuns(now, 2*time.Minute, time.Hour)
 	require.NoError(t, err)
-	assert.Equal(t, reviewRunAbandonBatchSize, count)
+	assert.Len(t, ids, reviewRunAbandonBatchSize)
 	var timedOut int64
 	require.NoError(t, database.db.Model(&ReviewRunModel{}).Where("status = ?", ReviewRunStatusTimedOut).Count(&timedOut).Error)
 	assert.Equal(t, int64(reviewRunAbandonBatchSize), timedOut)
 
-	count, err = database.AbandonExpiredReviewRuns(now, 2*time.Minute, time.Hour)
+	ids, err = database.AbandonExpiredReviewRuns(now, 2*time.Minute, time.Hour)
 	require.NoError(t, err)
-	assert.Equal(t, 1, count)
+	assert.Len(t, ids, 1)
 }
 
 func TestGormDBAbandonedQueuedRunPreservesCompletedProjection(t *testing.T) {
@@ -1262,9 +1262,9 @@ func TestGormDBAbandonedQueuedRunPreservesCompletedProjection(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, projected)
 
-	count, err := database.AbandonExpiredReviewRuns(now, 2*time.Minute, time.Hour)
+	ids, err := database.AbandonExpiredReviewRuns(now, 2*time.Minute, time.Hour)
 	require.NoError(t, err)
-	assert.Equal(t, 1, count)
+	assert.Len(t, ids, 1)
 	abandoned, err := database.GetReviewRun(run.RunID)
 	require.NoError(t, err)
 	require.NotNil(t, abandoned)
@@ -1298,9 +1298,9 @@ func TestGormDBAbandonedRunDoesNotErrorProjectionWithLiveReplacement(t *testing.
 		"Superseded review", "alice", nil, false, abandoned.RunID,
 	))
 
-	count, err := database.AbandonExpiredReviewRuns(now, 2*time.Minute, time.Hour)
+	ids, err := database.AbandonExpiredReviewRuns(now, 2*time.Minute, time.Hour)
 	require.NoError(t, err)
-	assert.Equal(t, 1, count)
+	assert.Len(t, ids, 1)
 	stale, err := database.GetReviewRun(abandoned.RunID)
 	require.NoError(t, err)
 	require.NotNil(t, stale)
@@ -1340,9 +1340,9 @@ func TestGormDBQueuedDispatcherLeaseControlsAbandonment(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, claimed)
 
-	count, err := database.AbandonExpiredReviewRuns(now, 2*time.Minute, time.Hour)
+	ids, err := database.AbandonExpiredReviewRuns(now, 2*time.Minute, time.Hour)
 	require.NoError(t, err)
-	assert.Equal(t, 1, count)
+	assert.Len(t, ids, 1)
 	expiredRun, err := database.GetReviewRun(expired.RunID)
 	require.NoError(t, err)
 	require.NotNil(t, expiredRun)
