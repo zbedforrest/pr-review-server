@@ -356,3 +356,13 @@ func TestSuggestionBeforeTheTitleSentenceDoesNotHideALaterOne(t *testing.T) {
 		t.Errorf("both blocks must survive:\n%s", got.Body)
 	}
 }
+
+func TestSuggestionNotEndingInACloserIsNotStretchedToALaterRepeat(t *testing.T) {
+	finding := f("p1", "medium", "a.py", 1, "Run the new step.\n\n```suggestion\nif ready:\n    run(new)\n    return value\n```")
+	finding.SourceBefore = []string{"if ready:"}
+	finding.SourceAfter = []string{"    run(old)", "    return value  # keep", "if other:", "    cleanup()", "    return value"}
+	got := postOne(t, finding, linesFrom(1, 20))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}

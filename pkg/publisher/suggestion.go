@@ -103,6 +103,11 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 	if closers(replaced) > closers(suggested) {
 		return 0, 0, false
 	}
+	for l := start + 1; l < end; l++ {
+		if commentedCopy(source[l], last) {
+			return 0, 0, false
+		}
+	}
 	return start, end, true
 }
 
@@ -239,6 +244,21 @@ func closers(lines []string) int {
 		}
 	}
 	return n
+}
+
+// commentedCopy reports whether line is want with a trailing comment: the
+// real end of the block, which the exact match skipped for a later copy.
+func commentedCopy(line, want string) bool {
+	if want == "" || !strings.HasPrefix(line, want) {
+		return false
+	}
+	rest := strings.TrimSpace(line[len(want):])
+	for _, opener := range []string{"//", "#", "/*", "--", "<!--"} {
+		if strings.HasPrefix(rest, opener) {
+			return true
+		}
+	}
+	return false
 }
 
 func indent(line string) string {
