@@ -59,15 +59,18 @@ type AgentConfig struct {
 	// CappedDiffWallClock replaces WallClock when a lite prompt's inlined diff
 	// was cut at the cap (zero or smaller than WallClock = no change).
 	CappedDiffWallClock time.Duration
-	PrepBudget          time.Duration // clone through prompt build; zero = DefaultAgentPrepBudget
-	MaxTurns            int           // abort after this many backend-specific turn-budget units
-	GitHubToken         string        // optional; HTTPS clone auth
-	Backend             string        // claude (default) or openrouter
-	Model               string        // backend model id; defaults according to Backend
-	Effort              string        // backend reasoning effort; defaults to DefaultAgentEffort
-	AnthropicAPIKey     string        // frozen optional credential; OAuth via HOME remains supported
-	OpenRouterAPIKey    string        // frozen deployment credential; injected into the Codex child environment
-	OpenRouterBaseURL   string        // optional OpenRouter API root; used only by the openrouter backend
+	// SizeWallClock, when set, is the wall clock for a lite prompt's diff of
+	// the given changed lines; a larger value replaces WallClock.
+	SizeWallClock     func(changedLines int) time.Duration
+	PrepBudget        time.Duration // clone through prompt build; zero = DefaultAgentPrepBudget
+	MaxTurns          int           // abort after this many backend-specific turn-budget units
+	GitHubToken       string        // optional; HTTPS clone auth
+	Backend           string        // claude (default) or openrouter
+	Model             string        // backend model id; defaults according to Backend
+	Effort            string        // backend reasoning effort; defaults to DefaultAgentEffort
+	AnthropicAPIKey   string        // frozen optional credential; OAuth via HOME remains supported
+	OpenRouterAPIKey  string        // frozen deployment credential; injected into the Codex child environment
+	OpenRouterBaseURL string        // optional OpenRouter API root; used only by the openrouter backend
 
 	// PRTitle, PRBody and LinkedTickets give the agent the author's stated
 	// intent (see pkg/reviewer/tickets). All optional; empty values add
@@ -378,8 +381,11 @@ func RunAgentReview(
 			log.Printf("%s worktree diff unavailable; inlining the API diff instead", logPrefix)
 		}
 		if rendered.Truncated {
-			wallClock = agentWallClock(agentCfg, true)
-			log.Printf("%s inlined diff truncated at %d chars (source=%s); agent wall clock %s", logPrefix, diffInlineLimit, diffSource, wallClock)
+			log.Printf("%s inlined diff truncated at %d chars (source=%s)", logPrefix, diffInlineLimit, diffSource)
+		}
+		wallClock = liteWallClock(agentCfg, rendered)
+		if wallClock != agentCfg.WallClock {
+			log.Printf("%s diff changes %d lines; agent wall clock %s", logPrefix, rendered.ChangedLines, wallClock)
 		}
 		prompt = buildLitePrompt(agentCfg.Prompt, defaultBranch, rendered, prContext, memEntries, agentCfg.PriorFindings)
 	} else {
@@ -1014,6 +1020,19 @@ func liteJSONSchema(prompt string) string {
 	return ""
 }
 
+// liteWallClock is a lite prompt's wall clock: the capped-diff budget when
+// the inlined diff was cut, and the size budget for the diff's changed
+// lines, whichever is longest.
+func liteWallClock(cfg AgentConfig, rendered liteDiff) time.Duration {
+	wallClock := agentWallClock(cfg, rendered.Truncated)
+	if cfg.SizeWallClock != nil {
+		if sized := cfg.SizeWallClock(rendered.ChangedLines); sized > wallClock {
+			wallClock = sized
+		}
+	}
+	return wallClock
+}
+
 // agentWallClock is the wall clock for this spawn: the configured one, or
 // the capped-diff budget when the inlined diff was cut and the profile grants
 // a longer one.
@@ -1074,6 +1093,27 @@ type liteDiff struct {
 	Text      string
 	Source    string // diffSourceGit or diffSourceAPI
 	Truncated bool
+	// ChangedLines counts the added and removed lines of the whole diff,
+	// before any cut.
+	ChangedLines int
+}
+
+// changedLines counts a unified diff's added and removed lines inside its
+// hunks, so file headers are left out and a content line such as "-- x" (an
+// SQL comment removed) still counts.
+func changedLines(diff string) int {
+	n, inHunk := 0, false
+	for _, line := range strings.Split(diff, "\n") {
+		switch {
+		case strings.HasPrefix(line, "@@"):
+			inHunk = true
+		case strings.HasPrefix(line, "diff --git "):
+			inHunk = false
+		case inHunk && (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")):
+			n++
+		}
+	}
+	return n
 }
 
 // buildLitePromptContent assembles the single-agent (Arm A) prompt: the
@@ -1126,22 +1166,22 @@ func renderedDiff(ctx context.Context, cloneDir, baseBranch, apiDiff string, sco
 		log.Printf("[AGENT] lite diff via git failed (%v); using the API diff", err)
 		apiDiff = apiDiffInScope(apiDiff, scope)
 		if len(apiDiff) <= diffInlineLimit {
-			return liteDiff{Text: apiDiff, Source: diffSourceAPI}
+			return liteDiff{Text: apiDiff, Source: diffSourceAPI, ChangedLines: changedLines(apiDiff)}
 		}
 		paths := diffHeaderPaths(apiDiff)
 		return liteDiff{
 			Text: capDiff(apiDiff, "Changed paths:\n"+paths,
 				"the worktree diff is unavailable, so Read each changed path above at HEAD and review in full every file not shown here"),
-			Source: diffSourceAPI, Truncated: true,
+			Source: diffSourceAPI, Truncated: true, ChangedLines: changedLines(apiDiff),
 		}
 	}
 	if len(full) <= diffInlineLimit {
-		return liteDiff{Text: full, Source: diffSourceGit}
+		return liteDiff{Text: full, Source: diffSourceGit, ChangedLines: changedLines(full)}
 	}
 	stat, _ := gitOutput(ctx, cloneDir, append([]string{"diff", "--stat", base + "...HEAD"}, pathspec...)...)
 	return liteDiff{
 		Text:   capDiff(full, stat, fmt.Sprintf("fetch the remaining files with `git diff %s...HEAD -- <path>`", base)),
-		Source: diffSourceGit, Truncated: true,
+		Source: diffSourceGit, Truncated: true, ChangedLines: changedLines(full),
 	}
 }
 

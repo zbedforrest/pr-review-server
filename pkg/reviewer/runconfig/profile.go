@@ -175,12 +175,56 @@ func CappedDiffWallClockSeconds(effective Effective) int {
 	return 0
 }
 
+// sizeWallClockTiers raise a lite agent's wall clock for large diffs, by the
+// diff's changed lines (largest tier first). The default budget is sized for
+// typical PRs; large ones time out on every run without it.
+var sizeWallClockTiers = []struct{ lines, seconds int }{
+	{3000, 900},
+	{1500, 600},
+}
+
+// SizeWallClockSeconds is the agent wall clock a lite or lite_classic run
+// gets for a diff of changedLines, while it still carries its profile's
+// own wall clock (a caller-chosen wall clock stands as given). 0 means no
+// change.
+func SizeWallClockSeconds(effective Effective, changedLines int) int {
+	switch {
+	case NormalizeProfile(effective.Profile) == ProfileLite && effective.Agent.WallClockSeconds == ensembleWallClockSecs:
+	case NormalizeProfile(effective.Profile) == ProfileLiteClassic && effective.Agent.WallClockSeconds == liteWallClockSeconds:
+	default:
+		return 0
+	}
+	for _, tier := range sizeWallClockTiers {
+		if changedLines >= tier.lines {
+			return tier.seconds
+		}
+	}
+	return 0
+}
+
+// MaxSizeWallClockSeconds is the largest wall clock SizeWallClockSeconds can
+// grant the run, for sizing the review's overall timeout.
+func MaxSizeWallClockSeconds(effective Effective) int {
+	return SizeWallClockSeconds(effective, sizeWallClockTiers[0].lines)
+}
+
+// LargestSizeWallClockSeconds is the top size tier, the ceiling a deployment
+// needs for every tier to apply.
+func LargestSizeWallClockSeconds() int {
+	return sizeWallClockTiers[0].seconds
+}
+
 // ProfileNote is the operator-facing footnote to a profile's effective config,
 // for behavior the fixed fields cannot show; "" when there is none.
 func ProfileNote(profile string) string {
-	if NormalizeProfile(profile) == ProfileLiteClassic {
-		return fmt.Sprintf("agent.wall_clock_seconds becomes %d when the inlined diff is cut at the 60000-character cap; this is the profile default, not a deviation",
-			liteCappedDiffWallClockSeconds)
+	tiers := fmt.Sprintf("grows to %d s from %d changed lines and %d s from %d (held to the deployment ceiling)",
+		sizeWallClockTiers[1].seconds, sizeWallClockTiers[1].lines, sizeWallClockTiers[0].seconds, sizeWallClockTiers[0].lines)
+	switch NormalizeProfile(profile) {
+	case ProfileLite:
+		return "agent.wall_clock_seconds " + tiers + "; these are profile defaults, not deviations"
+	case ProfileLiteClassic:
+		return fmt.Sprintf("agent.wall_clock_seconds becomes %d when the inlined diff is cut at the 60000-character cap and %s; these are profile defaults, not deviations",
+			liteCappedDiffWallClockSeconds, tiers)
 	}
 	return ""
 }

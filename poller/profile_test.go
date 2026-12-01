@@ -112,6 +112,25 @@ func TestEnsureReviewRunRecordsProfileColumn(t *testing.T) {
 	assert.Equal(t, 120, run.AgentMaxTurns)
 }
 
+func TestAgentConfigForExecutionKeepsARequestedWallClock(t *testing.T) {
+	p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
+	p.cfg.ReviewMaxWallClockSec = 900
+	job := liteReviewJob(t, "run-51000000000000000000000000000009", runconfig.ProfileLiteClassic)
+	job.Config.Sources["agent.wall_clock_seconds"] = runconfig.SourceRequest
+	cfg := p.agentConfigForExecution(&reviewExecution{Job: job}, "tok")
+	if cfg.SizeWallClock != nil {
+		assert.Zero(t, cfg.SizeWallClock(3000), "a requested wall clock stands as given")
+	}
+	fallback, err := p.ensembleFallbackConfig(runconfig.ProfileLiteClassic, cfg)
+	require.NoError(t, err)
+	assert.Nil(t, fallback.SizeWallClock, "the fallback keeps a requested wall clock unsized")
+	sizedBase := p.agentConfigForExecution(&reviewExecution{Job: liteReviewJob(t, "run-51000000000000000000000000000010", runconfig.ProfileLiteClassic)}, "tok")
+	sizedFallback, err := p.ensembleFallbackConfig(runconfig.ProfileLiteClassic, sizedBase)
+	require.NoError(t, err)
+	require.NotNil(t, sizedFallback.SizeWallClock)
+	assert.Equal(t, 900*time.Second, sizedFallback.SizeWallClock(3000))
+}
+
 func TestAgentConfigForExecutionFollowsTheProfile(t *testing.T) {
 	p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
 	p.bugMemory = &service.BugMemoryLibrary{Version: "v1"}
@@ -139,7 +158,13 @@ func TestAgentConfigForExecutionFollowsTheProfile(t *testing.T) {
 	assert.Equal(t, runconfig.PromptLiteArmAV3, v3Cfg.Prompt)
 	assert.Same(t, p.bugMemory, v3Cfg.BugMemory, "v3 must receive the loaded library")
 
-	assert.Equal(t, ReviewPipelineMargin+360*time.Second, reviewTimeout(plain.Config.Effective), "the lease covers the capped-diff budget")
+	assert.Equal(t, ReviewPipelineMargin+900*time.Second, reviewTimeout(plain.Config.Effective), "the lease covers the largest size budget")
+	assert.Equal(t, 360*time.Second, liteCfg.SizeWallClock(3000), "the size budget is held to the deployment ceiling")
+	assert.Zero(t, liteCfg.SizeWallClock(1499))
+	p.cfg.ReviewMaxWallClockSec = 900
+	raised := p.agentConfigForExecution(&reviewExecution{Job: plain}, "tok")
+	assert.Equal(t, 900*time.Second, raised.SizeWallClock(3000), "a 900 s ceiling admits the largest tier")
+	assert.Equal(t, 600*time.Second, raised.SizeWallClock(1500))
 	assert.Equal(t, ReviewPipelineMargin+600*time.Second, reviewTimeout(lite.Config.Effective))
 
 	full := customReviewJob(t, "run-51000000000000000000000000000006")
@@ -392,4 +417,30 @@ func TestAutoReviewDegradesLiteToClassicWhenTheEnsembleCannotRun(t *testing.T) {
 	waitForDetachedReviews(t, f.p)
 
 	assert.Equal(t, runconfig.ProfileLiteClassic, autoReviewRunProfile(t, f), "a keyless deployment reviews with lite_classic instead of skipping or escalating")
+}
+
+func TestReviewTimeoutHoldsTheEnsembleAndItsFallback(t *testing.T) {
+	lite, err := runconfig.Expand(runconfig.ProfileLite, runconfig.Effective{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, ReviewPipelineMargin+(900+900)*time.Second, reviewTimeout(lite),
+		"a large PR's ensemble and its sequential lite_classic fallback both fit the lease")
+}
+
+func TestAgentBudgetSecondsCountsSizeTiersAndFallback(t *testing.T) {
+	assert.Equal(t, 900+900, AgentBudgetSeconds(runconfig.ProfileLite, 360), "a lite run may use the largest tier, then its fallback's")
+	assert.Equal(t, 900, AgentBudgetSeconds(runconfig.ProfileLiteClassic, 300))
+	assert.Equal(t, 420, AgentBudgetSeconds(runconfig.ProfileLiteClassic, 420), "a caller-chosen wall clock stands")
+	assert.Equal(t, 600, AgentBudgetSeconds("", 600), "an unknown profile keeps the run's own wall clock")
+}
+
+func TestReviewLeaseMatchesTheRunTimeout(t *testing.T) {
+	p := newTestPoller(&MockGitHubClient{}, &MockDatabase{})
+	lite, err := runconfig.Expand(runconfig.ProfileLite, runconfig.Effective{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, p.reviewTimeout(lite), p.ReviewLease(runconfig.ProfileLite, lite.Agent.WallClockSeconds),
+		"the health budget is the lease, allowances included")
 }

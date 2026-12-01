@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"pr-review-server/pkg/reviewer/llm"
+	"pr-review-server/pkg/reviewer/runconfig"
 )
 
 // TestLoad_RequiredChecksFlag locks in the default-off contract: the
@@ -125,7 +126,7 @@ func TestLoadReviewCustomizationPolicyDefaults(t *testing.T) {
 	assertStringsEqual(t, cfg.ReviewAgentModelsOpenRouter, []string{"openai/gpt-5.6-sol"})
 	assertStringsEqual(t, cfg.ReviewAgentEffortsClaude, []string{"low", "medium", "high"})
 	assertStringsEqual(t, cfg.ReviewAgentEffortsOpenRouter, []string{"low", "medium", "high", "xhigh", "max"})
-	if cfg.ReviewMaxWallClockSec != defaultAgentWallClockSec || cfg.ReviewMaxTurns != 0 || cfg.ReviewMaxFirstPassSamples != defaultReviewFirstPassSamples {
+	if cfg.ReviewMaxWallClockSec != runconfig.LargestSizeWallClockSeconds() || cfg.ReviewMaxTurns != 0 || cfg.ReviewMaxFirstPassSamples != defaultReviewFirstPassSamples {
 		t.Fatalf("review limits: wall=%d turns=%d samples=%d", cfg.ReviewMaxWallClockSec, cfg.ReviewMaxTurns, cfg.ReviewMaxFirstPassSamples)
 	}
 	if cfg.ReviewMaxFirstPassConcurrent != defaultReviewFirstPassConcurrent {
@@ -221,7 +222,7 @@ func TestLoadReviewCustomizationPolicyUsesPositiveFallbackWhenActiveBudgetIsInva
 	t.Setenv("REVIEW_MAX_TURNS", "")
 
 	cfg := Load()
-	if cfg.ReviewMaxWallClockSec != defaultAgentWallClockSec || cfg.ReviewMaxTurns != 0 {
+	if cfg.ReviewMaxWallClockSec != runconfig.LargestSizeWallClockSeconds() || cfg.ReviewMaxTurns != 0 {
 		t.Fatalf("review limit fallback: wall=%d turns=%d", cfg.ReviewMaxWallClockSec, cfg.ReviewMaxTurns)
 	}
 	// Existing active-budget parsing remains unchanged for backwards compatibility.
@@ -558,5 +559,23 @@ func TestLoadOpenRouterProviderPreferences(t *testing.T) {
 	cfg = Load()
 	if len(cfg.OpenRouterProviderOrder) != 0 || len(cfg.OpenRouterProviderIgnore) != 0 || cfg.OpenRouterProviderMatch != "deepseek/" {
 		t.Errorf("defaults: order=%q ignore=%q match=%q", cfg.OpenRouterProviderOrder, cfg.OpenRouterProviderIgnore, cfg.OpenRouterProviderMatch)
+	}
+}
+
+func TestLoadReviewMaxWallClockDefaultCoversSizeTiers(t *testing.T) {
+	for _, c := range []struct {
+		agent, ceiling string
+		want           int
+	}{
+		{"", "", 900},
+		{"300", "", 900},
+		{"1200", "", 1200},
+		{"", "500", 500},
+	} {
+		t.Setenv("AGENT_WALL_CLOCK_SEC", c.agent)
+		t.Setenv("REVIEW_MAX_WALL_CLOCK_SEC", c.ceiling)
+		if got := Load().ReviewMaxWallClockSec; got != c.want {
+			t.Errorf("agent %q ceiling %q: ReviewMaxWallClockSec=%d want %d", c.agent, c.ceiling, got, c.want)
+		}
 	}
 }

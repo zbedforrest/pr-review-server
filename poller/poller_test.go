@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"pr-review-server/pkg/reviewer/runconfig"
 	"strings"
 	"testing"
 	"time"
@@ -3819,35 +3820,43 @@ func TestStaleReset_DoesNotResetTrackedReviews(t *testing.T) {
 }
 
 // TestReviewProcessTimeout_ExceedsAgentBudget locks in the fix for the
-// monitor-shorter-than-wall-clock footgun: the derived timeout must always
-// exceed the configured agent wall-clock budget, and fall back to the bare
-// pipeline margin when no agent budget is configured.
+// monitor-shorter-than-wall-clock footgun: the stale window must cover the
+// configured agent budget, the operator ceiling, and a lite review's whole
+// lease (ensemble and fallback at the size budgets).
 func TestReviewProcessTimeout_ExceedsAgentBudget(t *testing.T) {
 	p := newTestPoller(&MockGitHubClient{}, &MockDatabase{})
-
-	// No agent budget configured -> just the pipeline margin.
-	if got := p.reviewProcessTimeout(); got != ReviewPipelineMargin {
-		t.Errorf("without agent budget: got %v, want %v", got, ReviewPipelineMargin)
+	p.cfg.AgenticReviews = true
+	lite, err := runconfig.Expand(runconfig.ProfileLite, runconfig.Effective{})
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// Prod-like budget: 360s wall clock -> margin + 6m, strictly above budget.
-	p.cfg.AgentWallClockSec = 360
-	got := p.reviewProcessTimeout()
-	want := ReviewPipelineMargin + 6*time.Minute
-	if got != want {
-		t.Errorf("with 360s budget: got %v, want %v", got, want)
+	for _, c := range []struct{ agent, ceiling int }{{0, 0}, {360, 0}, {360, 900}} {
+		p.cfg.AgentWallClockSec, p.cfg.ReviewMaxWallClockSec = c.agent, c.ceiling
+		got := p.reviewProcessTimeout()
+		budget := ReviewPipelineMargin + time.Duration(max(c.agent, c.ceiling))*time.Second
+		if got < budget {
+			t.Errorf("agent %ds ceiling %ds: window %v is below the agent budget %v", c.agent, c.ceiling, got, budget)
+		}
+		if lease := p.reviewTimeout(lite); got < lease {
+			t.Errorf("agent %ds ceiling %ds: window %v is below a lite lease %v", c.agent, c.ceiling, got, lease)
+		}
 	}
-	if got <= 6*time.Minute {
-		t.Errorf("timeout %v must exceed the agent wall-clock budget", got)
-	}
+}
 
-	// Per-review overrides may exceed the active default. Recovery and monitor
-	// windows must honor the operator ceiling so they never reset healthy work.
-	p.cfg.ReviewMaxWallClockSec = 900
-	got = p.reviewProcessTimeout()
-	want = ReviewPipelineMargin + 15*time.Minute
-	if got != want {
-		t.Errorf("with 900s review ceiling: got %v, want %v", got, want)
+func TestReviewProcessTimeout_LiteLeaseOnlyWithAgentReviews(t *testing.T) {
+	p := newTestPoller(&MockGitHubClient{}, &MockDatabase{})
+	p.cfg.AgentWallClockSec, p.cfg.ReviewMaxWallClockSec = 360, 900
+	p.cfg.AgenticReviews = false
+	if got, want := p.reviewProcessTimeout(), ReviewPipelineMargin+900*time.Second; got != want {
+		t.Errorf("agent reviews off: window %v, want %v", got, want)
+	}
+	p.cfg.AgenticReviews = true
+	lite, err := runconfig.Expand(runconfig.ProfileLite, runconfig.Effective{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, lease := p.reviewProcessTimeout(), p.reviewTimeout(lite); got < lease {
+		t.Errorf("agent reviews on: window %v is below a lite lease %v", got, lease)
 	}
 }
 

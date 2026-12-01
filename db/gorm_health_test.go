@@ -1,6 +1,7 @@
 package db
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -144,4 +145,31 @@ func TestGormDB_HealthReports_RoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 2, "a rerun for the same UTC day replaces that day's report")
 	assert.Equal(t, "# ok again", rows[0].Markdown)
+}
+
+func TestGormDB_HealthMetrics_BudgetsEachRunByItsProfile(t *testing.T) {
+	db := newTestDB(t)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	started := now.Add(-30 * time.Minute)
+	for i, profile := range []string{"lite", "full"} {
+		require.NoError(t, db.db.Create(&ReviewRunModel{
+			RunID: fmt.Sprintf("r%d", i), RepoOwner: "acme", RepoName: "example", PRNumber: i + 1, CommitSHA: "abc",
+			TriggerSource: ReviewTriggerAutoReady, Status: ReviewRunStatusRunning, Profile: profile, AgentWallClockSec: 360,
+			RequestedConfigJSON: "{}", EffectiveConfigJSON: "{}", ConfigSourcesJSON: "{}", ConfigHash: "h", ConfigSchemaVersion: 3,
+			AcceptedAt: started, QueuedAt: started, StartedAt: &started,
+		}).Error)
+	}
+	var seen []string
+	budget := func(profile string, wall int) time.Duration {
+		seen = append(seen, profile)
+		if profile == "lite" {
+			return 42 * time.Minute
+		}
+		return 18 * time.Minute
+	}
+
+	m, err := db.HealthMetrics(now.Add(-24*time.Hour), now, now, budget)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"lite", "full"}, seen, "the budget sees each run's profile")
+	assert.Equal(t, 1, m.Queue.RunningOverBudget, "the 30-minute lite run is inside its size-scaled budget, the full run is not")
 }

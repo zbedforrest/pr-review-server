@@ -1378,6 +1378,16 @@ func (p *Poller) reviewProcessTimeout() time.Duration {
 		if wallClockSeconds > 0 {
 			t += time.Duration(wallClockSeconds) * time.Second
 		}
+		// A lite review of a large PR may run its ensemble and then its
+		// fallback at the size budgets; the stale reset must not reclaim it
+		// sooner than its own lease would.
+		if p.cfg.AgenticReviews {
+			if lite, err := runconfig.Expand(runconfig.ProfileLite, runconfig.Effective{}); err == nil {
+				if lease := p.reviewTimeout(lite); lease > t {
+					t = lease
+				}
+			}
+		}
 	}
 	return t
 }
