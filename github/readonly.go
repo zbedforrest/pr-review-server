@@ -2,6 +2,7 @@ package github
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -15,13 +16,30 @@ import (
 const ReadOnlyEnv = "GITHUB_READ_ONLY"
 
 var (
-	githubHosts       = map[string]bool{"api.github.com": true, "uploads.github.com": true, "github.com": true}
-	tokenMintPath     = regexp.MustCompile(`^(/api/v3)?/app/installations/\d+/access_tokens$`)
-	graphQLPath       = regexp.MustCompile(`^(/api)?(/v3)?/graphql$`)
-	graphQLMutationRe = regexp.MustCompile(`(?s)"query"\s*:\s*"\s*(#[^\\]*\\n\s*)*mutation\b`)
+	githubHosts   = map[string]bool{"api.github.com": true, "uploads.github.com": true, "github.com": true}
+	tokenMintPath = regexp.MustCompile(`^(/api/v3)?/app/installations/\d+/access_tokens$`)
+	oauthExchange = regexp.MustCompile(`^/login/oauth/access_token$`)
+	graphQLPath   = regexp.MustCompile(`^(/api)?(/v3)?/graphql$`)
+	// mutationWord finds a mutation operation anywhere in a GraphQL document,
+	// after a fragment or another operation too. Field names such as
+	// clientMutationId never match: the keyword is lowercase and whole.
+	mutationWord = regexp.MustCompile(`(^|[^A-Za-z0-9_])mutation([^A-Za-z0-9_]|$)`)
 )
 
-// readOnlyTransport passes reads, App token minting and GraphQL queries to
+// graphQLWrites reports whether a GraphQL request body may write: it holds a
+// mutation operation, or it cannot be read as a query document at all.
+func graphQLWrites(body []byte) bool {
+	var req struct {
+		Query string `json:"query"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil || req.Query == "" {
+		return true
+	}
+	return mutationWord.MatchString(req.Query)
+}
+
+// readOnlyTransport passes reads, App token minting, the OAuth code exchange
+// and GraphQL queries to
 // GitHub and refuses everything else there. Other hosts pass untouched.
 type readOnlyTransport struct {
 	base http.RoundTripper
@@ -43,7 +61,7 @@ func (t *readOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return t.base.RoundTrip(req)
 	case http.MethodPost:
-		if tokenMintPath.MatchString(req.URL.Path) {
+		if tokenMintPath.MatchString(req.URL.Path) || oauthExchange.MatchString(req.URL.Path) {
 			return t.base.RoundTrip(req)
 		}
 		if graphQLPath.MatchString(req.URL.Path) && req.Body != nil {
@@ -53,7 +71,7 @@ func (t *readOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error)
 				return nil, err
 			}
 			req.Body = io.NopCloser(bytes.NewReader(body))
-			if !graphQLMutationRe.Match(body) {
+			if !graphQLWrites(body) {
 				return t.base.RoundTrip(req)
 			}
 		}
