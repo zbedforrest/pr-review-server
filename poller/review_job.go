@@ -907,6 +907,9 @@ func (p *Poller) finishReviewExecution(exec *reviewExecution, patch db.ReviewRun
 	for attempt := 1; attempt <= reviewLedgerRetryAttempts; attempt++ {
 		updated, err := p.db.PatchReviewRunAsHolder(exec.Job.RunID, exec.Holder, time.Now().UTC(), patch)
 		if err == nil {
+			if updated {
+				p.alertTerminalFailure(exec, patch)
+			}
 			return updated
 		}
 		if attempt == reviewLedgerRetryAttempts {

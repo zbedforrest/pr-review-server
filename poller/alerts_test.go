@@ -1,15 +1,22 @@
 package poller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"pr-review-server/config"
+	"pr-review-server/db"
 	"pr-review-server/pkg/alerts"
 )
 
@@ -57,4 +64,141 @@ func TestAlertReviewFailurePostsOncePerHeadAndCause(t *testing.T) {
 func TestAlertReviewFailureWithoutWebhookDoesNothing(t *testing.T) {
 	p := &Poller{cfg: &config.Config{}}
 	p.alertReviewFailure("acme", "example", 7, "", "abc", "run-1", errors.New("boom"))
+}
+
+type webhookRecorder struct {
+	mu    sync.Mutex
+	texts []string
+}
+
+func (w *webhookRecorder) posts() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]string(nil), w.texts...)
+}
+
+func recordAlerts(t *testing.T, p *Poller) *webhookRecorder {
+	t.Helper()
+	rec := &webhookRecorder{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]string
+		_ = json.Unmarshal(raw, &body)
+		rec.mu.Lock()
+		rec.texts = append(rec.texts, body["text"])
+		rec.mu.Unlock()
+	}))
+	t.Cleanup(srv.Close)
+	p.alerts = alerts.NewSlack(srv.URL)
+	return rec
+}
+
+func TestBudgetTimeoutAlertsOnce(t *testing.T) {
+	database := NewMockDatabase()
+	generator := NewMockReviewGenerator()
+	generator.SimulateDelay = 100 * time.Millisecond
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), generator)
+	p.reviewPipelineMargin = 20 * time.Millisecond
+	rec := recordAlerts(t, p)
+	job := reviewJobWithoutAgent(t, "run-29100000000000000000000000000001")
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		LastCommitSHA: job.PR.CommitSHA, Status: "generating",
+	}))
+
+	require.NoError(t, p.ProcessReviewJob(context.Background(), job))
+	waitForReviewJob(t, p, job)
+
+	posts := rec.posts()
+	require.Len(t, posts, 1)
+	assert.Contains(t, posts[0], "the review ran out of time")
+}
+
+func TestPublishFailureAlertsOnce(t *testing.T) {
+	database := NewMockDatabase()
+	storage := NewMockReviewStorage()
+	storage.SaveSidecarFunc = func(_ context.Context, _ string, contentType string, _ []byte) error {
+		if contentType == "text/html; charset=utf-8" {
+			return errors.New("bucket unavailable")
+		}
+		return nil
+	}
+	p := newTestPollerFull(NewMockGitHubClient(), database, storage, NewMockReviewGenerator())
+	rec := recordAlerts(t, p)
+	job := customReviewJob(t, "run-29200000000000000000000000000001")
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		LastCommitSHA: job.PR.CommitSHA, Status: "generating",
+	}))
+
+	require.NoError(t, p.ProcessReviewJob(context.Background(), job))
+	waitForReviewJob(t, p, job)
+
+	run, err := database.GetReviewRun(job.RunID)
+	require.NoError(t, err)
+	require.Equal(t, db.ReviewRunStatusFailed, run.Status)
+	posts := rec.posts()
+	require.Len(t, posts, 1)
+	assert.Contains(t, posts[0], "bucket unavailable")
+}
+
+func TestGenerationFailureAlertsOnce(t *testing.T) {
+	database := NewMockDatabase()
+	generator := NewMockReviewGenerator()
+	job := customReviewJob(t, "run-29300000000000000000000000000001")
+	generator.Results["acme/widgets/7"] = struct {
+		Result *ReviewResult
+		Err    error
+	}{Err: errors.New("provider unavailable")}
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), generator)
+	rec := recordAlerts(t, p)
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		LastCommitSHA: job.PR.CommitSHA, Status: "generating",
+	}))
+
+	require.NoError(t, p.ProcessReviewJob(context.Background(), job))
+	waitForReviewJob(t, p, job)
+
+	posts := rec.posts()
+	require.Len(t, posts, 1)
+	assert.Contains(t, posts[0], "provider unavailable")
+}
+
+func TestCancelledReviewDoesNotAlert(t *testing.T) {
+	database := NewMockDatabase()
+	storage := NewMockReviewStorage()
+	saveStarted := make(chan struct{})
+	storage.SaveSidecarFunc = func(ctx context.Context, _ string, contentType string, _ []byte) error {
+		if contentType == "text/html; charset=utf-8" {
+			close(saveStarted)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	}
+	job := customReviewJob(t, "run-29400000000000000000000000000001")
+	p := newTestPollerFull(NewMockGitHubClient(), database, storage, NewMockReviewGenerator())
+	rec := recordAlerts(t, p)
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		LastCommitSHA: job.PR.CommitSHA, Status: "generating",
+	}))
+	require.NoError(t, p.ProcessReviewJob(context.Background(), job))
+	select {
+	case <-saveStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("review did not reach artifact save")
+	}
+	require.NoError(t, database.UpdatePRStatus(job.PR.Owner, job.PR.Repo, job.PR.Number, "pending"))
+	require.True(t, p.killReview(job.PR.Owner, job.PR.Repo, job.PR.Number))
+	waitForReviewRunStatus(t, database, job.RunID, db.ReviewRunStatusCancelled)
+	waitForReviewJob(t, p, job)
+
+	assert.Empty(t, rec.posts())
+}
+
+func TestFailureCauseNamesBudgetTimeout(t *testing.T) {
+	summary := errReviewRunBudgetExceeded.Error() + ": agent failed after 57 turns: read stdout: file already closed"
+	assert.Equal(t, "the review ran out of time", failureCause(errors.New(summary)))
 }

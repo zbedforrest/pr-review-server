@@ -2,15 +2,19 @@ package poller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"time"
+
+	"pr-review-server/db"
 )
 
 // failureCauses names the review failures seen in production, matched on
 // the error text, so the alert says what broke without the raw chain.
 var failureCauses = []struct{ match, label string }{
+	{"wall-clock budget exceeded", "the review ran out of time"},
 	{"couldn't find remote ref", "GitHub has no head ref for the PR"},
 	{"file already closed", "every agent run hit the wall clock"},
 	{"status 406", "the diff is too large for GitHub to serve"},
@@ -32,6 +36,20 @@ func failureCause(err error) string {
 		line = string(r[:300]) + "..."
 	}
 	return line
+}
+
+// alertTerminalFailure alerts on a run this worker just finished as failed or
+// timed out. Cancelled, superseded and outdated runs stay silent.
+func (p *Poller) alertTerminalFailure(exec *reviewExecution, patch db.ReviewRunPatch) {
+	if patch.Status == nil || (*patch.Status != db.ReviewRunStatusFailed && *patch.Status != db.ReviewRunStatusTimedOut) {
+		return
+	}
+	summary := "review failed"
+	if patch.ErrorSummary != nil && *patch.ErrorSummary != "" {
+		summary = *patch.ErrorSummary
+	}
+	pr := exec.Job.PR
+	p.alertReviewFailure(pr.Owner, pr.Repo, pr.Number, pr.Author, pr.CommitSHA, exec.Job.RunID, errors.New(summary))
 }
 
 // alertReviewFailure posts a failed review to the alert channel, once per
