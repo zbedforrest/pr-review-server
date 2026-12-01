@@ -20,10 +20,6 @@ var (
 	tokenMintPath = regexp.MustCompile(`^(/api/v3)?/app/installations/\d+/access_tokens$`)
 	oauthExchange = regexp.MustCompile(`^/login/oauth/access_token$`)
 	graphQLPath   = regexp.MustCompile(`^(/api)?(/v3)?/graphql$`)
-	// mutationWord finds a mutation operation anywhere in a GraphQL document,
-	// after a fragment or another operation too. Field names such as
-	// clientMutationId never match: the keyword is lowercase and whole.
-	mutationWord = regexp.MustCompile(`(^|[^A-Za-z0-9_])mutation([^A-Za-z0-9_]|$)`)
 )
 
 // graphQLWrites reports whether a GraphQL request body may write: it holds a
@@ -35,7 +31,68 @@ func graphQLWrites(body []byte) bool {
 	if err := json.Unmarshal(body, &req); err != nil || req.Query == "" {
 		return true
 	}
-	return mutationWord.MatchString(req.Query)
+	return hasMutationOperation(req.Query)
+}
+
+// hasMutationOperation reports whether any top-level definition in a GraphQL
+// document is a mutation. Strings, block strings and comments are skipped, so
+// a repository, argument or operation named "mutation" reads as a query.
+func hasMutationOperation(doc string) bool {
+	depth, defStart := 0, true
+	for i := 0; i < len(doc); {
+		c := doc[i]
+		switch {
+		case c == '#':
+			for i < len(doc) && doc[i] != '\n' {
+				i++
+			}
+		case strings.HasPrefix(doc[i:], `"""`):
+			end := strings.Index(doc[i+3:], `"""`)
+			if end < 0 {
+				return true
+			}
+			i += end + 6
+		case c == '"':
+			i++
+			for i < len(doc) && doc[i] != '"' {
+				if doc[i] == '\\' {
+					i++
+				}
+				i++
+			}
+			if i >= len(doc) {
+				return true
+			}
+			i++
+		case c == '{' || c == '(':
+			if depth == 0 {
+				defStart = false
+			}
+			depth++
+			i++
+		case c == '}' || c == ')':
+			depth--
+			if depth == 0 && c == '}' {
+				defStart = true
+			}
+			i++
+		case c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z':
+			j := i
+			for j < len(doc) && (doc[j] == '_' || doc[j] >= 'A' && doc[j] <= 'Z' || doc[j] >= 'a' && doc[j] <= 'z' || doc[j] >= '0' && doc[j] <= '9') {
+				j++
+			}
+			if depth == 0 && defStart {
+				if doc[i:j] == "mutation" {
+					return true
+				}
+				defStart = false
+			}
+			i = j
+		default:
+			i++
+		}
+	}
+	return false
 }
 
 // readOnlyTransport passes reads, App token minting, the OAuth code exchange

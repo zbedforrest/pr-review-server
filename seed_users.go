@@ -35,17 +35,19 @@ func seedUsers(ctx context.Context, database db.Database, logins string, lookup 
 }
 
 func seedUser(ctx context.Context, database db.Database, login string, lookup gitHubUserLookup) error {
-	existing, err := database.GetUserByUsername(login)
-	if err != nil || existing != nil {
-		return err
-	}
 	id, err := lookup(ctx, login)
 	if err != nil {
 		return err
 	}
-	// The account may already exist under an older login or another casing.
 	if existing, err := database.GetUserByGitHubID(id); err != nil || existing != nil {
 		return err
+	}
+	byName, err := database.GetUserByUsername(login)
+	if err != nil {
+		return err
+	}
+	if byName != nil {
+		return fmt.Errorf("login is already attached to GitHub ID %d", byName.GitHubID)
 	}
 	user := &db.User{GitHubID: id, GitHubUsername: login, GitHubAvatarURL: fmt.Sprintf("https://github.com/%s.png", login)}
 	if err := database.CreateUser(user); err != nil {

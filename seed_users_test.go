@@ -16,11 +16,7 @@ func TestSeedUsersCreatesMissingLoginsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids := map[string]int64{"alice": 101, "bob": 202}
-	calls := 0
-	lookup := func(_ context.Context, login string) (int64, error) {
-		calls++
-		return ids[login], nil
-	}
+	lookup := func(_ context.Context, login string) (int64, error) { return ids[login], nil }
 	for i := 0; i < 2; i++ {
 		if err := seedUsers(context.Background(), database, " alice, bob,,", lookup); err != nil {
 			t.Fatal(err)
@@ -31,9 +27,6 @@ func TestSeedUsersCreatesMissingLoginsOnce(t *testing.T) {
 		if err != nil || u == nil || u.GitHubUsername != login {
 			t.Fatalf("user %s: %+v err=%v", login, u, err)
 		}
-	}
-	if calls != 2 {
-		t.Fatalf("GitHub lookups = %d, want one per new login", calls)
 	}
 }
 
@@ -68,5 +61,19 @@ func TestSeedUsersContinuesPastAFailingLogin(t *testing.T) {
 	}
 	if u, _ := database.GetUserByGitHubID(202); u == nil {
 		t.Fatal("bob was not seeded after ghost failed")
+	}
+}
+
+func TestSeedUsersRefusesLoginHeldByAnotherAccount(t *testing.T) {
+	database, err := db.NewGormSQLite(filepath.Join(t.TempDir(), "seed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CreateUser(&db.User{GitHubID: 101, GitHubUsername: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	lookup := func(_ context.Context, login string) (int64, error) { return 999, nil }
+	if err := seedUsers(context.Background(), database, "alice", lookup); err == nil {
+		t.Fatal("seeding a login stored under another GitHub ID reported success")
 	}
 }
