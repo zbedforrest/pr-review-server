@@ -125,10 +125,15 @@ func (v CommentView) Folded() bool {
 // FoldLabel is the folded card's marker text, naming the verdict when one
 // caused the hold.
 func (v CommentView) FoldLabel() string {
-	if v.VerifyClass == "refuted" || v.VerifyClass == "disputed" {
-		return "Held back: " + strings.ToLower(v.VerifyPill)
+	if v.VerifyClass != "refuted" && v.VerifyClass != "disputed" {
+		return "Held back"
 	}
-	return "Held back"
+	// The verifier's own hold carries the pill "HELD", which would only
+	// repeat the status, so it is named by what the verifier did.
+	if v.VerifyPill == verifyHeld {
+		return "Held back: verifier could not stand behind it"
+	}
+	return "Held back: " + strings.ToLower(v.VerifyPill)
 }
 
 // displayOf is the rewrite GitHub posts for c, or nil when it has none.

@@ -420,3 +420,18 @@ func TestTopFindingsListsOnlyWhatStandsAboveTheRest(t *testing.T) {
 	assert.Equal(t, []int{4, 1, 3}, orders(topFindings([]FixFirstItem{item("MEDIUM", 3), item("MEDIUM", 1), item("LOW", 2), item("CRITICAL", 4), item("MEDIUM", 5)})))
 	assert.Empty(t, topFindings(nil))
 }
+
+func TestFoldLabelNamesTheVerdictWithoutRepeatingTheStatus(t *testing.T) {
+	cases := []struct{ class, pill, want string }{
+		{"disputed", verifyHeld, "Held back: verifier could not stand behind it"},
+		{"disputed", verifyLowValue, "Held back: low value"},
+		{"refuted", verifyRefuted, "Held back: refuted"},
+		{"none", verifyNone, "Held back"},
+	}
+	for _, c := range cases {
+		v := CommentView{HeldReason: "x", VerifyMark: VerifyMark{VerifyClass: c.class, VerifyPill: c.pill}}
+		if got := v.FoldLabel(); got != c.want {
+			t.Errorf("FoldLabel(%s, %s) = %q, want %q", c.class, c.pill, got, c.want)
+		}
+	}
+}
