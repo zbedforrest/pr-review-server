@@ -93,7 +93,7 @@ func toMap(rows []countRow) map[string]int {
 // plain SQL that runs on both dialects; percentiles are left to the evaluator.
 // budget returns how long a live run may take given its own configured agent
 // wall clock (zero when the row has none), including pipeline overhead.
-func (g *GormDB) HealthMetrics(start, end, now time.Time, budget func(agentWallClockSec int) time.Duration) (health.Metrics, error) {
+func (g *GormDB) HealthMetrics(start, end, now time.Time, budget func(profile string, agentWallClockSec int) time.Duration) (health.Metrics, error) {
 	m := health.Metrics{WindowStart: start, WindowEnd: end, Now: now}
 	quality, err := g.qualityMetrics(start, end)
 	if err != nil {
@@ -152,7 +152,7 @@ func (g *GormDB) HealthMetrics(start, end, now time.Time, budget func(agentWallC
 	// The live set is small; ages are computed in Go so both dialects agree.
 	var live []ReviewRunModel
 	if err := g.db.Where("status IN ?", []string{ReviewRunStatusQueued, ReviewRunStatusRunning}).
-		Select("status, queued_at, started_at, agent_wall_clock_sec").Find(&live).Error; err != nil {
+		Select("status, queued_at, started_at, agent_wall_clock_sec, profile").Find(&live).Error; err != nil {
 		return m, err
 	}
 	for _, run := range live {
@@ -174,7 +174,7 @@ func (g *GormDB) HealthMetrics(start, end, now time.Time, budget func(agentWallC
 				m.Queue.OldestRunningAge = age
 			}
 			if budget != nil {
-				if allowed := budget(run.AgentWallClockSec); allowed > 0 && age > allowed {
+				if allowed := budget(run.Profile, run.AgentWallClockSec); allowed > 0 && age > allowed {
 					m.Queue.RunningOverBudget++
 					if age > 2*allowed {
 						m.Queue.RunningOverTwiceBudget++

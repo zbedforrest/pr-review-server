@@ -408,3 +408,10 @@ func TestReviewTimeoutHoldsTheEnsembleAndItsFallback(t *testing.T) {
 	assert.Equal(t, ReviewPipelineMargin+(900+900)*time.Second, reviewTimeout(lite),
 		"a large PR's ensemble and its sequential lite_classic fallback both fit the lease")
 }
+
+func TestAgentBudgetSecondsCountsSizeTiersAndFallback(t *testing.T) {
+	assert.Equal(t, 900+900, AgentBudgetSeconds(runconfig.ProfileLite, 360), "a lite run may use the largest tier, then its fallback's")
+	assert.Equal(t, 900, AgentBudgetSeconds(runconfig.ProfileLiteClassic, 300))
+	assert.Equal(t, 420, AgentBudgetSeconds(runconfig.ProfileLiteClassic, 420), "a caller-chosen wall clock stands")
+	assert.Equal(t, 600, AgentBudgetSeconds("", 600), "an unknown profile keeps the run's own wall clock")
+}

@@ -1286,3 +1286,21 @@ func (p *Poller) wallClockCeiling() int {
 	}
 	return policy.MaxWallClockSeconds
 }
+
+// AgentBudgetSeconds is the most agent time a run of profile with the given
+// wall clock can use, as its lease counts it: the longest single-run budget,
+// plus an ensemble's fallback.
+func AgentBudgetSeconds(profile string, agentWallClockSec int) int {
+	cfg, err := runconfig.Expand(profile, runconfig.Effective{})
+	if err != nil || profile == "" {
+		return agentWallClockSec
+	}
+	cfg.Agent.WallClockSeconds = agentWallClockSec
+	total := longestAgentWallClock(cfg)
+	if cfg.Ensemble != nil && cfg.Ensemble.FallbackProfile != "" {
+		if fallback, err := runconfig.Expand(cfg.Ensemble.FallbackProfile, runconfig.Effective{}); err == nil {
+			total += longestAgentWallClock(fallback)
+		}
+	}
+	return total
+}

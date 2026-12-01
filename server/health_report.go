@@ -21,7 +21,7 @@ const (
 
 // healthStore is the slice of the database the daily report needs.
 type healthStore interface {
-	HealthMetrics(start, end, now time.Time, budget func(agentWallClockSec int) time.Duration) (health.Metrics, error)
+	HealthMetrics(start, end, now time.Time, budget func(profile string, agentWallClockSec int) time.Duration) (health.Metrics, error)
 	SaveHealthReport(*db.HealthReport) error
 	ListHealthReports(limit int) ([]db.HealthReport, error)
 }
@@ -62,13 +62,14 @@ func (s *Server) handleDailyHealthJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runDailyHealth(store healthStore, now time.Time, feedbackRun feedbackOutcome) (health.Report, error) {
-	// A run's budget is its own agent wall clock (API callers may raise it)
-	// plus the pipeline margin for the first pass, clone and save.
-	budget := func(agentWallClockSec int) time.Duration {
+	// A run's budget is the most agent time its profile can grant (its own
+	// wall clock, which API callers may raise, the capped-diff and size
+	// budgets, and an ensemble's fallback) plus the pipeline margin.
+	budget := func(profile string, agentWallClockSec int) time.Duration {
 		if agentWallClockSec <= 0 {
 			agentWallClockSec = s.cfg.AgentWallClockSec
 		}
-		return time.Duration(agentWallClockSec)*time.Second + poller.ReviewPipelineMargin
+		return time.Duration(poller.AgentBudgetSeconds(profile, agentWallClockSec))*time.Second + poller.ReviewPipelineMargin
 	}
 	metrics, err := store.HealthMetrics(now.Add(-24*time.Hour), now, now, budget)
 	if err != nil {
