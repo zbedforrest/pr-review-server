@@ -840,6 +840,8 @@ func (p *Poller) beginReviewExecution(job ReviewJob) (*reviewExecution, error) {
 			log.Printf("[REVIEWER] WARN: release lease for run %s after reload failure: %v", job.RunID, patchErr)
 		} else if !updated {
 			log.Printf("[REVIEWER] WARN: run %s lost its lease before reload-failure cleanup", job.RunID)
+		} else if !p.headMoved(job.PR.Owner, job.PR.Repo, job.PR.Number, job.PR.CommitSHA) {
+			p.alertReviewFailure(job.PR.Owner, job.PR.Repo, job.PR.Number, job.PR.Author, job.PR.CommitSHA, job.RunID, reloadErr)
 		}
 		return nil, reloadErr
 	}

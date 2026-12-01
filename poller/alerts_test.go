@@ -17,7 +17,9 @@ import (
 
 	"pr-review-server/config"
 	"pr-review-server/db"
+	"pr-review-server/github"
 	"pr-review-server/pkg/alerts"
+	"pr-review-server/pkg/reviewer/service"
 )
 
 func TestFailureCauseNamesKnownFailures(t *testing.T) {
@@ -357,4 +359,47 @@ func TestProviderInitOutageWithPersistedRunsAlertsOnce(t *testing.T) {
 	posts := rec.posts()
 	require.Len(t, posts, 1)
 	assert.Contains(t, posts[0], "cannot start automatic reviews")
+}
+
+func TestQueueAbandonedWithLiveReplacementDoesNotAlert(t *testing.T) {
+	database := NewMockDatabase()
+	p := newTestPoller(NewMockGitHubClient(), database)
+	rec := recordAlerts(t, p)
+	stale := customReviewJob(t, "run-30200000000000000000000000000001")
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: stale.PR.Owner, RepoName: stale.PR.Repo, PRNumber: stale.PR.Number,
+		LastCommitSHA: stale.PR.CommitSHA, Status: "pending",
+	}))
+	require.NoError(t, p.ensureReviewRun(stale))
+	abandoned, err := database.AbandonExpiredReviewRuns(time.Now().UTC().Add(2*ReviewQueueAbandonAfter), 0, ReviewQueueAbandonAfter)
+	require.NoError(t, err)
+	require.Equal(t, []string{stale.RunID}, abandoned)
+	require.NoError(t, p.ensureReviewRun(customReviewJob(t, "run-30200000000000000000000000000002")))
+
+	p.alertAbandonedRuns(abandoned)
+
+	assert.Empty(t, rec.posts())
+}
+
+func TestInvalidDeploymentDefaultsAlertOnce(t *testing.T) {
+	database := NewMockDatabase()
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), NewMockReviewGenerator())
+	rec := recordAlerts(t, p)
+	p.cfg.AgenticReviews = true
+	p.cfg.AgentBackend = service.AgentBackendOpenRouter
+	p.cfg.AgentModel = service.DefaultOpenRouterAgentModel
+	p.cfg.AgentEffort = "high"
+	p.cfg.AgentWallClockSec = 30
+	p.cfg.AgentMaxTurns = 5
+	p.cfg.OpenRouterAPIKey = ""
+	prs := []github.PullRequest{
+		{Owner: "acme", Repo: "widgets", Number: 7, CommitSHA: "0123456789abcdef0123456789abcdef01234567"},
+		{Owner: "acme", Repo: "widgets", Number: 8, CommitSHA: "1123456789abcdef0123456789abcdef01234567"},
+	}
+
+	require.Error(t, p.generateReviewsBatch(context.Background(), prs, false))
+
+	posts := rec.posts()
+	require.Len(t, posts, 1)
+	assert.Contains(t, posts[0], "invalid deployment review defaults")
 }

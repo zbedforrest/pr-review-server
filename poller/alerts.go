@@ -82,11 +82,27 @@ func (p *Poller) alertAbandonedRuns(runIDs []string) {
 		if err != nil || pr == nil || pr.LastCommitSHA != run.CommitSHA || pr.Status == "completed" {
 			continue
 		}
-		if run.TerminalCode != "queue_abandoned" && pr.Status != "error" {
+		if run.TerminalCode == "queue_abandoned" {
+			if p.hasLiveRun(run.RepoOwner, run.RepoName, run.PRNumber) {
+				continue
+			}
+		} else if pr.Status != "error" {
 			continue
 		}
 		p.alertReviewFailure(run.RepoOwner, run.RepoName, run.PRNumber, "", run.CommitSHA, run.RunID, errors.New(run.ErrorSummary))
 	}
+}
+
+// hasLiveRun reports whether the PR has a queued or running review, or the
+// lookup failed, so a replaced run stays silent.
+func (p *Poller) hasLiveRun(owner, repo string, number int) bool {
+	for _, status := range []string{db.ReviewRunStatusQueued, db.ReviewRunStatusRunning} {
+		live, err := p.db.ListReviewRuns(db.ReviewRunFilter{RepoOwner: owner, RepoName: repo, PRNumber: number, Status: status, Limit: 1})
+		if err != nil || len(live) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // alertProviderInitFailure posts once a day per cause when automatic reviews

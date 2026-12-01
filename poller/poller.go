@@ -3651,6 +3651,9 @@ func (p *Poller) batchReviewJobs(prs []github.PullRequest, force bool) ([]Review
 	jobs := make([]ReviewJob, 0, len(prs))
 	var dispatchErrors []error
 	snapshot, snapshotErr := p.defaultReviewSnapshot()
+	if snapshotErr != nil && len(prs) > 0 {
+		p.alertProviderInitFailure(fmt.Errorf("invalid deployment review defaults: %w", snapshotErr))
+	}
 	for _, pr := range prs {
 		if snapshotErr != nil {
 			configErr := fmt.Errorf("invalid deployment review defaults for %s/%s#%d: %w", pr.Owner, pr.Repo, pr.Number, snapshotErr)
