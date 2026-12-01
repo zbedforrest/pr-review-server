@@ -1304,3 +1304,15 @@ func AgentBudgetSeconds(profile string, agentWallClockSec int) int {
 	}
 	return total
 }
+
+// ReviewLease is how long a run of profile with the given agent wall clock
+// may take before its lease expires: the same sum reviewTimeout uses, with
+// the ensemble's verify, gate and rewrite allowances.
+func (p *Poller) ReviewLease(profile string, agentWallClockSec int) time.Duration {
+	cfg, err := runconfig.Expand(profile, runconfig.Effective{})
+	if err != nil || profile == "" {
+		return time.Duration(agentWallClockSec)*time.Second + ReviewPipelineMargin
+	}
+	cfg.Agent.WallClockSeconds = agentWallClockSec
+	return p.reviewTimeout(cfg)
+}

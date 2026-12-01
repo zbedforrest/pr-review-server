@@ -62,12 +62,18 @@ func (s *Server) handleDailyHealthJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runDailyHealth(store healthStore, now time.Time, feedbackRun feedbackOutcome) (health.Report, error) {
-	// A run's budget is the most agent time its profile can grant (its own
-	// wall clock, which API callers may raise, the capped-diff and size
-	// budgets, and an ensemble's fallback) plus the pipeline margin.
+	// A run's budget is its lease: the most agent time its profile can grant
+	// (its own wall clock, which API callers may raise, the capped-diff and
+	// size budgets, an ensemble's fallback), the pipeline margin, and an
+	// ensemble's verify, gate and rewrite allowances.
 	budget := func(profile string, agentWallClockSec int) time.Duration {
 		if agentWallClockSec <= 0 {
 			agentWallClockSec = s.cfg.AgentWallClockSec
+		}
+		if leases, ok := s.poller.(interface {
+			ReviewLease(profile string, agentWallClockSec int) time.Duration
+		}); ok {
+			return leases.ReviewLease(profile, agentWallClockSec)
 		}
 		return time.Duration(poller.AgentBudgetSeconds(profile, agentWallClockSec))*time.Second + poller.ReviewPipelineMargin
 	}

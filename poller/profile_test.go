@@ -415,3 +415,13 @@ func TestAgentBudgetSecondsCountsSizeTiersAndFallback(t *testing.T) {
 	assert.Equal(t, 420, AgentBudgetSeconds(runconfig.ProfileLiteClassic, 420), "a caller-chosen wall clock stands")
 	assert.Equal(t, 600, AgentBudgetSeconds("", 600), "an unknown profile keeps the run's own wall clock")
 }
+
+func TestReviewLeaseMatchesTheRunTimeout(t *testing.T) {
+	p := newTestPoller(&MockGitHubClient{}, &MockDatabase{})
+	lite, err := runconfig.Expand(runconfig.ProfileLite, runconfig.Effective{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, p.reviewTimeout(lite), p.ReviewLease(runconfig.ProfileLite, lite.Agent.WallClockSeconds),
+		"the health budget is the lease, allowances included")
+}
