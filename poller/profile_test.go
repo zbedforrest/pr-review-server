@@ -112,6 +112,25 @@ func TestEnsureReviewRunRecordsProfileColumn(t *testing.T) {
 	assert.Equal(t, 120, run.AgentMaxTurns)
 }
 
+func TestAgentConfigForExecutionKeepsARequestedWallClock(t *testing.T) {
+	p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
+	p.cfg.ReviewMaxWallClockSec = 900
+	job := liteReviewJob(t, "run-51000000000000000000000000000009", runconfig.ProfileLiteClassic)
+	job.Config.Sources["agent.wall_clock_seconds"] = runconfig.SourceRequest
+	cfg := p.agentConfigForExecution(&reviewExecution{Job: job}, "tok")
+	if cfg.SizeWallClock != nil {
+		assert.Zero(t, cfg.SizeWallClock(3000), "a requested wall clock stands as given")
+	}
+	fallback, err := p.ensembleFallbackConfig(runconfig.ProfileLiteClassic, cfg)
+	require.NoError(t, err)
+	assert.Nil(t, fallback.SizeWallClock, "the fallback keeps a requested wall clock unsized")
+	sizedBase := p.agentConfigForExecution(&reviewExecution{Job: liteReviewJob(t, "run-51000000000000000000000000000010", runconfig.ProfileLiteClassic)}, "tok")
+	sizedFallback, err := p.ensembleFallbackConfig(runconfig.ProfileLiteClassic, sizedBase)
+	require.NoError(t, err)
+	require.NotNil(t, sizedFallback.SizeWallClock)
+	assert.Equal(t, 900*time.Second, sizedFallback.SizeWallClock(3000))
+}
+
 func TestAgentConfigForExecutionFollowsTheProfile(t *testing.T) {
 	p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
 	p.bugMemory = &service.BugMemoryLibrary{Version: "v1"}

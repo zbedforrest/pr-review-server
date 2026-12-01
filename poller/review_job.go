@@ -721,11 +721,15 @@ func (p *Poller) agentConfigForExecution(exec *reviewExecution, gitToken string)
 		pr := exec.Job.PR
 		priors = p.priorFindingsFor(pr.Owner, pr.Repo, pr.Number, pr.Author)
 	}
+	var sized func(int) time.Duration
+	if exec.Job.Config.Sources["agent.wall_clock_seconds"] != runconfig.SourceRequest {
+		sized = sizeWallClock(effective, p.wallClockCeiling())
+	}
 	return service.AgentConfig{
 		CloneRootDir: p.cfg.AgentCloneRootDir, LogsDir: p.cfg.AgentLogsDir,
 		WallClock: time.Duration(agent.WallClockSeconds) * time.Second, MaxTurns: agent.MaxTurns,
 		CappedDiffWallClock: time.Duration(runconfig.CappedDiffWallClockSeconds(effective)) * time.Second,
-		SizeWallClock:       sizeWallClock(effective, p.wallClockCeiling()),
+		SizeWallClock:       sized,
 		GitHubToken:         gitToken, Backend: agent.Backend, Model: agent.Model, Effort: agent.Effort,
 		Tools: agent.Tools, Prompt: agent.Prompt, SkipGates: !effective.Gates,
 		CollectCitedFiles: !effective.FirstPass.Enabled,
