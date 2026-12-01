@@ -352,7 +352,7 @@ type Database interface {
 	ClaimOrRenewQueuedReviewRunLease(runID, holder string, now, leaseExpiresAt time.Time) (bool, error)
 	ClaimReviewRun(runID, holder string, now, leaseExpiresAt time.Time) (bool, error)
 	RenewReviewRunLease(runID, holder string, now, leaseExpiresAt time.Time) (bool, error)
-	AbandonExpiredReviewRuns(now time.Time, runningGrace, queuedMaxAge time.Duration) (int, error)
+	AbandonExpiredReviewRuns(now time.Time, runningGrace, queuedMaxAge time.Duration) ([]string, error)
 	UpsertReviewStageAttempt(attempt *ReviewStageAttempt) error
 	ListReviewStageAttempts(runID string) ([]ReviewStageAttempt, error)
 	ReviewProfileStats(since time.Time) (map[string]ReviewProfileStats, error)

@@ -862,6 +862,8 @@ func (p *Poller) beginReviewExecution(job ReviewJob) (*reviewExecution, error) {
 			log.Printf("[REVIEWER] WARN: release lease for run %s after reload failure: %v", job.RunID, patchErr)
 		} else if !updated {
 			log.Printf("[REVIEWER] WARN: run %s lost its lease before reload-failure cleanup", job.RunID)
+		} else if !p.headMoved(job.PR.Owner, job.PR.Repo, job.PR.Number, job.PR.CommitSHA) {
+			p.alertReviewFailure(job.PR.Owner, job.PR.Repo, job.PR.Number, job.PR.Author, job.PR.CommitSHA, job.RunID, reloadErr)
 		}
 		return nil, reloadErr
 	}
@@ -929,6 +931,9 @@ func (p *Poller) finishReviewExecution(exec *reviewExecution, patch db.ReviewRun
 	for attempt := 1; attempt <= reviewLedgerRetryAttempts; attempt++ {
 		updated, err := p.db.PatchReviewRunAsHolder(exec.Job.RunID, exec.Holder, time.Now().UTC(), patch)
 		if err == nil {
+			if updated {
+				p.alertTerminalFailure(exec, patch)
+			}
 			return updated
 		}
 		if attempt == reviewLedgerRetryAttempts {
@@ -1117,6 +1122,10 @@ func (p *Poller) rejectQueuedReviewJob(job ReviewJob, status, terminalCode, fail
 		log.Printf("[REVIEWER] WARN: reject queued run %s: %v", job.RunID, err)
 		return false
 	}
+	if updated && status == db.ReviewRunStatusFailed && terminalCode != "provider_init_failed" && !p.headMoved(job.PR.Owner, job.PR.Repo, job.PR.Number, job.PR.CommitSHA) {
+		pr := job.PR
+		p.alertReviewFailure(pr.Owner, pr.Repo, pr.Number, pr.Author, pr.CommitSHA, job.RunID, errors.New(errorSummary))
+	}
 	return updated
 }
 
@@ -1194,6 +1203,9 @@ func (p *Poller) completeQueuedReviewJobFromCache(job ReviewJob, htmlPath string
 }
 
 func (p *Poller) rejectProviderInitJobs(jobs []ReviewJob, cause error) {
+	if len(jobs) > 0 {
+		p.alertProviderInitFailure(cause)
+	}
 	for _, job := range jobs {
 		persistFailure := job.TriggerSource != "poller"
 		if !persistFailure {

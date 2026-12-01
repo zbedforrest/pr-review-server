@@ -12,6 +12,7 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"pr-review-server/pkg/alerts"
 	"pr-review-server/pkg/telemetry"
 	"pr-review-server/pkg/telemetry/newrelic"
 	"sort"
@@ -109,6 +110,7 @@ type Poller struct {
 	ghClient         GitHubClient
 	ghClientConcrete *github.Client // Concrete client for reviewer service (which uses a different interface)
 	gcsClient        *gcs.Client
+	alerts           *alerts.Slack             // nil = failures are only logged
 	bugMemory        *service.BugMemoryLibrary // nil = feature off
 	storage          ReviewStorage             // Optional: for testing. If nil, uses gcsClient/local storage
 	reviewGenerator  ReviewGenerator           // Optional: for testing. If nil, uses real reviewer service
@@ -425,6 +427,7 @@ func New(cfg *config.Config, database db.Database, ghClient *github.Client, gcsC
 		ghClient:          ghClient,
 		ghClientConcrete:  ghClient,
 		gcsClient:         gcsClient,
+		alerts:            alerts.NewSlack(os.Getenv(alerts.WebhookEnv)),
 		legacyLedger:      publisher.LegacyLedgerFromEnv(),
 		threadsOff:        !publisher.ThreadResolutionFromEnv(),
 		externalOff:       !publisher.ExternalReconcileFromEnv(),
@@ -1403,8 +1406,9 @@ func (p *Poller) monitorReviewerProcesses(ctx context.Context, ticker *time.Tick
 			if p.isLeader() {
 				if abandoned, err := p.db.AbandonExpiredReviewRuns(now, ReviewLeaseCompletionGrace, ReviewQueueAbandonAfter); err != nil {
 					log.Printf("[MONITOR] WARNING: failed to abandon expired review runs: %v", err)
-				} else if abandoned > 0 {
-					log.Printf("[MONITOR] marked %d expired review runs timed out", abandoned)
+				} else if len(abandoned) > 0 {
+					log.Printf("[MONITOR] marked %d expired review runs timed out", len(abandoned))
+					go p.alertAbandonedRuns(abandoned)
 				}
 			}
 			p.reviewsMutex.Lock()
@@ -3657,6 +3661,9 @@ func (p *Poller) batchReviewJobs(prs []github.PullRequest, force bool) ([]Review
 	jobs := make([]ReviewJob, 0, len(prs))
 	var dispatchErrors []error
 	snapshot, snapshotErr := p.defaultReviewSnapshot()
+	if snapshotErr != nil && len(prs) > 0 {
+		p.alertProviderInitFailure(fmt.Errorf("invalid deployment review defaults: %w", snapshotErr))
+	}
 	for _, pr := range prs {
 		if snapshotErr != nil {
 			configErr := fmt.Errorf("invalid deployment review defaults for %s/%s#%d: %w", pr.Owner, pr.Repo, pr.Number, snapshotErr)
