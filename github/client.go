@@ -1784,3 +1784,12 @@ func (c *Client) GetCurrentUser(token string) (User, error) {
 	}
 	return User{Login: u.GetLogin()}, nil
 }
+
+// UserID is the numeric GitHub ID of login.
+func (c *Client) UserID(ctx context.Context, login string) (int64, error) {
+	u, _, err := c.gh.Users.Get(ctx, login)
+	if err != nil {
+		return 0, fmt.Errorf("get user %s: %w", login, err)
+	}
+	return u.GetID(), nil
+}

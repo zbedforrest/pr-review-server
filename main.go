@@ -24,6 +24,9 @@ import (
 
 func main() {
 	// Load configuration
+	if os.Getenv(github.ReadOnlyEnv) == "true" {
+		github.EnableReadOnly()
+	}
 	cfg := config.Load()
 
 	// Unified startup - always use the same architecture
@@ -180,6 +183,12 @@ func start(cfg *config.Config) {
 		}
 		ghClient = github.NewClient(token, "")
 		ghClient.SetAppClient(appClient)
+		if logins := os.Getenv(seedUsersEnv); logins != "" {
+			lookup := func(ctx context.Context, login string) (int64, error) { return ghClient.UserID(ctx, login) }
+			if err := seedUsers(ctx, database, logins, lookup); err != nil {
+				log.Printf("[SEED] %v", err)
+			}
+		}
 		log.Println("GitHub client initialized with installation token (multi-user mode)")
 		if cfg.GitHubOrgName != "" {
 			log.Printf("Polling all open PRs for org: %s", cfg.GitHubOrgName)
