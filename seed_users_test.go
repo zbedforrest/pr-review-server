@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"pr-review-server/db"
@@ -32,5 +34,39 @@ func TestSeedUsersCreatesMissingLoginsOnce(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("GitHub lookups = %d, want one per new login", calls)
+	}
+}
+
+func TestSeedUsersSkipsAccountKnownUnderAnotherLogin(t *testing.T) {
+	database, err := db.NewGormSQLite(filepath.Join(t.TempDir(), "seed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CreateUser(&db.User{GitHubID: 101, GitHubUsername: "Alice"}); err != nil {
+		t.Fatal(err)
+	}
+	lookup := func(_ context.Context, login string) (int64, error) { return 101, nil }
+	if err := seedUsers(context.Background(), database, "alice", lookup); err != nil {
+		t.Fatalf("seeding an account already present under another casing: %v", err)
+	}
+}
+
+func TestSeedUsersContinuesPastAFailingLogin(t *testing.T) {
+	database, err := db.NewGormSQLite(filepath.Join(t.TempDir(), "seed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := func(_ context.Context, login string) (int64, error) {
+		if login == "ghost" {
+			return 0, errors.New("404 not found")
+		}
+		return map[string]int64{"alice": 101, "bob": 202}[login], nil
+	}
+	err = seedUsers(context.Background(), database, "alice,ghost,bob", lookup)
+	if err == nil || !strings.Contains(err.Error(), "ghost") {
+		t.Fatalf("error = %v, want one naming ghost", err)
+	}
+	if u, _ := database.GetUserByGitHubID(202); u == nil {
+		t.Fatal("bob was not seeded after ghost failed")
 	}
 }
