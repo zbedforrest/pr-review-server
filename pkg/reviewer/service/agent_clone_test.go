@@ -383,6 +383,25 @@ func TestFetchAgentRefs_RecoversACommitTheHeadRefDoesNotReachYet(t *testing.T) {
 		}
 	})
 
+	t.Run("by name when GitHub never created the head ref", func(t *testing.T) {
+		run(bare, "config", "uploadpack.allowReachableSHA1InWant", "true")
+		t.Cleanup(func() { run(bare, "config", "--unset", "uploadpack.allowReachableSHA1InWant") })
+		run(bare, "update-ref", "-d", "refs/pull/1/head")
+		t.Cleanup(func() { run(bare, "update-ref", "refs/pull/1/head", oldHead) })
+		headLagSleep = func(context.Context, time.Duration) error { return nil }
+
+		cache := newCache()
+		if err := fetchAgentRefs(ctx, "t/no-ref", cache, "main", 1, newHead, "", "[test]"); err != nil {
+			t.Fatalf("fetchAgentRefs: %v", err)
+		}
+		if got := run(cache, "rev-parse", "refs/agent-pr/1"); got != newHead {
+			t.Fatalf("the PR ref is set from the commit fetched by name: %s", got)
+		}
+		if err := fetchAgentRefs(ctx, "t/no-ref-no-sha", newCache(), "main", 1, "", "", "[test]"); err == nil || !strings.Contains(err.Error(), "couldn't find remote ref") {
+			t.Fatalf("without a commit to fetch the missing ref stays an error: %v", err)
+		}
+	})
+
 	t.Run("gives up after the retries", func(t *testing.T) {
 		waits := 0
 		headLagSleep = func(context.Context, time.Duration) error { waits++; return nil }

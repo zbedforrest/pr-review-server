@@ -1432,14 +1432,17 @@ func ensureAgentCache(ctx context.Context, cloneRoot, owner, repo, defaultBranch
 // a fetch by name, else the head ref again after a wait of a few seconds).
 // No fetch here passes --depth: that would re-shallow the shared cache.
 func fetchAgentRefs(ctx context.Context, cacheKey, cacheDir, defaultBranch string, prNumber int, commitSHA, token, logPrefix string) error {
-	if err := fetchHeadAndBase(ctx, cacheKey, cacheDir, defaultBranch, prNumber, token, logPrefix); err != nil {
+	if err := fetchHeadAndBase(ctx, cacheKey, cacheDir, defaultBranch, prNumber, commitSHA != "", token, logPrefix); err != nil {
 		return err
 	}
 	return ensureHeadCommit(ctx, cacheKey, cacheDir, prNumber, commitSHA, token, logPrefix)
 }
 
 // fetchHeadAndBase is the head-ref and base-branch fetch under the mutex.
-func fetchHeadAndBase(ctx context.Context, cacheKey, cacheDir, defaultBranch string, prNumber int, token, logPrefix string) error {
+// GitHub occasionally never creates refs/pull/N/head for a PR; with a known
+// commit (headByCommit) the review goes on and ensureHeadCommit fetches the
+// commit by name instead.
+func fetchHeadAndBase(ctx context.Context, cacheKey, cacheDir, defaultBranch string, prNumber int, headByCommit bool, token, logPrefix string) error {
 	mu := cacheLock(cacheKey)
 	mu.Lock()
 	defer mu.Unlock()
@@ -1452,9 +1455,13 @@ func fetchHeadAndBase(ctx context.Context, cacheKey, cacheDir, defaultBranch str
 	fetchArgs := authHeaderArgs(token)
 	fetchArgs = append(fetchArgs, "fetch", "--quiet", "origin", fetchSpec)
 	if out, err := runGit(ctx, cacheDir, fetchArgs...); err != nil {
-		return fmt.Errorf("git fetch pr (cache): %w (%s)", err, redactToken(out, token))
+		if !headByCommit || !strings.Contains(out, "couldn't find remote ref") {
+			return fmt.Errorf("git fetch pr (cache): %w (%s)", err, redactToken(out, token))
+		}
+		log.Printf("%s WARN: GitHub has no pull/%d/head; fetching the reviewed commit by name", logPrefix, prNumber)
+	} else {
+		log.Printf("%s git fetch DONE in %s", logPrefix, time.Since(t1))
 	}
-	log.Printf("%s git fetch DONE in %s", logPrefix, time.Since(t1))
 
 	// Fetch the PR's base branch into the cache. The cache is single-branch,
 	// so without this origin/<base> never exists for a PR based on any other
