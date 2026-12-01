@@ -1,6 +1,7 @@
 package publisher
 
 import (
+	"regexp"
 	"strings"
 
 	"pr-review-server/pkg/reviewer/payload"
@@ -26,7 +27,7 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 		return 0, 0, false
 	}
 	suggested := strings.Split(m[1], "\n")
-	if looksLikeDiff(m[1]) {
+	if looksLikeDiff(m[1]) || removesAndAdds(suggested) {
 		return 0, 0, false
 	}
 	if len(suggested) == 1 {
@@ -41,6 +42,9 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 		// way is a change written as diff.
 		if marker := strings.TrimSpace(suggested[0]); (strings.HasPrefix(marker, "- ") || strings.HasPrefix(marker, "+ ")) &&
 			!strings.HasPrefix(strings.TrimSpace(f.SourceBefore[n-1]), marker[:2]) {
+			return 0, 0, false
+		}
+		if restatesWithSign(strings.TrimSpace(suggested[0]), strings.TrimSpace(f.SourceBefore[n-1])) {
 			return 0, 0, false
 		}
 		// A header whose block is delimited by indentation leaves its body
@@ -68,6 +72,11 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 	}
 	for line := first; line <= f.Line; line++ {
 		if line != start && source[line] == strings.TrimSpace(suggested[0]) {
+			return 0, 0, false
+		}
+	}
+	for i, line := range suggested {
+		if text, known := source[start+i]; known && restatesWithSign(strings.TrimSpace(line), text) {
 			return 0, 0, false
 		}
 	}
@@ -264,6 +273,39 @@ func closers(lines []string) int {
 // suggestion's last line skipped on its way to a later copy.
 func extendedCopy(line, want string) bool {
 	return want != "" && strings.HasPrefix(line, want) && strings.TrimSpace(line[len(want):]) != ""
+}
+
+// removesAndAdds reports whether the body has both a line starting with "-"
+// and one starting with "+", after indentation: a change written as diff.
+func removesAndAdds(lines []string) bool {
+	minus, plus := false, false
+	for _, line := range lines {
+		t := strings.TrimLeft(line, " \t")
+		minus = minus || strings.HasPrefix(t, "-")
+		plus = plus || strings.HasPrefix(t, "+")
+	}
+	return minus && plus
+}
+
+var identifierRe = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+
+// restatesWithSign reports whether line is a "+" or "-" followed by source
+// (exactly, or with the same identifiers in order) when source does not
+// start with that sign itself: a diff marker on the line it changes, which a
+// commit would write into the file.
+func restatesWithSign(line, source string) bool {
+	if line == "" || (line[0] != '-' && line[0] != '+') || strings.HasPrefix(source, line[:1]) {
+		return false
+	}
+	rest := strings.TrimSpace(line[1:])
+	if rest == "" || source == "" {
+		return false
+	}
+	if rest == source {
+		return true
+	}
+	a, b := identifierRe.FindAllString(rest, -1), identifierRe.FindAllString(source, -1)
+	return len(a) > 0 && strings.Join(a, " ") == strings.Join(b, " ")
 }
 
 func indent(line string) string {

@@ -416,3 +416,38 @@ func TestIndentedDiffMarkerInAOneLineSuggestionPostsAsPlainCode(t *testing.T) {
 		}
 	}
 }
+
+func TestSuggestionMixingContextAndDiffLinesPostsAsPlainCode(t *testing.T) {
+	for _, edit := range []string{"- oldCall()\n+ newCall()", "\t-oldCall()\n\t+newCall()"} {
+		finding := f("m1", "medium", "a.go", 1, "Swap the call.\n\n```suggestion\nfunc f() {\n"+edit+"\n}\n```")
+		finding.SourceBefore = []string{"func f() {"}
+		finding.SourceAfter = []string{"\toldCall()", "}", "next()"}
+		got := postOne(t, finding, linesFrom(1, 20))
+		if strings.Contains(got.Body, "```suggestion") {
+			t.Errorf("%q: got %d..%d body:\n%s", edit, got.StartLine, got.Line, got.Body)
+		}
+	}
+}
+
+func TestIndentedRemovalLineInsideASuggestionPostsAsPlainCode(t *testing.T) {
+	finding := f("m2", "medium", "a.go", 1, "Drop the call.\n\n```suggestion\nkeep()\n    - oldCall()\nkeep2()\n```")
+	finding.SourceBefore = []string{"keep()"}
+	finding.SourceAfter = []string{"oldCall()", "keep2()", "next()"}
+	got := postOne(t, finding, linesFrom(1, 20))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}
+
+func TestUnspacedSignOnAOneLineSuggestionIsADiffOnlyWhenItRestatesTheLine(t *testing.T) {
+	marker := f("s1", "medium", "a.go", 10, "Drop the call.\n\n```suggestion\n    -oldCall()\n```")
+	marker.SourceBefore = []string{"    oldCall()"}
+	if got := postOne(t, marker, linesFrom(1, 20)); strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("-oldCall() over oldCall() is a diff:\n%s", got.Body)
+	}
+	code := f("s2", "medium", "a.py", 10, "Use the shifted offset.\n\n```suggestion\n    -offset - 1,\n```")
+	code.SourceBefore = []string{"    -offset,"}
+	if got := postOne(t, code, linesFrom(1, 20)); !strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("-offset - 1, over -offset, is code:\n%s", got.Body)
+	}
+}
