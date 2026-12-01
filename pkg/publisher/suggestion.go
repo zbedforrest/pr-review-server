@@ -41,6 +41,13 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 		if strings.HasPrefix(suggested[0], "- ") && !strings.HasPrefix(strings.TrimSpace(f.SourceBefore[n-1]), "- ") {
 			return 0, 0, false
 		}
+		// A header whose block is delimited by indentation leaves its body
+		// behind when replaced by a line that opens no block.
+		header := strings.TrimSpace(f.SourceBefore[n-1])
+		if strings.HasSuffix(header, ":") && !strings.HasSuffix(strings.TrimSpace(suggested[0]), ":") &&
+			len(f.SourceAfter) > 0 && len(indent(f.SourceAfter[0])) > len(indent(f.SourceBefore[n-1])) {
+			return 0, 0, false
+		}
 		return f.Line, f.Line, true
 	}
 	if len(f.SourceBefore) == 0 {
@@ -103,8 +110,12 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 	if closers(replaced) > closers(suggested) {
 		return 0, 0, false
 	}
+	inSuggestion := map[string]bool{}
+	for _, line := range suggested {
+		inSuggestion[strings.TrimSpace(line)] = true
+	}
 	for l := start + 1; l < end; l++ {
-		if commentedCopy(source[l], last) {
+		if extendedCopy(source[l], last) && !inSuggestion[source[l]] {
 			return 0, 0, false
 		}
 	}
@@ -246,19 +257,11 @@ func closers(lines []string) int {
 	return n
 }
 
-// commentedCopy reports whether line is want with a trailing comment: the
-// real end of the block, which the exact match skipped for a later copy.
-func commentedCopy(line, want string) bool {
-	if want == "" || !strings.HasPrefix(line, want) {
-		return false
-	}
-	rest := strings.TrimSpace(line[len(want):])
-	for _, opener := range []string{"//", "#", "/*", "--", "<!--"} {
-		if strings.HasPrefix(rest, opener) {
-			return true
-		}
-	}
-	return false
+// extendedCopy reports whether line is want followed by more text, such as
+// "} // done" or "} else {" for "}": a boundary the exact match on the
+// suggestion's last line skipped on its way to a later copy.
+func extendedCopy(line, want string) bool {
+	return want != "" && strings.HasPrefix(line, want) && strings.TrimSpace(line[len(want):]) != ""
 }
 
 func indent(line string) string {

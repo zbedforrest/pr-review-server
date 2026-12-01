@@ -366,3 +366,42 @@ func TestSuggestionNotEndingInACloserIsNotStretchedToALaterRepeat(t *testing.T) 
 		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
 	}
 }
+
+func TestEmptySuggestionDoesNotSwallowALaterCodeBlock(t *testing.T) {
+	finding := routesFinding()
+	finding.Comment = "Remove the stale route.\n\n```suggestion\n```\n\nThe handler reads it here:\n\n```go\nuse(route)\n```"
+	got := postOne(t, finding, linesFrom(220, 249))
+	if !strings.Contains(got.Body, "suggests deleting the commented line") || !strings.Contains(got.Body, "The handler reads it here:") || !strings.Contains(got.Body, "```go\nuse(route)\n```") {
+		t.Errorf("body:\n%s", got.Body)
+	}
+}
+
+func TestOneLineSuggestionReplacingABlockHeaderPostsAsPlainCode(t *testing.T) {
+	finding := f("h1", "medium", "a.py", 10, "Bail out early.\n\n```suggestion\nreturn early\n```")
+	finding.SourceBefore = []string{"if ready:"}
+	finding.SourceAfter = []string{"    run()", "    return value"}
+	got := postOne(t, finding, linesFrom(1, 20))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("body:\n%s", got.Body)
+	}
+}
+
+func TestSuggestionIsNotStretchedPastAnElseBoundary(t *testing.T) {
+	finding := f("e3", "medium", "a.go", 1, "Use the new call.\n\n```suggestion\nif ok {\n\tnewer()\n}\n```")
+	finding.SourceBefore = []string{"if ok {"}
+	finding.SourceAfter = []string{"\told()", "} else {", "\tfallback()", "}"}
+	got := postOne(t, finding, linesFrom(1, 20))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}
+
+func TestSuggestionKeepingItsElseBranchStillAnchors(t *testing.T) {
+	finding := f("e4", "medium", "a.go", 1, "Use the new call.\n\n```suggestion\nif ok {\n\tnewer()\n} else {\n\tfallback()\n}\n```")
+	finding.SourceBefore = []string{"if ok {"}
+	finding.SourceAfter = []string{"\told()", "} else {", "\tfallback()", "}", "next()"}
+	got := postOne(t, finding, linesFrom(1, 20))
+	if got.StartLine != 1 || got.Line != 5 {
+		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}
