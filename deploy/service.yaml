@@ -1,0 +1,219 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/maxScale: '100'
+  labels:
+    openrouter-key: v2
+  name: prism
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/maxScale: '1'
+        autoscaling.knative.dev/minScale: '1'
+        run.googleapis.com/cloudsql-instances: zbedforrest:us-central1:pr-review-db
+        run.googleapis.com/cpu-throttling: 'false'
+        run.googleapis.com/execution-environment: gen2
+        run.googleapis.com/startup-cpu-boost: 'true'
+      labels:
+        openrouter-key: v2
+    spec:
+      containerConcurrency: 1000
+      containers:
+      - env:
+        - name: GITHUB_APP_ID
+          value: ${PRISM_GITHUB_APP_ID}
+        - name: GITHUB_APP_CLIENT_ID
+          value: ${PRISM_GITHUB_APP_CLIENT_ID}
+        - name: GITHUB_APP_INSTALLATION_ID
+          value: ${PRISM_GITHUB_APP_INSTALLATION_ID}
+        - name: GITHUB_APP_PRIVATE_KEY_PATH
+          value: /secrets/github-app-key/latest
+        - name: GITHUB_ORG_NAME
+          value: ${PRISM_GITHUB_ORG_NAME}
+        - name: SERVER_PORT
+          value: '8080'
+        - name: POLLING_INTERVAL
+          value: 1m
+        - name: GCS_BUCKET
+          value: zbedforrest-pr-reviews
+        - name: GOOGLE_PROJECT_ID
+          value: zbedforrest
+        - name: OAUTH_CALLBACK_URL
+          value: https://prism-854766454643.us-west2.run.app/auth/github/callback
+        - name: BASE_URL
+          value: https://prism-854766454643.us-west2.run.app
+        - name: AGENTIC_REVIEWS
+          value: 'true'
+        - name: AGENT_CLONE_ROOT_DIR
+          value: /tmp/agent-clones
+        - name: AGENT_LOGS_DIR
+          value: /tmp/agent-logs
+        - name: AGENT_WALL_CLOCK_SEC
+          value: '900'
+        - name: AGENT_MAX_TURNS
+          value: '120'
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              key: '3'
+              name: anthropic-api-key
+        - name: AGENT_MODEL
+          value: claude-fable-5-1
+        - name: GATE_TOPIC_BE_DIR
+          value: ${PRISM_GATE_TOPIC_BE_DIR}
+        - name: GATE_TOPIC_FE_DIR
+          value: ${PRISM_GATE_TOPIC_FE_DIR}
+        - name: REQUIRED_CHECKS
+          value: 'true'
+        - name: GATE_WIRING
+          value: 'true'
+        - name: GATE_EFFECT_CLEANUP
+          value: 'true'
+        - name: GATE_MIGRATION_RESIDUE
+          value: 'true'
+        - name: BUG_MEMORY_OBJECT
+          value: bugmem/library.v1.json
+        - name: GATE_TASK_PRODUCER_GLOB
+          value: ${PRISM_GATE_TASK_PRODUCER_GLOB}
+        - name: GEMINI_FLASH_MODEL
+          value: gemini-3.8-flash
+        - name: AGENT_MAX_CONCURRENT
+          value: '20'
+        - name: OPENROUTER_API_KEY
+          valueFrom:
+            secretKeyRef:
+              key: latest
+              name: openrouter-api-key
+        - name: FIRST_PASS_PROVIDER
+          value: openrouter
+        - name: FIRST_PASS_MODEL
+          value: openai/gpt-5.6-sol
+        - name: FIRST_PASS_CACHE_STAGGER_SEC
+          value: '8'
+        - name: HEALTH_JOB_TOKEN
+          valueFrom:
+            secretKeyRef:
+              key: latest
+              name: prism-health-job-token
+        - name: ADMIN_LOGINS
+          value: ${PRISM_ADMIN_LOGINS}
+        - name: GITHUB_WEBHOOK_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: latest
+              name: github-webhook-secret
+        - name: REVIEW_DEFAULT_PROFILE
+          value: lite
+        - name: APPROVAL_CANDIDATES_ENABLED
+          value: 'true'
+        - name: APPROVAL_CANDIDATES_PROVIDER
+          value: jev
+        - name: APPROVAL_CANDIDATES_MODEL
+          value: jev-latest
+        - name: APPROVAL_CANDIDATES_CACHE_DIR
+          value: /tmp/approval-cache
+        - name: APPROVAL_CANDIDATES_PROVIDER_IDENTITIES
+          value: '[{"provider":"greptile","actor_id":165735046},{"provider":"copilot","actor_id":175728472}]'
+        - name: AGENT_CLONE_CACHE_MAX_GB
+          value: '8'
+        - name: ENSEMBLE_MAX_AGENTS
+          value: '40'
+        - name: DB_MAX_OPEN_CONNS
+          value: '40'
+        - name: APPROVAL_CANDIDATES_USERS
+          value: ${PRISM_APPROVAL_CANDIDATES_USERS}
+        - name: FEEDBACK_DIGEST
+          value: 'true'
+        - name: AGENT_CLAIM_EVIDENCE
+          value: 'true'
+        - name: ENSEMBLE_VERIFY
+          value: on
+        - name: VERIFY_SHADOW_SAMPLE
+          value: '0'
+        - name: VERIFY_DAILY_BUDGET_USD
+          value: '175'
+        - name: VERIFY_AGENT_MAX_TURNS
+          value: '100'
+        - name: VERIFY_AGENT_BACKEND
+          value: claude
+        - name: GRADER_ENABLED
+          value: 'true'
+        - name: OPENROUTER_PROVIDER_ORDER
+          value: digitalocean,fireworks
+        - name: OPENROUTER_PROVIDER_IGNORE
+          value: google-vertex
+        - name: MENTION_PUBLISH_DRAFTS
+          value: 'true'
+        - name: QUALITY_GATE
+          value: on
+        - name: PUBLISH_REWRITE
+          value: on
+        - name: PUBLISH_INLINE_OPERATIONAL_RISK
+          value: 'true'
+        - name: LITE_CURRENT_IMPACT_FAILURES
+          value: 'true'
+        - name: PUBLISH_GATE_GOOD_INLINE
+          value: 'true'
+        - name: QUALITY_GATE_DAILY_BUDGET_USD
+          value: '300'
+        - name: REPORT_PUBLISH_DECISIONS
+          value: 'true'
+        - name: QUALITY_GATE_SEVERITY_ADJUST
+          value: 'true'
+        - name: PUBLISH_REWRITE_MODEL
+          value: claude-opus-5-5
+        - name: LITE_ENSEMBLE_MODEL
+          value: deepseek/deepseek-v4.1-flash-1017
+        - name: LITE_ENSEMBLE_EFFORT
+          value: xhigh
+        - name: OPENROUTER_PROVIDER_ONLY
+          value: digitalocean
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              key: '1'
+              name: prism-database-url
+        - name: SESSION_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: '1'
+              name: prism-session-secret
+        - name: GITHUB_APP_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: '1'
+              name: prism-github-app-client-secret
+        - name: GEMINI_API_KEY
+          valueFrom:
+            secretKeyRef:
+              key: '1'
+              name: gemini-api-key
+        image: ${PRISM_IMAGE}
+        ports:
+        - containerPort: 8080
+          name: http1
+        resources:
+          limits:
+            cpu: '8'
+            memory: 32Gi
+        startupProbe:
+          failureThreshold: 1
+          periodSeconds: 240
+          tcpSocket:
+            port: 8080
+          timeoutSeconds: 240
+        volumeMounts:
+        - mountPath: /secrets/github-app-key
+          name: prism-prod-github-app-key-mon-ced
+      serviceAccountName: prism-runtime@zbedforrest.iam.gserviceaccount.com
+      timeoutSeconds: 3600
+      volumes:
+      - name: prism-prod-github-app-key-mon-ced
+        secret:
+          items:
+          - key: latest
+            path: latest
+          secretName: prism-prod-github-app-key
