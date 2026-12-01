@@ -3825,6 +3825,7 @@ func TestStaleReset_DoesNotResetTrackedReviews(t *testing.T) {
 // lease (ensemble and fallback at the size budgets).
 func TestReviewProcessTimeout_ExceedsAgentBudget(t *testing.T) {
 	p := newTestPoller(&MockGitHubClient{}, &MockDatabase{})
+	p.cfg.AgenticReviews = true
 	lite, err := runconfig.Expand(runconfig.ProfileLite, runconfig.Effective{})
 	if err != nil {
 		t.Fatal(err)
@@ -3839,6 +3840,23 @@ func TestReviewProcessTimeout_ExceedsAgentBudget(t *testing.T) {
 		if lease := p.reviewTimeout(lite); got < lease {
 			t.Errorf("agent %ds ceiling %ds: window %v is below a lite lease %v", c.agent, c.ceiling, got, lease)
 		}
+	}
+}
+
+func TestReviewProcessTimeout_LiteLeaseOnlyWithAgentReviews(t *testing.T) {
+	p := newTestPoller(&MockGitHubClient{}, &MockDatabase{})
+	p.cfg.AgentWallClockSec, p.cfg.ReviewMaxWallClockSec = 360, 900
+	p.cfg.AgenticReviews = false
+	if got, want := p.reviewProcessTimeout(), ReviewPipelineMargin+900*time.Second; got != want {
+		t.Errorf("agent reviews off: window %v, want %v", got, want)
+	}
+	p.cfg.AgenticReviews = true
+	lite, err := runconfig.Expand(runconfig.ProfileLite, runconfig.Effective{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, lease := p.reviewProcessTimeout(), p.reviewTimeout(lite); got < lease {
+		t.Errorf("agent reviews on: window %v is below a lite lease %v", got, lease)
 	}
 }
 

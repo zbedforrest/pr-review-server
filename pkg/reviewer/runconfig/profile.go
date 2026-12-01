@@ -208,6 +208,12 @@ func MaxSizeWallClockSeconds(effective Effective) int {
 	return SizeWallClockSeconds(effective, sizeWallClockTiers[0].lines)
 }
 
+// LargestSizeWallClockSeconds is the top size tier, the ceiling a deployment
+// needs for every tier to apply.
+func LargestSizeWallClockSeconds() int {
+	return sizeWallClockTiers[0].seconds
+}
+
 // ProfileNote is the operator-facing footnote to a profile's effective config,
 // for behavior the fixed fields cannot show; "" when there is none.
 func ProfileNote(profile string) string {

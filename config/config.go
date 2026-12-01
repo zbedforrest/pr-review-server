@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"pr-review-server/pkg/reviewer/runconfig"
 )
 
 const (
@@ -425,7 +427,7 @@ func Load() *Config {
 		firstPassModelsGemini = appendUnique(firstPassModelsGemini, activeFirstPassModel)
 	}
 
-	maxWallClockDefault := positiveOrDefault(agentWallClockSec, defaultAgentWallClockSec)
+	maxWallClockDefault := max(positiveOrDefault(agentWallClockSec, defaultAgentWallClockSec), runconfig.LargestSizeWallClockSeconds())
 	reviewMaxTurns, reviewMaxTurnsConfigured := getPositiveEnvInt("REVIEW_MAX_TURNS")
 
 	return &Config{
