@@ -224,7 +224,14 @@ func TestAbandonedRunAlertsOnce(t *testing.T) {
 	p := newTestPoller(NewMockGitHubClient(), database)
 	rec := recordAlerts(t, p)
 	job := customReviewJob(t, "run-29600000000000000000000000000001")
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		LastCommitSHA: job.PR.CommitSHA, Status: "generating",
+	}))
 	require.NoError(t, p.ensureReviewRun(job))
+	require.NoError(t, database.SetPRGeneratingForReviewRun(
+		job.PR.Owner, job.PR.Repo, job.PR.Number, job.PR.CommitSHA, job.PR.Title, job.PR.Author, nil, false, job.RunID,
+	))
 	running := db.ReviewRunStatusRunning
 	expired := time.Now().UTC().Add(-time.Minute)
 	require.NoError(t, database.PatchReviewRun(job.RunID, db.ReviewRunPatch{Status: &running, LeaseExpiresAt: &expired}))
@@ -237,4 +244,83 @@ func TestAbandonedRunAlertsOnce(t *testing.T) {
 	posts := rec.posts()
 	require.Len(t, posts, 1)
 	assert.Contains(t, posts[0], "the review worker crashed or hung")
+}
+
+func TestOutdatedPublishFailureDoesNotAlert(t *testing.T) {
+	database := NewMockDatabase()
+	storage := NewMockReviewStorage()
+	job := customReviewJob(t, "run-29700000000000000000000000000001")
+	storage.SaveSidecarFunc = func(_ context.Context, _ string, contentType string, _ []byte) error {
+		if contentType == "text/html; charset=utf-8" {
+			pr, _ := database.GetPR(job.PR.Owner, job.PR.Repo, job.PR.Number)
+			pr.LastCommitSHA = "fedcba9876543210fedcba9876543210fedcba98"
+			return errors.New("bucket unavailable")
+		}
+		return nil
+	}
+	p := newTestPollerFull(NewMockGitHubClient(), database, storage, NewMockReviewGenerator())
+	rec := recordAlerts(t, p)
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		LastCommitSHA: job.PR.CommitSHA, Status: "generating",
+	}))
+
+	require.NoError(t, p.ProcessReviewJob(context.Background(), job))
+	waitForReviewJob(t, p, job)
+
+	assert.Empty(t, rec.posts())
+}
+
+func TestAbandonedRunOnMovedHeadDoesNotAlert(t *testing.T) {
+	database := NewMockDatabase()
+	p := newTestPoller(NewMockGitHubClient(), database)
+	rec := recordAlerts(t, p)
+	stale := customReviewJob(t, "run-29800000000000000000000000000001")
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: stale.PR.Owner, RepoName: stale.PR.Repo, PRNumber: stale.PR.Number,
+		LastCommitSHA: stale.PR.CommitSHA, Status: "generating",
+	}))
+	require.NoError(t, p.ensureReviewRun(stale))
+	running := db.ReviewRunStatusRunning
+	expired := time.Now().UTC().Add(-time.Minute)
+	require.NoError(t, database.SetPRGeneratingForReviewRun(
+		stale.PR.Owner, stale.PR.Repo, stale.PR.Number, stale.PR.CommitSHA, stale.PR.Title, stale.PR.Author, nil, false, stale.RunID,
+	))
+	require.NoError(t, database.PatchReviewRun(stale.RunID, db.ReviewRunPatch{Status: &running, LeaseExpiresAt: &expired}))
+	pr, err := database.GetPR(stale.PR.Owner, stale.PR.Repo, stale.PR.Number)
+	require.NoError(t, err)
+	pr.LastCommitSHA = "fedcba9876543210fedcba9876543210fedcba98"
+
+	abandoned, err := database.AbandonExpiredReviewRuns(time.Now().UTC(), 0, ReviewQueueAbandonAfter)
+	require.NoError(t, err)
+	require.Equal(t, []string{stale.RunID}, abandoned)
+	p.alertAbandonedRuns(abandoned)
+
+	assert.Empty(t, rec.posts())
+}
+
+func TestSameFailureOnTwoRunsOfOneHeadAlertsOnce(t *testing.T) {
+	p := &Poller{cfg: &config.Config{}}
+	rec := recordAlerts(t, p)
+	for _, id := range []string{"run-a", "run-b"} {
+		p.alertReviewFailure("acme", "example", 7, "", "c77bfa67a572", id, errors.New("save immutable review "+id+": bucket unavailable"))
+	}
+	assert.Len(t, rec.posts(), 1)
+}
+
+func TestProviderInitOutageAlertsOncePerCause(t *testing.T) {
+	database := NewMockDatabase()
+	p := newTestPoller(NewMockGitHubClient(), database)
+	rec := recordAlerts(t, p)
+	jobs := []ReviewJob{customReviewJob(t, "run-29900000000000000000000000000001"), customReviewJob(t, "run-29900000000000000000000000000002")}
+	for i := range jobs {
+		jobs[i].TriggerSource = "poller"
+	}
+
+	p.rejectProviderInitJobs(jobs, errors.New("no provider key"))
+	p.rejectProviderInitJobs(jobs, errors.New("no provider key"))
+
+	posts := rec.posts()
+	require.Len(t, posts, 1)
+	assert.Contains(t, posts[0], "cannot start automatic reviews")
 }

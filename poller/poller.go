@@ -1398,7 +1398,7 @@ func (p *Poller) monitorReviewerProcesses(ctx context.Context, ticker *time.Tick
 					log.Printf("[MONITOR] WARNING: failed to abandon expired review runs: %v", err)
 				} else if len(abandoned) > 0 {
 					log.Printf("[MONITOR] marked %d expired review runs timed out", len(abandoned))
-					p.alertAbandonedRuns(abandoned)
+					go p.alertAbandonedRuns(abandoned)
 				}
 			}
 			p.reviewsMutex.Lock()

@@ -1098,7 +1098,7 @@ func (p *Poller) rejectQueuedReviewJob(job ReviewJob, status, terminalCode, fail
 		log.Printf("[REVIEWER] WARN: reject queued run %s: %v", job.RunID, err)
 		return false
 	}
-	if updated && status == db.ReviewRunStatusFailed {
+	if updated && status == db.ReviewRunStatusFailed && !p.headMoved(job.PR.Owner, job.PR.Repo, job.PR.Number, job.PR.CommitSHA) {
 		pr := job.PR
 		p.alertReviewFailure(pr.Owner, pr.Repo, pr.Number, pr.Author, pr.CommitSHA, job.RunID, errors.New(errorSummary))
 	}
@@ -1179,6 +1179,9 @@ func (p *Poller) completeQueuedReviewJobFromCache(job ReviewJob, htmlPath string
 }
 
 func (p *Poller) rejectProviderInitJobs(jobs []ReviewJob, cause error) {
+	if len(jobs) > 0 {
+		p.alertProviderInitFailure(cause)
+	}
 	for _, job := range jobs {
 		persistFailure := job.TriggerSource != "poller"
 		if !persistFailure {

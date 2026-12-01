@@ -51,19 +51,53 @@ func (p *Poller) alertTerminalFailure(exec *reviewExecution, patch db.ReviewRunP
 		summary = *patch.ErrorSummary
 	}
 	pr := exec.Job.PR
+	if p.headMoved(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA) {
+		return
+	}
 	p.alertReviewFailure(pr.Owner, pr.Repo, pr.Number, pr.Author, pr.CommitSHA, exec.Job.RunID, errors.New(summary))
 }
 
+// headMoved reports whether the PR has a newer head than sha, which makes a
+// failure on sha an outdated run rather than an incident.
+func (p *Poller) headMoved(owner, repo string, number int, sha string) bool {
+	pr, err := p.db.GetPR(owner, repo, number)
+	return err == nil && pr != nil && pr.LastCommitSHA != sha
+}
+
 // alertAbandonedRuns alerts on runs the lease sweep timed out after their
-// worker crashed or hung, or that never left the queue.
+// worker crashed or hung, or that never left the queue. A run whose PR moved
+// on, completed or has a live replacement left the PR alone in the sweep and
+// stays silent here.
 func (p *Poller) alertAbandonedRuns(runIDs []string) {
+	if p.alerts == nil {
+		return
+	}
 	for _, id := range runIDs {
 		run, err := p.db.GetReviewRun(id)
 		if err != nil || run == nil {
 			log.Printf("[ALERT] load abandoned run %s: %v", id, err)
 			continue
 		}
+		pr, err := p.db.GetPR(run.RepoOwner, run.RepoName, run.PRNumber)
+		if err != nil || pr == nil || pr.LastCommitSHA != run.CommitSHA || pr.Status != "error" {
+			continue
+		}
 		p.alertReviewFailure(run.RepoOwner, run.RepoName, run.PRNumber, "", run.CommitSHA, run.RunID, errors.New(run.ErrorSummary))
+	}
+}
+
+// alertProviderInitFailure posts once a day per cause when automatic reviews
+// cannot start their provider. It names no PR because every pending PR fails
+// the same way.
+func (p *Poller) alertProviderInitFailure(err error) {
+	if p.alerts == nil || err == nil {
+		return
+	}
+	cause := failureCause(err)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, postErr := p.alerts.Post(ctx, "provider_init:"+cause, ":rotating_light: PRism cannot start automatic reviews\n*Cause:* "+cause); postErr != nil {
+		log.Printf("[ALERT] provider init: %v", postErr)
 	}
 }
 
@@ -86,7 +120,7 @@ func (p *Poller) alertReviewFailure(owner, repo string, number int, author, head
 	if base := strings.TrimRight(p.cfg.BaseURL, "/"); base != "" {
 		text += fmt.Sprintf("\n<%s/api/v1/review-runs/%s|Run %s>", base, runID, runID)
 	}
-	key := fmt.Sprintf("%s/%s#%d@%s:%s", owner, repo, number, short, cause)
+	key := fmt.Sprintf("%s/%s#%d@%s:%s", owner, repo, number, short, strings.ReplaceAll(cause, runID, ""))
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if _, postErr := p.alerts.Post(ctx, key, text); postErr != nil {
