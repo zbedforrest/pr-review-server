@@ -17,6 +17,8 @@ type OwnComment struct {
 	CommentID int64
 	FindingID string
 	File      string
+	// StartLine is set when the comment covers a range ending at Line.
+	StartLine int
 	Line      int
 	Text      string
 	Kind      string
@@ -48,6 +50,7 @@ func ParseOwnComments(cs []ExternalComment, ledgerCommentIDs map[int64]bool) []O
 			CommentID: c.ID,
 			FindingID: m[1],
 			File:      c.Path,
+			StartLine: c.StartLine,
 			Line:      c.Line,
 			Text:      StripSettleFooter(ownMarkerRe.ReplaceAllString(c.Body, "")),
 		})
@@ -146,7 +149,10 @@ func aliasPrior(current []payload.Finding, own []OwnComment, legacy bool) map[st
 			}
 			distance := 0
 			if o.Line > 0 && f.Line > 0 {
-				distance = abs(f.Line - o.Line)
+				distance = lineDistance(f.Line, ExternalFinding{StartLine: min(o.StartLine, o.Line), EndLine: o.Line})
+				if o.StartLine <= 0 {
+					distance = abs(f.Line - o.Line)
+				}
 			}
 			if distance <= lineTolerance {
 				if score, shared := overlap(f.Comment, o.Text); score >= similarityThreshold && (legacy || shared >= minSharedTokens) {

@@ -589,7 +589,7 @@ func (p *Publisher) aliasToLedger(r *Round, rows map[string]*db.PublishedFinding
 		o := reconcile.OwnComment{CommentID: row.CommentID, FindingID: id, File: file, Line: bucket*payload.LineBucket + payload.LineBucket/2, Text: row.CommentText, Kind: row.FindingKind, Subjects: splitSubjects(row.Subjects)}
 		if prior, ok := r.PriorComments[id]; ok {
 			if prior.Line > 0 {
-				o.Line = prior.Line
+				o.StartLine, o.Line = prior.StartLine, prior.Line
 			}
 			if o.Text == "" {
 				o.Text = StripRendered(prior.Text)

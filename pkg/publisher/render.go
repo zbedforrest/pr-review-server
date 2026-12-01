@@ -140,6 +140,7 @@ type Round struct {
 // with the replies PRism itself left in its thread (concessions name the
 // code they accept, which the settled-point alias reads).
 type PriorComment struct {
+	StartLine  int
 	Line       int
 	Text       string
 	OwnReplies []string
