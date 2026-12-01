@@ -1098,7 +1098,7 @@ func (p *Poller) rejectQueuedReviewJob(job ReviewJob, status, terminalCode, fail
 		log.Printf("[REVIEWER] WARN: reject queued run %s: %v", job.RunID, err)
 		return false
 	}
-	if updated && status == db.ReviewRunStatusFailed && !p.headMoved(job.PR.Owner, job.PR.Repo, job.PR.Number, job.PR.CommitSHA) {
+	if updated && status == db.ReviewRunStatusFailed && terminalCode != "provider_init_failed" && !p.headMoved(job.PR.Owner, job.PR.Repo, job.PR.Number, job.PR.CommitSHA) {
 		pr := job.PR
 		p.alertReviewFailure(pr.Owner, pr.Repo, pr.Number, pr.Author, pr.CommitSHA, job.RunID, errors.New(errorSummary))
 	}

@@ -37,7 +37,7 @@ func TestSlackPostsOncePerKeyPerWindow(t *testing.T) {
 	}
 }
 
-func TestSlackRetriesAKeyWhosePostFailed(t *testing.T) {
+func TestSlackRetriesATransientFailureWithinOnePost(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -47,11 +47,48 @@ func TestSlackRetriesAKeyWhosePostFailed(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := NewSlack(srv.URL)
+	s.Backoff = time.Millisecond
+	if sent, err := s.Post(context.Background(), "a", "x"); !sent || err != nil {
+		t.Fatalf("sent=%v err=%v after one 500", sent, err)
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2", calls)
+	}
+}
+
+func TestSlackRetriesAKeyWhosePostFailed(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls <= 3 {
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	defer srv.Close()
+	s := NewSlack(srv.URL)
+	s.Backoff = time.Millisecond
 	if _, err := s.Post(context.Background(), "a", "x"); err == nil {
-		t.Fatal("a 500 must be an error")
+		t.Fatal("three 502s must be an error")
+	}
+	if calls != 3 {
+		t.Fatalf("calls = %d, want 3 attempts", calls)
 	}
 	if sent, err := s.Post(context.Background(), "a", "x"); !sent || err != nil {
-		t.Fatalf("retry sent=%v err=%v", sent, err)
+		t.Fatalf("next post sent=%v err=%v", sent, err)
+	}
+}
+
+func TestSlackDoesNotRetryAClientError(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	s := NewSlack(srv.URL)
+	s.Backoff = time.Millisecond
+	if _, err := s.Post(context.Background(), "a", "x"); err == nil || calls != 1 {
+		t.Fatalf("err=%v calls=%d, want an error after one call", err, calls)
 	}
 }
 

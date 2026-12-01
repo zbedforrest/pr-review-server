@@ -209,14 +209,14 @@ func TestRejectedQueuedRunAlertsOnlyWhenFailed(t *testing.T) {
 	rec := recordAlerts(t, p)
 
 	failed := customReviewJob(t, "run-29500000000000000000000000000001")
-	require.True(t, p.rejectQueuedReviewJob(failed, db.ReviewRunStatusFailed, "provider_init_failed", "dispatch", errors.New("no provider key")))
+	require.True(t, p.rejectQueuedReviewJob(failed, db.ReviewRunStatusFailed, "admission_failed", "dispatch", errors.New("admission check failed")))
 	cancelled := customReviewJob(t, "run-29500000000000000000000000000002")
 	cancelled.PR.CommitSHA = "89abcdef0123456789abcdef0123456789abcdef"
 	require.True(t, p.rejectQueuedReviewJob(cancelled, db.ReviewRunStatusCancelled, "cancelled", "dispatch", context.Canceled))
 
 	posts := rec.posts()
 	require.Len(t, posts, 1)
-	assert.Contains(t, posts[0], "no provider key")
+	assert.Contains(t, posts[0], "admission check failed")
 }
 
 func TestAbandonedRunAlertsOnce(t *testing.T) {
@@ -319,6 +319,40 @@ func TestProviderInitOutageAlertsOncePerCause(t *testing.T) {
 
 	p.rejectProviderInitJobs(jobs, errors.New("no provider key"))
 	p.rejectProviderInitJobs(jobs, errors.New("no provider key"))
+
+	posts := rec.posts()
+	require.Len(t, posts, 1)
+	assert.Contains(t, posts[0], "cannot start automatic reviews")
+}
+
+func TestQueueAbandonedBeforeClaimAlerts(t *testing.T) {
+	database := NewMockDatabase()
+	p := newTestPoller(NewMockGitHubClient(), database)
+	rec := recordAlerts(t, p)
+	job := customReviewJob(t, "run-30000000000000000000000000000001")
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		LastCommitSHA: job.PR.CommitSHA, Status: "pending",
+	}))
+	require.NoError(t, p.ensureReviewRun(job))
+
+	abandoned, err := database.AbandonExpiredReviewRuns(time.Now().UTC().Add(2*ReviewQueueAbandonAfter), 0, ReviewQueueAbandonAfter)
+	require.NoError(t, err)
+	require.Equal(t, []string{job.RunID}, abandoned)
+	p.alertAbandonedRuns(abandoned)
+
+	posts := rec.posts()
+	require.Len(t, posts, 1)
+	assert.Contains(t, posts[0], "the review never left the queue")
+}
+
+func TestProviderInitOutageWithPersistedRunsAlertsOnce(t *testing.T) {
+	database := NewMockDatabase()
+	p := newTestPoller(NewMockGitHubClient(), database)
+	rec := recordAlerts(t, p)
+	job := customReviewJob(t, "run-30100000000000000000000000000001")
+
+	p.rejectProviderInitJobs([]ReviewJob{job}, errors.New("no provider key"))
 
 	posts := rec.posts()
 	require.Len(t, posts, 1)

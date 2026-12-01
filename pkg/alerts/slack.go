@@ -23,6 +23,8 @@ type Slack struct {
 	Client *http.Client
 	Window time.Duration
 	Now    func() time.Time
+	// Backoff is the pause before the second attempt, doubled before the third.
+	Backoff time.Duration
 
 	mu   sync.Mutex
 	sent map[string]time.Time
@@ -33,7 +35,7 @@ func NewSlack(url string) *Slack {
 	if strings.TrimSpace(url) == "" {
 		return nil
 	}
-	return &Slack{URL: strings.TrimSpace(url), Client: &http.Client{Timeout: 10 * time.Second}, Window: 24 * time.Hour, Now: time.Now}
+	return &Slack{URL: strings.TrimSpace(url), Client: &http.Client{Timeout: 10 * time.Second}, Window: 24 * time.Hour, Now: time.Now, Backoff: time.Second}
 }
 
 // Post sends text unless the same key was sent within the window. A nil
@@ -60,6 +62,29 @@ func (s *Slack) Post(ctx context.Context, key, text string) (bool, error) {
 	s.mu.Unlock()
 
 	body, _ := json.Marshal(map[string]string{"text": text})
+	var err error
+	for attempt, wait := 1, s.Backoff; ; attempt, wait = attempt+1, wait*2 {
+		var retry bool
+		if retry, err = s.send(ctx, body); err == nil {
+			return true, nil
+		}
+		if !retry || attempt == 3 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			s.forget(key)
+			return false, err
+		case <-time.After(wait):
+		}
+	}
+	s.forget(key)
+	return false, err
+}
+
+// send makes one webhook request and reports whether a failure is worth
+// retrying (a transport error or a 5xx).
+func (s *Slack) send(ctx context.Context, body []byte) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL, bytes.NewReader(body))
 	if err != nil {
 		return false, err
@@ -67,15 +92,13 @@ func (s *Slack) Post(ctx context.Context, key, text string) (bool, error) {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.Client.Do(req)
 	if err != nil {
-		s.forget(key)
-		return false, fmt.Errorf("slack webhook: %w", err)
+		return ctx.Err() == nil, fmt.Errorf("slack webhook: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		s.forget(key)
-		return false, fmt.Errorf("slack webhook: status %d", resp.StatusCode)
+		return resp.StatusCode >= 500, fmt.Errorf("slack webhook: status %d", resp.StatusCode)
 	}
-	return true, nil
+	return false, nil
 }
 
 // forget lets a failed post retry on the next failure.

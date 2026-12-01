@@ -66,8 +66,8 @@ func (p *Poller) headMoved(owner, repo string, number int, sha string) bool {
 
 // alertAbandonedRuns alerts on runs the lease sweep timed out after their
 // worker crashed or hung, or that never left the queue. A run whose PR moved
-// on, completed or has a live replacement left the PR alone in the sweep and
-// stays silent here.
+// on or completed stays silent, and so does a run that had claimed the PR
+// but that the sweep left alone because a live replacement took over.
 func (p *Poller) alertAbandonedRuns(runIDs []string) {
 	if p.alerts == nil {
 		return
@@ -79,7 +79,10 @@ func (p *Poller) alertAbandonedRuns(runIDs []string) {
 			continue
 		}
 		pr, err := p.db.GetPR(run.RepoOwner, run.RepoName, run.PRNumber)
-		if err != nil || pr == nil || pr.LastCommitSHA != run.CommitSHA || pr.Status != "error" {
+		if err != nil || pr == nil || pr.LastCommitSHA != run.CommitSHA || pr.Status == "completed" {
+			continue
+		}
+		if run.TerminalCode != "queue_abandoned" && pr.Status != "error" {
 			continue
 		}
 		p.alertReviewFailure(run.RepoOwner, run.RepoName, run.PRNumber, "", run.CommitSHA, run.RunID, errors.New(run.ErrorSummary))
