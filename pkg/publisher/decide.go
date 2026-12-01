@@ -507,8 +507,12 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 		fixedNow[row.Fingerprint] = row
 	}
 	for _, w := range writes {
-		if w.row.State == db.PublishedStateFixed && w.row.Rounds == r.RoundNumber && isFindingRow(w.row) {
+		switch {
+		case w.row.State == db.PublishedStateFixed && w.row.Rounds == r.RoundNumber && isFindingRow(w.row):
 			fixedNow[w.row.Fingerprint] = *w.row
+		default:
+			// This attempt moved the row on (a reopen, a dismissal).
+			delete(fixedNow, w.row.Fingerprint)
 		}
 	}
 	for _, row := range fixedNow {

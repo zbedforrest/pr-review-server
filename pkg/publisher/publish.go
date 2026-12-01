@@ -515,10 +515,13 @@ func (p *Publisher) RefreshSummary(ctx context.Context, r Round) error {
 	if err != nil {
 		return fmt.Errorf("read summary comment: %w", err)
 	}
-	found, current := false, ""
+	found, current, shownFixed := false, "", 0
 	for _, c := range existing {
 		if c.ID == summaryRow.CommentID {
 			found, current = true, c.Body
+			if d, ok := parseSinceLastReview(c.Body); ok {
+				shownFixed = d.Fixed
+			}
 		}
 	}
 	if !found {
@@ -534,6 +537,11 @@ func (p *Publisher) RefreshSummary(ctx context.Context, r Round) error {
 	d := r.ledgerTransitions()
 	r.fixedRows = fixedInRound(r.Previous, r.RoundNumber)
 	d.Fixed = len(r.fixedRows)
+	if d.Fixed == 0 {
+		// Rows fixed before fixed rows recorded their round (and legacy
+		// resolved rows) cannot be named; keep the count the summary showed.
+		d.Fixed = shownFixed
+	}
 	r.transitions = &d
 	body := RenderSummary(r, Selection{})
 	if RenderHygieneEnabled() && sameBody(body, current) {

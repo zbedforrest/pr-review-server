@@ -150,3 +150,38 @@ func TestFixedListNamesARowWrittenBeforeCommentTextExisted(t *testing.T) {
 		t.Fatalf("summary:\n%s", summary)
 	}
 }
+
+func TestRefreshKeepsAFixedCountItCannotName(t *testing.T) {
+	gh, ledger := newFakeGitHub(), newFakeLedger()
+	publishRound(t, gh, ledger, ledgerRoundOne())
+	r2 := summaryOnly("sha-2")
+	r2.Changes = changed("b.go")
+	publishRound(t, gh, ledger, r2)
+	ledger.get(db.PublishedKindFinding, m1ID).Rounds = 0
+	gh.existingIssueComments = []IssueComment{{ID: 501, Body: "stale\n**Since last review:** 0 new · 1 still open · 1 fixed\n"}}
+	delete(gh.issueEdits, 501)
+
+	p := &Publisher{GH: gh, Ledger: ledger, Policy: testPolicy()}
+	refresh := summaryOnly("")
+	refresh.RoundNumber, refresh.Previous = 0, nil
+	if err := p.RefreshSummary(context.Background(), refresh); err != nil {
+		t.Fatal(err)
+	}
+	if body := gh.issueEdits[501]; !strings.Contains(body, "· 1 fixed") {
+		t.Fatalf("a fix recorded before rows carried their round was dropped:\n%s", body)
+	}
+}
+
+func TestRetryDoesNotListAFixTheSameAttemptReopened(t *testing.T) {
+	gh, ledger := newFakeGitHub(), newFakeLedger()
+	publishRound(t, gh, ledger, ledgerRoundOne())
+	row := ledger.get(db.PublishedKindFinding, m1ID)
+	row.State, row.Rounds = db.PublishedStateFixed, 2
+
+	r2 := secondRound(ledgerRoundOne(), "sha-2")
+	r2.Changes = changed("a.go")
+	publishRound(t, gh, ledger, r2)
+	if summary := gh.issueEdits[501]; strings.Contains(summary, "fixed since last review") && strings.Contains(summary[strings.Index(summary, "fixed since last review"):], "Medium thing") {
+		t.Fatalf("a reopened row is listed as fixed:\n%s", summary)
+	}
+}
