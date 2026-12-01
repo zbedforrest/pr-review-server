@@ -337,3 +337,22 @@ func TestSuggestionWithTwoBalancedEndsPostsAsPlainCode(t *testing.T) {
 		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
 	}
 }
+
+func TestSuggestionIsNotStretchedPastACloserWithATrailingComment(t *testing.T) {
+	finding := f("c1", "medium", "a.go", 1, "Call the new helper.\n\n```suggestion\nfunc f() {\n\tnewer()\n}\n```")
+	finding.SourceBefore = []string{"func f() {"}
+	finding.SourceAfter = []string{"\told()", "} // done", "func g() {", "\tlater()", "}"}
+	got := postOne(t, finding, linesFrom(1, 20))
+	if strings.Contains(got.Body, "```suggestion") {
+		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
+	}
+}
+
+func TestSuggestionBeforeTheTitleSentenceDoesNotHideALaterOne(t *testing.T) {
+	finding := routesFinding()
+	finding.Comment = "Nice cleanup here.\n\n```suggestion\nfirstFix()\n```\n\nThe retry loop drops the timeout, so a stalled call hangs forever. Pass the deadline through.\n\n```suggestion\nsecondFix()\n```"
+	got := postOne(t, finding, linesFrom(220, 249))
+	if !strings.Contains(got.Body, "firstFix()") || !strings.Contains(got.Body, "secondFix()") {
+		t.Errorf("both blocks must survive:\n%s", got.Body)
+	}
+}

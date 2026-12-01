@@ -903,7 +903,13 @@ func impactBelowTitle(f payload.Finding, legacy, legacyClamp bool) string {
 // comment after the sentences its title used, with the suggestion fence
 // replaced and internal labels stripped.
 func reasoningAfterTitle(comment string) string {
-	return StripFindingIDAsides(strings.TrimSpace(markLiftedSuggestion(commentAfterTitle(comment))))
+	rest := commentAfterTitle(comment)
+	// When the title's sentences took the lifted fence with them, every fence
+	// left is a later one and keeps its code.
+	if len(suggestionFenceRe.FindAllStringIndex(rest, -1)) == len(suggestionFenceRe.FindAllStringIndex(comment, -1)) {
+		rest = markLiftedSuggestion(rest)
+	}
+	return StripFindingIDAsides(strings.TrimSpace(rest))
 }
 
 // RenderInline keeps the visible part Greptile-sized: headline, one

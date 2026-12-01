@@ -96,6 +96,13 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 	if end == 0 || end < f.Line || !targetable(f, commentable, start, end) {
 		return 0, 0, false
 	}
+	replaced := make([]string, 0, end-start+1)
+	for l := start; l <= end; l++ {
+		replaced = append(replaced, source[l])
+	}
+	if closers(replaced) > closers(suggested) {
+		return 0, 0, false
+	}
 	return start, end, true
 }
 
@@ -216,6 +223,22 @@ func bracketDepth(lines []string) int {
 		}
 	}
 	return depth
+}
+
+// closers counts the lines that start with a closing bracket and bring the
+// running depth back to the block's final depth. A replaced region with more
+// of them than the suggestion runs past the block the suggestion rewrites,
+// which happens when the real closer carries trailing text ("} // done") and
+// a later block's closer matched instead.
+func closers(lines []string) int {
+	target, depth, n := bracketDepth(lines), 0, 0
+	for _, line := range lines {
+		depth += bracketDepth([]string{line})
+		if trimmed := strings.TrimSpace(line); trimmed != "" && strings.ContainsRune("}])", rune(trimmed[0])) && depth == target {
+			n++
+		}
+	}
+	return n
 }
 
 func indent(line string) string {
