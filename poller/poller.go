@@ -12,6 +12,7 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"pr-review-server/pkg/alerts"
 	"pr-review-server/pkg/telemetry"
 	"pr-review-server/pkg/telemetry/newrelic"
 	"sort"
@@ -109,6 +110,7 @@ type Poller struct {
 	ghClient         GitHubClient
 	ghClientConcrete *github.Client // Concrete client for reviewer service (which uses a different interface)
 	gcsClient        *gcs.Client
+	alerts           *alerts.Slack             // nil = failures are only logged
 	bugMemory        *service.BugMemoryLibrary // nil = feature off
 	storage          ReviewStorage             // Optional: for testing. If nil, uses gcsClient/local storage
 	reviewGenerator  ReviewGenerator           // Optional: for testing. If nil, uses real reviewer service
@@ -425,6 +427,7 @@ func New(cfg *config.Config, database db.Database, ghClient *github.Client, gcsC
 		ghClient:          ghClient,
 		ghClientConcrete:  ghClient,
 		gcsClient:         gcsClient,
+		alerts:            alerts.NewSlack(os.Getenv(alerts.WebhookEnv)),
 		legacyLedger:      publisher.LegacyLedgerFromEnv(),
 		threadsOff:        !publisher.ThreadResolutionFromEnv(),
 		externalOff:       !publisher.ExternalReconcileFromEnv(),
@@ -4122,6 +4125,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 				failureStage := "generation"
 				errorSummary := err.Error()
 				if p.finishReviewExecution(execution, db.ReviewRunPatch{Status: &status, TerminalCode: &terminalCode, FailureStage: &failureStage, ErrorSummary: &errorSummary}) {
+					p.alertReviewFailure(pr.Owner, pr.Repo, pr.Number, pr.Author, pr.CommitSHA, job.RunID, err)
 					projected, setErr := p.db.SetPRErrorForReviewRun(pr.Owner, pr.Repo, pr.Number, job.RunID, err.Error())
 					if setErr != nil {
 						log.Printf("[REVIEWER] WARNING: failed to persist error status for PR %d: %v", pr.Number, setErr)

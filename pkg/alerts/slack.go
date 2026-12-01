@@ -1,0 +1,86 @@
+// Package alerts posts operational alerts to a Slack incoming webhook.
+package alerts
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+// WebhookEnv names the Slack incoming webhook that receives alerts. Unset,
+// alerts are only logged.
+const WebhookEnv = "SLACK_ALERT_WEBHOOK_URL"
+
+// Slack posts alerts to one incoming webhook, at most once per key per
+// window, so a PR that fails on every poll alerts once a day.
+type Slack struct {
+	URL    string
+	Client *http.Client
+	Window time.Duration
+	Now    func() time.Time
+
+	mu   sync.Mutex
+	sent map[string]time.Time
+}
+
+// NewSlack returns an alerter for url, or nil when url is empty.
+func NewSlack(url string) *Slack {
+	if strings.TrimSpace(url) == "" {
+		return nil
+	}
+	return &Slack{URL: strings.TrimSpace(url), Client: &http.Client{Timeout: 10 * time.Second}, Window: 24 * time.Hour, Now: time.Now}
+}
+
+// Post sends text unless the same key was sent within the window. A nil
+// alerter does nothing. It reports whether the message went out.
+func (s *Slack) Post(ctx context.Context, key, text string) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	now := s.Now()
+	s.mu.Lock()
+	if s.sent == nil {
+		s.sent = map[string]time.Time{}
+	}
+	if at, ok := s.sent[key]; ok && now.Sub(at) < s.Window {
+		s.mu.Unlock()
+		return false, nil
+	}
+	s.sent[key] = now
+	for k, at := range s.sent {
+		if now.Sub(at) >= s.Window {
+			delete(s.sent, k)
+		}
+	}
+	s.mu.Unlock()
+
+	body, _ := json.Marshal(map[string]string{"text": text})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL, bytes.NewReader(body))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		s.forget(key)
+		return false, fmt.Errorf("slack webhook: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		s.forget(key)
+		return false, fmt.Errorf("slack webhook: status %d", resp.StatusCode)
+	}
+	return true, nil
+}
+
+// forget lets a failed post retry on the next failure.
+func (s *Slack) forget(key string) {
+	s.mu.Lock()
+	delete(s.sent, key)
+	s.mu.Unlock()
+}
