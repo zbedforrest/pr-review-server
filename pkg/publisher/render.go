@@ -130,6 +130,9 @@ type Round struct {
 	// held are the findings the output hygiene gate removed from Findings
 	// this round; the counts treat them as present, never as shown.
 	held map[string]bool
+	// fixedRows are the ledger rows this round moved to fixed; the summary
+	// names them under its fixed count.
+	fixedRows []db.PublishedFinding
 	// unbacked are findings that stay listed because their thread from an
 	// earlier round is still open, though this round holds or refutes them;
 	// the merge confidence leaves them out and their bullet says so.
@@ -504,6 +507,7 @@ func RenderSummary(r Round, sel Selection) string {
 	if len(shown) > 0 {
 		b.WriteString("\n")
 	}
+	r.writeFixed(&b)
 	r.writeExternal(&b)
 	r.writeSettled(&b)
 	r.writeFolded(&b, "folded note", r.lowerSeverityNotes(), r.bullet)
@@ -1080,4 +1084,36 @@ func plural(n int) string {
 		return ""
 	}
 	return "s"
+}
+
+// writeFixed names the points the fixed count covers, each linked to its
+// thread, so "1 fixed" always has a referent.
+func (r Round) writeFixed(b *strings.Builder) {
+	if len(r.fixedRows) == 0 {
+		return
+	}
+	rows := append([]db.PublishedFinding(nil), r.fixedRows...)
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Fingerprint < rows[j].Fingerprint })
+	fmt.Fprintf(b, "<details><summary>%d fixed since last review</summary>\n\n", len(rows))
+	for _, row := range rows {
+		if b.Len() > SummaryMaxChars-600 {
+			b.WriteString("- ... more omitted\n")
+			break
+		}
+		file, _ := payload.FingerprintParts(row.Fingerprint)
+		where := file[strings.LastIndex(file, "/")+1:]
+		if row.Line > 0 {
+			where = fmt.Sprintf("%s:%d", where, row.Line)
+		}
+		link := fmt.Sprintf("https://github.com/%s/%s/blob/%s/%s", r.Owner, r.Repo, r.HeadSHA, file)
+		if row.CommentID != 0 {
+			link = fmt.Sprintf("https://github.com/%s/%s/pull/%d#discussion_r%d", r.Owner, r.Repo, r.Number, row.CommentID)
+		}
+		text := r.clampBullet(strings.TrimSpace(emphasisMarkers.Replace(StripConfidenceLabel(StripFindingIDAsides(firstSentence(StripRendered(row.CommentText)))))))
+		if text == "" {
+			text = "Earlier finding"
+		}
+		fmt.Fprintf(b, "- %s %s%s[`%s`](%s)\n", severityLabel(row.Severity, r.BadgeBaseURL), EscapeProseHTML(text), bulletWhereSep, where, link)
+	}
+	b.WriteString("</details>\n\n")
 }

@@ -342,6 +342,24 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 		f, isPresent := present[id]
 		heldFinding, isHeld := held[id]
 		refutedFinding, isRefuted := refuted[id]
+		settle := func() {
+			// Someone resolved PRism's thread: the PR settled the point, so
+			// the summary stops listing it and it is not raised again.
+			log.Printf("[PUBLISH] %s/%s#%d: thread of %s was resolved on GitHub, settled", r.Owner, r.Repo, r.Number, id)
+			r.Findings = withoutID(r.Findings, id)
+			kept := notes[:0]
+			for _, n := range notes {
+				if n.commentID != row.CommentID {
+					kept = append(kept, n)
+				}
+			}
+			notes = kept
+			next := *row
+			next.State = db.PublishedStateDismissed
+			next.LastSeenSHA = r.HeadSHA
+			writes = append(writes, pending{row: &next})
+			rep.SettledOnGitHub++
+		}
 		switch {
 		case row.State == db.PublishedStateOpen && isRefuted:
 			// The verifier refuted a posted root: PRism withdraws it in the
@@ -358,7 +376,9 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 			if !p.withdraw(ctx, r, row.CommentID, refutedFinding, r.PriorComments[id].OwnReplies, &rep) {
 				// Still open on GitHub, so still listed and counted.
 				r.Findings = append(r.Findings, refutedFinding)
-				d.StillOpen++
+				if Shown(refutedFinding) {
+					d.StillOpen++
+				}
 				backfill(&next, refutedFinding, r.PriorComments[id])
 				writes = append(writes, pending{row: &next})
 				continue
@@ -376,6 +396,8 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 			next.LastSeenSHA = r.HeadSHA
 			backfill(&next, heldFinding, r.PriorComments[id])
 			writes = append(writes, pending{row: &next})
+		case row.State == db.PublishedStateOpen && isPresent && resolvedOnGitHub(ctx, threads, row):
+			settle()
 		case row.State == db.PublishedStateOpen && isPresent:
 			if shown[id] {
 				d.StillOpen++
@@ -399,6 +421,9 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 		case row.State == db.PublishedStateOpen:
 			file, _ := payload.FingerprintParts(id)
 			if guard.blocksFix(file) {
+				if resolvedOnGitHub(ctx, threads, row) {
+					settle()
+				}
 				// The round cannot tell whether the point is fixed, so it is
 				// neither fixed nor counted as still open.
 				continue
@@ -413,7 +438,11 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 			if fixed {
 				d.Fixed++
 				next := *row
+				if filled, ok := backfilled(row, r.PriorComments[id]); ok {
+					next = *filled
+				}
 				next.State = db.PublishedStateFixed
+				next.Rounds = r.RoundNumber
 				writes = append(writes, pending{row: &next, thread: resolveThread})
 				if t, found := threads.thread(ctx, row.ThreadNodeID, row.CommentID); found {
 					next.ThreadNodeID = t.NodeID
@@ -431,17 +460,27 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 				}
 				continue
 			}
-			d.StillOpen++
+			if resolvedOnGitHub(ctx, threads, row) {
+				settle()
+				continue
+			}
+			// Unfixed but not reported this round: the summary does not list
+			// it, so it does not count it either.
 			if next, ok := backfilled(row, r.PriorComments[id]); ok {
 				writes = append(writes, pending{row: next})
 			}
 		case concededSinceLastRound(row, isPresent, lastPublished, r.HeadSHA):
 			d.Fixed++
 			next := *row
+			if filled, ok := backfilled(row, r.PriorComments[id]); ok {
+				next = *filled
+			}
 			next.Rounds = r.RoundNumber
 			writes = append(writes, pending{row: &next})
 		case fixedState(row.State) && isPresent:
-			d.StillOpen++
+			if shown[id] {
+				d.StillOpen++
+			}
 			rep.Reopened++
 			if written[id] {
 				continue
@@ -461,6 +500,25 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 			}
 		}
 	}
+	// A retry of a round that already wrote its fixes finds them in the
+	// ledger rather than among this attempt's transitions.
+	fixedNow := map[string]db.PublishedFinding{}
+	for _, row := range fixedInRound(r.Previous, r.RoundNumber) {
+		fixedNow[row.Fingerprint] = row
+	}
+	for _, w := range writes {
+		switch {
+		case w.row.State == db.PublishedStateFixed && w.row.Rounds == r.RoundNumber && isFindingRow(w.row):
+			fixedNow[w.row.Fingerprint] = *w.row
+		default:
+			// This attempt moved the row on (a reopen, a dismissal).
+			delete(fixedNow, w.row.Fingerprint)
+		}
+	}
+	for _, row := range fixedNow {
+		r.fixedRows = append(r.fixedRows, row)
+	}
+	d.Fixed = len(r.fixedRows)
 	rep.StillOpen, rep.Fixed = d.StillOpen, d.Fixed
 	rep.Confidence = r.confidence()
 
@@ -1188,4 +1246,25 @@ func roundDecisions(handed []string, originalIDs map[string]string, r Round, hel
 		}
 	}
 	return d
+}
+
+// resolvedOnGitHub reports whether a person resolved the open row's thread
+// on GitHub. A thread PRism resolved itself (a fix, a concession, or a
+// return whose unresolve failed) never settles the point.
+func resolvedOnGitHub(ctx context.Context, threads *threadIndex, row *db.PublishedFinding) bool {
+	if row.CommentID == 0 || row.Kind != db.PublishedKindFinding {
+		return false
+	}
+	t, listed := threads.lookup(ctx, row.CommentID)
+	return listed && t.Resolved && t.ResolvedByUser
+}
+
+func withoutID(findings []payload.Finding, id string) []payload.Finding {
+	out := findings[:0:0]
+	for _, f := range findings {
+		if f.ID != id {
+			out = append(out, f)
+		}
+	}
+	return out
 }

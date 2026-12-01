@@ -19,6 +19,7 @@ type fakeThreadGitHub struct {
 	extra      []ReviewThread
 	outdated   map[int64]bool
 	resolved   map[string]bool
+	byUser     map[string]bool
 	resolves   []string
 	unresolves []string
 	listings   int
@@ -27,10 +28,16 @@ type fakeThreadGitHub struct {
 }
 
 func newFakeThreadGitHub() *fakeThreadGitHub {
-	return &fakeThreadGitHub{fakeGitHub: newFakeGitHub(), outdated: map[int64]bool{}, resolved: map[string]bool{}}
+	return &fakeThreadGitHub{fakeGitHub: newFakeGitHub(), outdated: map[int64]bool{}, resolved: map[string]bool{}, byUser: map[string]bool{}}
 }
 
 func threadNode(commentID int64) string { return fmt.Sprintf("T%d", commentID) }
+
+// resolveAsUser resolves a thread the way a person on the PR would.
+func (g *fakeThreadGitHub) resolveAsUser(nodeID string) {
+	g.resolved[nodeID] = true
+	g.byUser[nodeID] = true
+}
 
 func sorted(ids []string) string {
 	out := append([]string(nil), ids...)
@@ -46,7 +53,7 @@ func (g *fakeThreadGitHub) ListReviewThreads(context.Context, string, string, in
 	out := append([]ReviewThread(nil), g.extra...)
 	for _, rv := range g.reviews {
 		for _, id := range rv.ids {
-			out = append(out, ReviewThread{NodeID: threadNode(id), RootCommentID: id, Resolved: g.resolved[threadNode(id)], Outdated: g.outdated[id]})
+			out = append(out, ReviewThread{NodeID: threadNode(id), RootCommentID: id, Resolved: g.resolved[threadNode(id)], ResolvedByUser: g.resolved[threadNode(id)] && g.byUser[threadNode(id)], Outdated: g.outdated[id]})
 		}
 	}
 	return out, nil
@@ -57,6 +64,7 @@ func (g *fakeThreadGitHub) ResolveThread(_ context.Context, _, _, nodeID string)
 		return g.resolveErr
 	}
 	g.resolved[nodeID] = true
+	delete(g.byUser, nodeID)
 	g.resolves = append(g.resolves, nodeID)
 	return nil
 }

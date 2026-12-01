@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -741,6 +743,9 @@ func crossPRPair(d *prDump, round int, f payload.Finding, pt db.SettledPoint, ou
 		SettledPR: pt.PRNumber, SettledSource: pt.Source, SettledAt: pt.SettledAt.Format(time.RFC3339), SettledFile: pt.File, Outcome: outcome}
 }
 
+// summaryDir, when set, receives the summary body each replayed round leaves.
+var summaryDir string
+
 func replayPR(ctx context.Context, d *prDump, bots map[string]bool, s *store, ledger *db.GormDB, policy publisher.Policy, textOnly, skipUnchanged bool, dailyCap int, logf func(string, ...any)) (PRResult, []int, []CrossPRPair, error) {
 	pr := PRResult{PR: d.key()}
 	var pairs []CrossPRPair
@@ -824,6 +829,12 @@ func replayPR(ctx context.Context, d *prDump, bots map[string]bool, s *store, le
 		for j := before; j < len(rec.posts); j++ {
 			if leaksFindingID(rec.posts[j].Body) {
 				logf("%s: round %d inline %s:%d leaks a finding label", d.key(), i+1, rec.posts[j].File, rec.posts[j].Line)
+			}
+		}
+		if summaryDir != "" {
+			name := fmt.Sprintf("%s_%s_%d_round%02d_%s.md", d.Owner, d.Repo, d.Number, i+1, rd.SHA7)
+			if err := os.WriteFile(filepath.Join(summaryDir, name), []byte(rec.lastSummary()), 0o644); err != nil {
+				logf("%s: write summary: %v", d.key(), err)
 			}
 		}
 		if leaksFindingID(rec.lastSummary()) {

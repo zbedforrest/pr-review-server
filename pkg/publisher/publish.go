@@ -103,6 +103,9 @@ type Report struct {
 	ThreadsResolved       int
 	ThreadsUnresolved     int
 	ThreadResolveFailures int
+	// SettledOnGitHub counts open findings whose thread someone resolved on
+	// GitHub, which the round settled instead of listing.
+	SettledOnGitHub int
 	// ExternalMatched counts the findings this round matched to another
 	// reviewer's root instead of posting; ExternalReplies the delta replies
 	// posted under those roots, ExternalReplyFailures the ones GitHub
@@ -482,6 +485,14 @@ func (p *Publisher) RefreshSummary(ctx context.Context, r Round) error {
 	if p.Policy.SettledAlias {
 		r.Findings, _ = withoutSettled(r, rows)
 	}
+	// A thread resolved on GitHub is settled at the next round; until then
+	// the refresh keeps it out of the list and the counts. Without the
+	// reconcile listing the refresh makes no thread call and leaves it.
+	for _, row := range rows {
+		if row.State == db.PublishedStateOpen && resolvedOnGitHub(ctx, threads, row) {
+			r.Findings = withoutID(r.Findings, row.Fingerprint)
+		}
+	}
 	// A refresh writes no row; the match only keeps the finding out and
 	// names the earlier thread until the next round records it.
 	p.withoutSettledElsewhere(&r, rows, p.now())
@@ -504,12 +515,12 @@ func (p *Publisher) RefreshSummary(ctx context.Context, r Round) error {
 	if err != nil {
 		return fmt.Errorf("read summary comment: %w", err)
 	}
-	fixed, found, current := 0, false, ""
+	found, current, shownFixed := false, "", 0
 	for _, c := range existing {
 		if c.ID == summaryRow.CommentID {
 			found, current = true, c.Body
 			if d, ok := parseSinceLastReview(c.Body); ok {
-				fixed = d.Fixed
+				shownFixed = d.Fixed
 			}
 		}
 	}
@@ -524,7 +535,13 @@ func (p *Publisher) RefreshSummary(ctx context.Context, r Round) error {
 	// listed until a round withdraws it.
 	r.Findings = append(r.Findings, sortedFindings(refuted)...)
 	d := r.ledgerTransitions()
-	d.Fixed = fixed
+	r.fixedRows = fixedInRound(r.Previous, r.RoundNumber)
+	d.Fixed = len(r.fixedRows)
+	if d.Fixed == 0 {
+		// Rows fixed before fixed rows recorded their round (and legacy
+		// resolved rows) cannot be named; keep the count the summary showed.
+		d.Fixed = shownFixed
+	}
 	r.transitions = &d
 	body := RenderSummary(r, Selection{})
 	if RenderHygieneEnabled() && sameBody(body, current) {
@@ -619,20 +636,15 @@ func (r Round) ledgerTransitions() roundDiff {
 	for _, f := range r.currentFindings() {
 		current[f.ID] = true
 	}
-	shown := map[string]bool{}
-	for _, f := range append(append(r.currentFindings(), r.lowerSeverityNotes()...), r.unverifiedNotes()...) {
-		shown[f.ID] = true
-	}
 	var d roundDiff
 	for _, row := range r.Previous {
-		if (row.Kind != db.PublishedKindFinding && row.Kind != db.PublishedKindAnnotation) || row.State != db.PublishedStateOpen || !shown[row.Fingerprint] {
+		if (row.Kind != db.PublishedKindFinding && row.Kind != db.PublishedKindAnnotation) || row.State != db.PublishedStateOpen || !current[row.Fingerprint] {
 			continue
 		}
-		switch {
-		case !strings.EqualFold(row.ReviewedSHA, r.HeadSHA):
-			d.StillOpen++
-		case current[row.Fingerprint]:
+		if strings.EqualFold(row.ReviewedSHA, r.HeadSHA) {
 			d.New++
+		} else {
+			d.StillOpen++
 		}
 	}
 	return d
@@ -698,4 +710,16 @@ func withoutConceded(findings []payload.Finding, previous []db.PublishedFinding)
 
 func isNotFound(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "404")
+}
+
+// fixedInRound are the finding rows a round moved to fixed, by a fix or by a
+// concession the round recorded.
+func fixedInRound(rows []db.PublishedFinding, round int) []db.PublishedFinding {
+	var out []db.PublishedFinding
+	for _, row := range rows {
+		if row.State == db.PublishedStateFixed && row.Rounds == round && round > 0 && isFindingRow(&row) {
+			out = append(out, row)
+		}
+	}
+	return out
 }

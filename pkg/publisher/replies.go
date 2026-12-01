@@ -66,7 +66,7 @@ type AuthorReply struct {
 }
 
 var (
-	resolutionOpeners = regexp.MustCompile(`^(fixed|done|addressed|resolved|updated|removed|handled|good catch|accepted for now)\b`)
+	resolutionOpeners = regexp.MustCompile(`^(fixed|done|addressed|resolved|updated|removed|handled|added|implemented|good catch|accepted for now)\b`)
 	acknowledgements  = regexp.MustCompile(`^(ok(ay)?|thanks?( you)?|thx|ty|ack(nowledged)?|will fix|will do|noted|sure|yep|yes|sounds good|makes sense|got it)\b`)
 	minPushbackRunes  = 20
 )
@@ -102,12 +102,12 @@ var (
 	// is not an acknowledgment.
 	ackEmojiRe    = regexp.MustCompile(`^(:(\+1|thumbsup|thumbs_up|white_check_mark|heavy_check_mark|ok_hand|pray|tada|heart|100):|[\x{1F44D}\x{2705}\x{2714}\x{1F44C}\x{1F64F}\x{1F389}\x{2764}\x{1F4AF}][\x{FE0F}\x{1F3FB}-\x{1F3FF}]*)$`)
 	punctOnlyRe   = regexp.MustCompile(`^[[:punct:]]+$`)
-	fixClaimRe    = regexp.MustCompile(`(?i)\b(fixed|done|addressed|resolved|updated|removed|handled)\b`)
+	fixClaimRe    = regexp.MustCompile(`(?i)\b(fixed|done|addressed|resolved|updated|removed|handled|added|implemented)\b`)
 	ackVocabulary = map[string]bool{}
 )
 
 func init() {
-	for _, w := range strings.Fields("done fixed fix fixing resolved addressed updated removed handled ok okay ack acked thanks thank thx ty you yes yep yup sure noted good catch got it will do sounds makes sense this that now all in the latest push and too as well") {
+	for _, w := range strings.Fields("done fixed fix fixing resolved addressed updated removed handled added implemented ok okay ack acked thanks thank thx ty you yes yep yup sure noted good catch got it will do sounds makes sense this that now all in the latest push and too as well") {
 		ackVocabulary[w] = true
 	}
 }

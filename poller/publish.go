@@ -293,7 +293,7 @@ func listReviewThreads(ctx context.Context, c *github.Client, owner, repo string
 	}
 	out := make([]publisher.ReviewThread, len(infos))
 	for i, t := range infos {
-		out[i] = publisher.ReviewThread{NodeID: t.NodeID, RootCommentID: t.RootCommentID, Resolved: t.Resolved, Outdated: t.Outdated}
+		out[i] = publisher.ReviewThread{NodeID: t.NodeID, RootCommentID: t.RootCommentID, Resolved: t.Resolved, Outdated: t.Outdated, ResolvedByUser: t.ResolvedByUser}
 	}
 	return out, nil
 }
@@ -481,9 +481,9 @@ func (p *Poller) publishGitHubReviewWith(ctx context.Context, pr github.PullRequ
 		return &report, publicationFailedPrefix + "publish"
 	}
 	p.recordHygiene(pr, report.Hygiene)
-	log.Printf("[PUBLISH] %s/%s#%d: summary=%d review=%d inline=%d annotations=%d still_open=%d fixed=%d confidence=%d threads_resolved=%d threads_unresolved=%d thread_failures=%d external_matched=%d external_replies=%d external_reply_failures=%d",
+	log.Printf("[PUBLISH] %s/%s#%d: summary=%d review=%d inline=%d annotations=%d still_open=%d fixed=%d confidence=%d threads_resolved=%d threads_unresolved=%d thread_failures=%d external_matched=%d external_replies=%d external_reply_failures=%d settled_on_github=%d",
 		pr.Owner, pr.Repo, pr.Number, report.SummaryCommentID, report.ReviewID, report.InlinePosted, report.Annotations, report.StillOpen, report.Fixed, report.Confidence,
-		report.ThreadsResolved, report.ThreadsUnresolved, report.ThreadResolveFailures, report.ExternalMatched, report.ExternalReplies, report.ExternalReplyFailures)
+		report.ThreadsResolved, report.ThreadsUnresolved, report.ThreadResolveFailures, report.ExternalMatched, report.ExternalReplies, report.ExternalReplyFailures, report.SettledOnGitHub)
 	return &report, publicationPosted
 }
 

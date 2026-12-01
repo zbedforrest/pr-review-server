@@ -53,7 +53,7 @@ func TestLedger_AbsentOnSameHeadStaysOpen(t *testing.T) {
 	rerun.Changes = changed("a.go", "b.go")
 	rerun.Findings = []payload.Finding{f("sum", "unknown", "SUMMARY", 0, "Narrative.")}
 	rep := republishSameHead(t, gh, ledger, rerun)
-	if rep.Fixed != 0 || rep.StillOpen != 3 {
+	if rep.Fixed != 0 || rep.StillOpen != 0 {
 		t.Fatalf("a re-run on the reviewed head can fix nothing: %+v", rep)
 	}
 	if row := ledger.get(db.PublishedKindFinding, c1ID); row.State != db.PublishedStateOpen {
@@ -74,13 +74,13 @@ func TestLedger_AbsentWithoutFileChangeStaysOpen(t *testing.T) {
 			r2.HeadSHA, r2.RoundNumber, r2.Changes = "sha-2", 0, changes
 			r2.Findings = []payload.Finding{f("sum", "unknown", "SUMMARY", 0, "Narrative.")}
 			rep := publishRound(t, gh, ledger, r2)
-			if rep.Fixed != 0 || rep.StillOpen != 3 {
+			if rep.Fixed != 0 || rep.StillOpen != 0 {
 				t.Fatalf("absence alone is not a fix: %+v", rep)
 			}
 			if row := ledger.get(db.PublishedKindFinding, c1ID); row.State != db.PublishedStateOpen || row.LastSeenSHA != "sha-round-1" {
 				t.Fatalf("an untouched absent row keeps its state and last-seen sha: %+v", row)
 			}
-			if !strings.Contains(gh.issueEdits[501], "**Since last review:** 0 new · 3 still open · 0 fixed") {
+			if !strings.Contains(gh.issueEdits[501], "**Since last review:** 0 new · 0 still open · 0 fixed") {
 				t.Fatalf("summary:\n%s", gh.issueEdits[501])
 			}
 		})
@@ -94,7 +94,7 @@ func TestLedger_AbsentFromChangedFileIsFixed(t *testing.T) {
 	r2.HeadSHA, r2.RoundNumber, r2.Changes = "sha-2", 0, changed("b.go")
 	r2.Findings = []payload.Finding{f("sum", "unknown", "SUMMARY", 0, "Narrative.")}
 	rep := publishRound(t, gh, ledger, r2)
-	if rep.Fixed != 1 || rep.StillOpen != 2 {
+	if rep.Fixed != 1 || rep.StillOpen != 0 {
 		t.Fatalf("only the finding in the changed file is fixed: %+v", rep)
 	}
 	if ledger.rows[m1ID].State != db.PublishedStateFixed || ledger.rows[c1ID].State != db.PublishedStateOpen {

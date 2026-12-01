@@ -281,14 +281,14 @@ func TestHygiene_LedgerPolicyNeverResolvesOnTheSameHeadOrAnUntouchedFile(t *test
 	rerun := summaryOnly("sha-round-1")
 	rerun.Changes = changed("a.go", "b.go")
 	rep := republishSameHead(t, gh, ledger, rerun)
-	if rep.Fixed != 0 || rep.StillOpen != 3 || !rep.Hygiene.Empty() {
+	if rep.Fixed != 0 || rep.StillOpen != 0 || !rep.Hygiene.Empty() {
 		t.Fatalf("a re-run on the same head fixes nothing: %+v", rep)
 	}
 
 	gone := summaryOnly("sha-2")
 	gone.Changes = changed("b.go")
 	rep = publishRound(t, gh, ledger, gone)
-	if rep.Fixed != 1 || rep.StillOpen != 2 || !rep.Hygiene.Empty() {
+	if rep.Fixed != 1 || rep.StillOpen != 0 || !rep.Hygiene.Empty() {
 		t.Fatalf("only the row whose file changed is fixed: %+v", rep)
 	}
 }

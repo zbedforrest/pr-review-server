@@ -15,6 +15,8 @@ type ReviewThread struct {
 	RootCommentID int64
 	Resolved      bool
 	Outdated      bool
+	// ResolvedByUser is set when a person, not an app, resolved the thread.
+	ResolvedByUser bool
 }
 
 // ThreadResolver is the optional slice of GitHub that lists, resolves and
