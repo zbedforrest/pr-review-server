@@ -1563,5 +1563,5 @@ func TestReportScriptOpensFoldsAndSkipsThemOnJK(t *testing.T) {
 	assert.Contains(t, report, "c.closest('details.held-fold')")
 	assert.Contains(t, report, "if (fold) fold.open = true;")
 	assert.Contains(t, report, "if (!isClosedFold(comments[next]))")
-	assert.Contains(t, report, "a.count-withheld")
+	assert.Contains(t, report, "link.hash === location.hash) focusCommentFromHash('smooth')")
 }

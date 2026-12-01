@@ -429,11 +429,10 @@
         // already come up empty — do it here instead.
         focusCommentFromHash('auto');
         window.addEventListener('hashchange', () => focusCommentFromHash('smooth'));
-        // hashchange does not fire when the hash is already #held-back.
-        document.querySelectorAll('a.count-withheld').forEach((pill) => {
-            pill.addEventListener('click', () => {
-                if (location.hash === '#held-back') openHeldIndex('smooth');
-            });
+        // hashchange does not fire for a link to the hash already current.
+        document.addEventListener('click', (e) => {
+            const link = e.target.closest && e.target.closest('a[href^="#"]');
+            if (link && link.hash && link.hash === location.hash) focusCommentFromHash('smooth');
         });
 
         document.addEventListener('keydown', (e) => {
