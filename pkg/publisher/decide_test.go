@@ -477,3 +477,13 @@ func TestLedger_ConcededFixClaimCountsOnceInTheNextSummary(t *testing.T) {
 		t.Fatalf("counted once: %+v", rep)
 	}
 }
+
+func TestLedger_RewordedFindingAliasesToARangedCommentFromItsCitedLine(t *testing.T) {
+	gh, ledger := newFakeGitHub(), newFakeLedger()
+	publishRound(t, gh, ledger, ledgerRoundOne())
+	r2 := rewordedRound("sha-2")
+	r2.PriorComments = map[string]PriorComment{c1ID: {StartLine: 12, Line: 30, Text: gh.reviews[0].comments[0].Body}}
+	if rep := publishRound(t, gh, ledger, r2); rep.InlinePosted != 0 {
+		t.Fatalf("a comment ranged 12..30 still covers line 14: %+v", rep)
+	}
+}

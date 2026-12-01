@@ -104,7 +104,7 @@ func BuildPublishRoundWith(pr github.PullRequest, pl payload.Payload, comments [
 	rootFinding := make(map[int64]string, len(own))
 	for _, o := range own {
 		inlineComments[o.FindingID] = o.CommentID
-		priorComments[o.FindingID] = publisher.PriorComment{Line: o.Line, Text: o.Text}
+		priorComments[o.FindingID] = publisher.PriorComment{StartLine: o.StartLine, Line: o.Line, Text: o.Text}
 		rootFinding[o.CommentID] = o.FindingID
 	}
 	// PRism's own replies in a thread (concessions, verifications) name the

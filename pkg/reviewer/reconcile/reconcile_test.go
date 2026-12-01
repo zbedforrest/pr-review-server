@@ -399,3 +399,13 @@ func TestParseOwnComments_DropsTheSettleFooterFromTheText(t *testing.T) {
 		}
 	}
 }
+
+func TestAliasPrior_RangedCommentMatchesFromAnyLineItCovers(t *testing.T) {
+	own := ParseOwnComments([]ExternalComment{
+		{ID: 501, Path: "a.go", StartLine: 40, Line: 60, Body: "<!-- prism:finding:a.go:4:aaaaaaaaaaaa -->\nClicking Start fires showPreviewDidNotStart and resets the button to Ready"},
+	}, map[int64]bool{501: true})
+	current := []payload.Finding{{ID: "a.go:4:bbbbbbbbbbbb", File: "a.go", Line: 41, Comment: "Clicking Start fires showPreviewDidNotStart right away, which resets the button to Ready"}}
+	if aliases := AliasPrior(current, own); aliases["a.go:4:bbbbbbbbbbbb"] != "a.go:4:aaaaaaaaaaaa" {
+		t.Fatalf("a restatement at line 41 of a comment ranged 40..60 must alias, got %v", aliases)
+	}
+}

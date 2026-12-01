@@ -1,0 +1,59 @@
+package html
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"pr-review-server/pkg/reviewer/types"
+)
+
+const suggestedBody = "The list misses a route.\n\n```suggestion\n  \"routes\": [\n    \"GET /a\",\n  ],\n```\n\nAdd the others too."
+
+func reportWith(t *testing.T, c types.LineComment) string {
+	t.Helper()
+	report, err := GenerateReportFrom(ReportInput{PRNumber: 7, PRTitle: "t", CommitSHA: "abcdef1", GeneratedAt: time.Unix(0, 0), Comments: []types.LineComment{c}})
+	require.NoError(t, err)
+	return report
+}
+
+func TestReportShowsTheSuggestionUnderTheRewrite(t *testing.T) {
+	report := reportWith(t, types.LineComment{FilePath: "a.json", LineNumber: 2, Importance: "MEDIUM", CommentBody: suggestedBody,
+		Display: &types.Display{Title: "Route missing", Body: "Add the GET route."}})
+
+	block := strings.Index(report, `<div class="finding-suggestion-label">Suggested change</div><pre><code>  &#34;routes&#34;: [`)
+	reasoning := strings.Index(report, "<summary>Reasoning and how to verify</summary>")
+	require.Positive(t, block)
+	assert.Greater(t, reasoning, block)
+	assert.Greater(t, block, strings.Index(report, "Add the GET route."))
+	assert.Equal(t, 1, strings.Count(report, "&#34;GET /a&#34;,"))
+	assert.Contains(t, report, "<em>(suggested change above)</em>")
+}
+
+func TestReportShowsTheSuggestionAfterACommentWithoutRewrite(t *testing.T) {
+	report := reportWith(t, types.LineComment{FilePath: "a.json", LineNumber: 2, Importance: "MEDIUM", CommentBody: suggestedBody})
+
+	block := strings.Index(report, `<div class="finding-suggestion-label">Suggested change</div>`)
+	require.Positive(t, block)
+	assert.Greater(t, block, strings.Index(report, "The list misses a route."))
+	assert.Equal(t, 1, strings.Count(report, "&#34;GET /a&#34;,"))
+	assert.NotContains(t, report, "suggested change above")
+}
+
+func TestReportShowsEverySuggestionBlock(t *testing.T) {
+	body := "Two fixes.\r\n\r\n```suggestion\r\nfirstFix()\r\n```\r\n\r\nAnd:\n\n```suggestion\nsecondFix()\n```"
+	report := reportWith(t, types.LineComment{FilePath: "a.go", LineNumber: 2, Importance: "MEDIUM", CommentBody: body})
+
+	assert.Equal(t, 2, strings.Count(report, `<div class="finding-suggestion-label">Suggested change</div>`))
+	assert.Contains(t, report, "<code>firstFix()</code>")
+	assert.Contains(t, report, "<code>secondFix()</code>")
+}
+
+func TestReportShowsAnEmptySuggestionAsADeletion(t *testing.T) {
+	report := reportWith(t, types.LineComment{FilePath: "a.go", LineNumber: 2, Importance: "MEDIUM", CommentBody: "Remove it.\n\n```suggestion\n```"})
+
+	assert.Contains(t, report, `<div class="finding-suggestion-empty">Deletes the commented lines.</div>`)
+}
