@@ -405,3 +405,14 @@ func TestSuggestionKeepingItsElseBranchStillAnchors(t *testing.T) {
 		t.Errorf("got %d..%d body:\n%s", got.StartLine, got.Line, got.Body)
 	}
 }
+
+func TestIndentedDiffMarkerInAOneLineSuggestionPostsAsPlainCode(t *testing.T) {
+	for _, body := range []string{"    - oldCall()", "    + newCall()"} {
+		finding := f("d9", "medium", "a.go", 10, "Swap the call.\n\n```suggestion\n"+body+"\n```")
+		finding.SourceBefore = []string{"    oldCall()"}
+		got := postOne(t, finding, linesFrom(1, 20))
+		if strings.Contains(got.Body, "```suggestion") {
+			t.Errorf("%q body:\n%s", body, got.Body)
+		}
+	}
+}

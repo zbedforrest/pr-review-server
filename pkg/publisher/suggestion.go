@@ -37,8 +37,10 @@ func suggestionRange(f payload.Finding, commentable map[int]bool) (start, end in
 		if strings.TrimSpace(suggested[0]) != "" && indent(f.SourceBefore[n-1]) != indent(suggested[0]) {
 			return 0, 0, false
 		}
-		// "- x" on a line that was not a list item is a deletion written as diff.
-		if strings.HasPrefix(suggested[0], "- ") && !strings.HasPrefix(strings.TrimSpace(f.SourceBefore[n-1]), "- ") {
+		// "- x" or "+ x", indented or not, on a line that did not start that
+		// way is a change written as diff.
+		if marker := strings.TrimSpace(suggested[0]); (strings.HasPrefix(marker, "- ") || strings.HasPrefix(marker, "+ ")) &&
+			!strings.HasPrefix(strings.TrimSpace(f.SourceBefore[n-1]), marker[:2]) {
 			return 0, 0, false
 		}
 		// A header whose block is delimited by indentation leaves its body
