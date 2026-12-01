@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -87,11 +89,16 @@ func (s *Slack) Post(ctx context.Context, key, text string) (bool, error) {
 func (s *Slack) send(ctx context.Context, body []byte) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL, bytes.NewReader(body))
 	if err != nil {
-		return false, err
+		return false, errors.New("slack webhook: invalid request")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.Client.Do(req)
 	if err != nil {
+		// The URL carries the webhook secret, so drop it from the error.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return ctx.Err() == nil, fmt.Errorf("slack webhook: %w", err)
 	}
 	defer resp.Body.Close()

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -96,5 +97,17 @@ func TestNilSlackDoesNothing(t *testing.T) {
 	var s *Slack = NewSlack("")
 	if sent, err := s.Post(context.Background(), "a", "x"); sent || err != nil {
 		t.Fatalf("sent=%v err=%v", sent, err)
+	}
+}
+
+func TestSlackErrorsDoNotLeakTheWebhookURL(t *testing.T) {
+	s := NewSlack("http://127.0.0.1:1/services/T000/B000/secret-token")
+	s.Backoff = time.Millisecond
+	_, err := s.Post(context.Background(), "a", "x")
+	if err == nil {
+		t.Fatal("an unreachable webhook must be an error")
+	}
+	if strings.Contains(err.Error(), "secret-token") {
+		t.Fatalf("error leaks the webhook URL: %v", err)
 	}
 }

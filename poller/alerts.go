@@ -82,11 +82,10 @@ func (p *Poller) alertAbandonedRuns(runIDs []string) {
 		if err != nil || pr == nil || pr.LastCommitSHA != run.CommitSHA || pr.Status == "completed" {
 			continue
 		}
-		if run.TerminalCode == "queue_abandoned" {
-			if p.hasLiveRun(run.RepoOwner, run.RepoName, run.PRNumber) {
-				continue
-			}
-		} else if pr.Status != "error" {
+		if p.hasLiveRun(run.RepoOwner, run.RepoName, run.PRNumber) {
+			continue
+		}
+		if run.TerminalCode != "queue_abandoned" && pr.Status != "error" {
 			continue
 		}
 		p.alertReviewFailure(run.RepoOwner, run.RepoName, run.PRNumber, "", run.CommitSHA, run.RunID, errors.New(run.ErrorSummary))

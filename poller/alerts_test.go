@@ -403,3 +403,29 @@ func TestInvalidDeploymentDefaultsAlertOnce(t *testing.T) {
 	require.Len(t, posts, 1)
 	assert.Contains(t, posts[0], "invalid deployment review defaults")
 }
+
+func TestLeaseAbandonedWithLiveReplacementDoesNotAlert(t *testing.T) {
+	database := NewMockDatabase()
+	p := newTestPoller(NewMockGitHubClient(), database)
+	rec := recordAlerts(t, p)
+	stale := customReviewJob(t, "run-30300000000000000000000000000001")
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: stale.PR.Owner, RepoName: stale.PR.Repo, PRNumber: stale.PR.Number,
+		LastCommitSHA: stale.PR.CommitSHA, Status: "generating",
+	}))
+	require.NoError(t, p.ensureReviewRun(stale))
+	require.NoError(t, database.SetPRGeneratingForReviewRun(
+		stale.PR.Owner, stale.PR.Repo, stale.PR.Number, stale.PR.CommitSHA, stale.PR.Title, stale.PR.Author, nil, false, stale.RunID,
+	))
+	running := db.ReviewRunStatusRunning
+	expired := time.Now().UTC().Add(-time.Minute)
+	require.NoError(t, database.PatchReviewRun(stale.RunID, db.ReviewRunPatch{Status: &running, LeaseExpiresAt: &expired}))
+	abandoned, err := database.AbandonExpiredReviewRuns(time.Now().UTC(), 0, ReviewQueueAbandonAfter)
+	require.NoError(t, err)
+	require.Equal(t, []string{stale.RunID}, abandoned)
+	require.NoError(t, p.ensureReviewRun(customReviewJob(t, "run-30300000000000000000000000000002")))
+
+	p.alertAbandonedRuns(abandoned)
+
+	assert.Empty(t, rec.posts())
+}
