@@ -61,6 +61,9 @@ func Render(raw []byte, vals map[string]string, t Traffic) (node, error) {
 		sort.Strings(missing)
 		return nil, fmt.Errorf("unset placeholders: %s", strings.Join(uniq(missing), ", "))
 	}
+	if t.PinRevision != "" && t.Revision == "" {
+		return nil, fmt.Errorf("-pin needs -revision")
+	}
 	if t.Tag != "" && (t.PinRevision == "" || t.Revision == "") {
 		return nil, fmt.Errorf("-tag needs -pin and -revision")
 	}

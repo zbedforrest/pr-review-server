@@ -51,7 +51,7 @@ func runRender(args []string, out io.Writer) error {
 	tmpl := fs.String("template", "deploy/service.yaml", "service template")
 	image := fs.String("image", "", "container image reference")
 	revision := fs.String("revision", "", "revision name for the new template")
-	pin := fs.String("pin", "", "keep 100% of traffic on this revision and give the new one 0%")
+	pin := fs.String("pin", "", "keep 100% of traffic on this revision and give the new one 0% (requires -revision)")
 	tag := fs.String("tag", "", "traffic tag for the new revision (requires -pin and -revision)")
 	if err := fs.Parse(args); err != nil {
 		return err

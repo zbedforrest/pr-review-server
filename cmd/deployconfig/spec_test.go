@@ -69,6 +69,12 @@ func TestRenderRejectsATagWithoutAPin(t *testing.T) {
 	}
 }
 
+func TestRenderRejectsAPinWithoutACandidateRevision(t *testing.T) {
+	if _, err := Render([]byte(tmpl), map[string]string{"PRISM_IMAGE": "i", "PRISM_ORG": "o"}, Traffic{PinRevision: "prism-old"}); err == nil {
+		t.Fatal("rendered a zero-percent traffic entry with no revision name")
+	}
+}
+
 func TestDiffNamesChangesWithoutPrintingValues(t *testing.T) {
 	live := render(t, map[string]string{"PRISM_IMAGE": "img:1", "PRISM_ORG": "private-org"}, Traffic{})
 	live["metadata"].(node)["annotations"] = node{"run.googleapis.com/urls": "x", "serving.knative.dev/creator": "y"}
