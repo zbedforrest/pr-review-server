@@ -624,6 +624,9 @@ func reviewTimeoutWithMargin(cfg runconfig.Effective, margin time.Duration) time
 	if capped := runconfig.CappedDiffWallClockSeconds(cfg); capped > wallClock {
 		wallClock = capped
 	}
+	if sized := runconfig.MaxSizeWallClockSeconds(cfg); sized > wallClock {
+		wallClock = sized
+	}
 	if wallClock > 0 {
 		timeout += time.Duration(wallClock) * time.Second
 	}
@@ -708,6 +711,7 @@ func (p *Poller) agentConfigForExecution(exec *reviewExecution, gitToken string)
 		CloneRootDir: p.cfg.AgentCloneRootDir, LogsDir: p.cfg.AgentLogsDir,
 		WallClock: time.Duration(agent.WallClockSeconds) * time.Second, MaxTurns: agent.MaxTurns,
 		CappedDiffWallClock: time.Duration(runconfig.CappedDiffWallClockSeconds(effective)) * time.Second,
+		SizeWallClock:       sizeWallClock(effective),
 		GitHubToken:         gitToken, Backend: agent.Backend, Model: agent.Model, Effort: agent.Effort,
 		Tools: agent.Tools, Prompt: agent.Prompt, SkipGates: !effective.Gates,
 		CollectCitedFiles: !effective.FirstPass.Enabled,
@@ -1240,5 +1244,12 @@ func (p *Poller) providerAttemptObserver(exec *reviewExecution) service.Provider
 			}
 		}
 		return fmt.Errorf("persist provider attempt for run %s after %d attempts: %w", exec.Job.RunID, reviewLedgerRetryAttempts, persistErr)
+	}
+}
+
+// sizeWallClock is the agent's size-scaled wall clock for the run's profile.
+func sizeWallClock(effective runconfig.Effective) func(int) time.Duration {
+	return func(changedLines int) time.Duration {
+		return time.Duration(runconfig.SizeWallClockSeconds(effective, changedLines)) * time.Second
 	}
 }

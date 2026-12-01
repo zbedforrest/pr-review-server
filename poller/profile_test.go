@@ -139,7 +139,9 @@ func TestAgentConfigForExecutionFollowsTheProfile(t *testing.T) {
 	assert.Equal(t, runconfig.PromptLiteArmAV3, v3Cfg.Prompt)
 	assert.Same(t, p.bugMemory, v3Cfg.BugMemory, "v3 must receive the loaded library")
 
-	assert.Equal(t, ReviewPipelineMargin+360*time.Second, reviewTimeout(plain.Config.Effective), "the lease covers the capped-diff budget")
+	assert.Equal(t, ReviewPipelineMargin+900*time.Second, reviewTimeout(plain.Config.Effective), "the lease covers the largest size budget")
+	assert.Equal(t, 900*time.Second, liteCfg.SizeWallClock(3000))
+	assert.Zero(t, liteCfg.SizeWallClock(1499))
 	assert.Equal(t, ReviewPipelineMargin+600*time.Second, reviewTimeout(lite.Config.Effective))
 
 	full := customReviewJob(t, "run-51000000000000000000000000000006")

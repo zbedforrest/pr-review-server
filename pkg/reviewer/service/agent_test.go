@@ -1217,3 +1217,37 @@ func TestRunAgentReview_DrainsLivePipeStderrSoWaitCannotDeadlock(t *testing.T) {
 		t.Fatal("RunAgentReview deadlocked on an undrained stderr pipe")
 	}
 }
+
+func TestChangedLinesCountsAddedAndRemovedLinesOnly(t *testing.T) {
+	diff := "diff --git a/x.go b/x.go\n--- a/x.go\n+++ b/x.go\n@@ -1,3 +1,3 @@\n keep\n-old\n+new\n+more\n"
+	if got := changedLines(diff); got != 3 {
+		t.Fatalf("changedLines = %d, want 3", got)
+	}
+}
+
+func TestLiteWallClockTakesTheLongestBudget(t *testing.T) {
+	sized := func(lines int) time.Duration {
+		if lines >= 3000 {
+			return 900 * time.Second
+		}
+		return 0
+	}
+	cfg := AgentConfig{WallClock: 360 * time.Second, CappedDiffWallClock: 420 * time.Second, SizeWallClock: sized}
+	cases := []struct {
+		diff liteDiff
+		want time.Duration
+	}{
+		{liteDiff{ChangedLines: 100}, 360 * time.Second},
+		{liteDiff{ChangedLines: 100, Truncated: true}, 420 * time.Second},
+		{liteDiff{ChangedLines: 3200, Truncated: true}, 900 * time.Second},
+	}
+	for _, c := range cases {
+		if got := liteWallClock(cfg, c.diff); got != c.want {
+			t.Errorf("liteWallClock(%+v) = %s, want %s", c.diff, got, c.want)
+		}
+	}
+	cfg.SizeWallClock = nil
+	if got := liteWallClock(cfg, liteDiff{ChangedLines: 9000}); got != 360*time.Second {
+		t.Errorf("without a size budget the wall clock stays: %s", got)
+	}
+}
