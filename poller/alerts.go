@@ -19,10 +19,14 @@ var failureCauses = []struct{ match, label string }{
 	{"remained queued beyond", "the review never left the queue"},
 	{"couldn't find remote ref", "GitHub has no head ref for the PR"},
 	{"file already closed", "every agent run hit the wall clock"},
-	{"status 406", "the diff is too large for GitHub to serve"},
+	{"status 406", diffTooLarge},
 	{"could not read Username", "git credentials were missing for a fetch"},
 	{"context deadline exceeded", "the review ran out of time"},
 }
+
+// diffTooLarge fails the same way on every push, so it alerts once per PR
+// rather than once per head.
+const diffTooLarge = "the diff is too large for GitHub to serve"
 
 // failureCause is a short label for a review error, or the error's first
 // line when no known cause matches.
@@ -120,7 +124,7 @@ func (p *Poller) alertProviderInitFailure(err error) {
 }
 
 // alertReviewFailure posts a failed review to the alert channel, once per
-// PR head and cause a day.
+// PR head and cause a day, or once per PR a day for an oversized diff.
 func (p *Poller) alertReviewFailure(owner, repo string, number int, author, headSHA, runID string, err error) {
 	if p.alerts == nil || err == nil {
 		return
@@ -138,7 +142,11 @@ func (p *Poller) alertReviewFailure(owner, repo string, number int, author, head
 	if base := strings.TrimRight(p.cfg.BaseURL, "/"); base != "" {
 		text += fmt.Sprintf("\n<%s/api/v1/review-runs/%s|Run %s>", base, runID, runID)
 	}
-	key := fmt.Sprintf("%s/%s#%d@%s:%s", owner, repo, number, short, strings.ReplaceAll(cause, runID, ""))
+	keyHead := short
+	if cause == diffTooLarge {
+		keyHead = ""
+	}
+	key := fmt.Sprintf("%s/%s#%d@%s:%s", owner, repo, number, keyHead, strings.ReplaceAll(cause, runID, ""))
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if _, postErr := p.alerts.Post(ctx, key, text); postErr != nil {

@@ -63,6 +63,22 @@ func TestAlertReviewFailurePostsOncePerHeadAndCause(t *testing.T) {
 	}
 }
 
+func TestOversizedDiffAlertsOncePerPR(t *testing.T) {
+	var posts int
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { posts++ }))
+	defer srv.Close()
+	p := &Poller{cfg: &config.Config{}, alerts: alerts.NewSlack(srv.URL)}
+	tooLarge := errors.New("error fetching PR diff: error fetching diff: status 406")
+
+	p.alertReviewFailure("acme", "example", 7, "dev", "c77bfa67a572", "run-1", tooLarge)
+	p.alertReviewFailure("acme", "example", 7, "dev", "d88cab00", "run-2", tooLarge)
+	p.alertReviewFailure("acme", "example", 8, "dev", "d88cab00", "run-3", tooLarge)
+
+	if posts != 2 {
+		t.Fatalf("want one alert per PR, got %d", posts)
+	}
+}
+
 func TestAlertReviewFailureWithoutWebhookDoesNothing(t *testing.T) {
 	p := &Poller{cfg: &config.Config{}}
 	p.alertReviewFailure("acme", "example", 7, "", "abc", "run-1", errors.New("boom"))

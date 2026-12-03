@@ -485,7 +485,7 @@ func shaPrefixMatch(a, b string) bool {
 // isSafeSHA validates a user-supplied ?sha= value: hex chars only, length 4-40.
 // Rejects anything that could be smuggled into a filesystem path.
 func isSafeSHA(s string) bool {
-	if len(s) < 4 || len(s) > 40 {
+	if len(s) < 4 || len(s) > 64 {
 		return false
 	}
 	for _, r := range s {

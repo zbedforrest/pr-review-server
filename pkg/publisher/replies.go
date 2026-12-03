@@ -95,7 +95,7 @@ func ClassifyReply(body string) ReplyClass {
 
 var (
 	shortAckMaxWords = 6
-	commitShaRe      = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
+	commitShaRe      = regexp.MustCompile(`\b[0-9a-f]{7,64}\b`)
 	hexLetterRe      = regexp.MustCompile(`[a-f]`)
 	nonWordRe        = regexp.MustCompile(`[^\pL\pN]`)
 	// Emoji and shortcodes that read as agreement; a thumbs-down or a cross

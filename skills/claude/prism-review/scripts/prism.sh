@@ -46,7 +46,7 @@ is_positive_integer() {
 }
 
 is_full_sha() {
-  [[ "$1" =~ ^[0-9a-fA-F]{40}$ ]]
+  [[ "$1" =~ ^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$ ]]
 }
 
 is_run_id() {
@@ -303,7 +303,7 @@ command_create() {
     expected_head=$(gh api "repos/$OWNER/$REPO/pulls/$PR_NUMBER" --jq .head.sha 2>/dev/null || true)
     [ -n "$expected_head" ] || die "failed to resolve the current GitHub PR HEAD; pass --expected-head-sha or check gh authentication" 3
   fi
-  is_full_sha "$expected_head" || die "expected head SHA must be a full 40-character hexadecimal SHA"
+  is_full_sha "$expected_head" || die "expected head SHA must be a full hexadecimal commit SHA"
   expected_head=$(printf '%s' "$expected_head" | tr '[:upper:]' '[:lower:]')
   if [ -z "$idempotency_key" ]; then
     idempotency_key="prism-$expected_head-$(date +%s)-$$-${TMP_BODY##*/}"

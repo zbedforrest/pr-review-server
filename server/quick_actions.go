@@ -247,7 +247,7 @@ func validateQuickAction(req *quickActionRequest) *quickActionError {
 	if req.Action != "approve" && req.Body == "" {
 		return bad("body is required for " + req.Action)
 	}
-	if len(req.ExpectedHeadSHA) != 40 || !isSafeSHA(req.ExpectedHeadSHA) {
+	if !isFullSHA(req.ExpectedHeadSHA) {
 		return bad("expected_head_sha must be the full 40 char hex commit SHA")
 	}
 	if !quickActionRequestIDRe.MatchString(req.RequestID) {
