@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,8 +65,8 @@ func TestAlertReviewFailurePostsOncePerHeadAndCause(t *testing.T) {
 }
 
 func TestOversizedDiffAlertsOncePerPR(t *testing.T) {
-	var posts int
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { posts++ }))
+	var posts atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { posts.Add(1) }))
 	defer srv.Close()
 	p := &Poller{cfg: &config.Config{}, alerts: alerts.NewSlack(srv.URL)}
 	tooLarge := errors.New("error fetching PR diff: error fetching diff: status 406")
@@ -74,8 +75,8 @@ func TestOversizedDiffAlertsOncePerPR(t *testing.T) {
 	p.alertReviewFailure("acme", "example", 7, "dev", "d88cab00", "run-2", tooLarge)
 	p.alertReviewFailure("acme", "example", 8, "dev", "d88cab00", "run-3", tooLarge)
 
-	if posts != 2 {
-		t.Fatalf("want one alert per PR, got %d", posts)
+	if got := posts.Load(); got != 2 {
+		t.Fatalf("want one alert per PR, got %d", got)
 	}
 }
 

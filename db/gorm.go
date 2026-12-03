@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"gorm.io/driver/postgres"
@@ -64,12 +63,12 @@ func NewGormDB(dialector gorm.Dialector) (*GormDB, error) {
 			return nil, fmt.Errorf("failed to apply idempotent column adds: %w", err)
 		}
 	}
-	// The missing-canonical-artifact fallback queries by review_path in both
-	// normal and SKIP_DB_MIGRATIONS deployments. Keep this small idempotent
-	// index outside AutoMigrate so both startup modes have the same plan.
 	if err := gormDB.widenColumns(); err != nil {
 		return nil, fmt.Errorf("failed to widen columns: %w", err)
 	}
+	// The missing-canonical-artifact fallback queries by review_path in both
+	// normal and SKIP_DB_MIGRATIONS deployments. Keep this small idempotent
+	// index outside AutoMigrate so both startup modes have the same plan.
 	if err := gormDB.ensureReviewPathIndex(); err != nil {
 		return nil, fmt.Errorf("failed to ensure review_path index: %w", err)
 	}
@@ -157,7 +156,7 @@ func (g *GormDB) widenColumns() error {
 		for _, column := range columns {
 			field := stmt.Schema.LookUpField(column.Name())
 			length, ok := column.Length()
-			if field == nil || !ok || length <= 0 || int64(field.Size) <= length || !strings.Contains(strings.ToLower(column.DatabaseTypeName()), "varchar") {
+			if field == nil || !ok || length <= 0 || int64(field.Size) <= length {
 				continue
 			}
 			alter := fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE varchar(%d)", stmt.Quote(stmt.Schema.Table), stmt.Quote(column.Name()), field.Size)
