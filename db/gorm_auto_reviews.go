@@ -19,8 +19,8 @@ type WebhookDeliveryModel struct {
 	RepoOwner      string    `gorm:"size:255;not null"`
 	RepoName       string    `gorm:"size:255;not null"`
 	PRNumber       int       `gorm:"not null"`
-	HeadSHA        string    `gorm:"column:head_sha;size:40;not null;default:''"`
-	BaseSHA        string    `gorm:"column:base_sha;size:40;not null;default:''"`
+	HeadSHA        string    `gorm:"column:head_sha;size:64;not null;default:''"`
+	BaseSHA        string    `gorm:"column:base_sha;size:64;not null;default:''"`
 	Author         string    `gorm:"size:255;not null;default:''"`
 	Title          string    `gorm:"type:text"`
 	Draft          bool      `gorm:"not null;default:false"`
@@ -39,7 +39,7 @@ type AutoReviewIntentModel struct {
 	RepoOwner   string    `gorm:"size:255;not null;uniqueIndex:idx_auto_review_intents_target,priority:1"`
 	RepoName    string    `gorm:"size:255;not null;uniqueIndex:idx_auto_review_intents_target,priority:2"`
 	PRNumber    int       `gorm:"not null;uniqueIndex:idx_auto_review_intents_target,priority:3"`
-	HeadSHA     string    `gorm:"column:head_sha;size:40;not null;uniqueIndex:idx_auto_review_intents_target,priority:4"`
+	HeadSHA     string    `gorm:"column:head_sha;size:64;not null;uniqueIndex:idx_auto_review_intents_target,priority:4"`
 	Trigger     string    `gorm:"size:32;not null"`
 	DeliveryID  string    `gorm:"column:delivery_id;size:64;not null;default:''"`
 	Status      string    `gorm:"size:16;not null;index"`

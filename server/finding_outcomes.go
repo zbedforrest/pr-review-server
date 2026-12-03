@@ -182,7 +182,7 @@ func (s *Server) handleRecordFindingOutcome(w http.ResponseWriter, r *http.Reque
 	// Same hex-only validation as the review API's ?sha= — the SHA also keys
 	// the sidecar join in the harvest, so garbage here poisons the labels.
 	if !isSafeSHA(req.SHA) {
-		http.Error(w, "sha must be a 4-40 char hex commit SHA", http.StatusBadRequest)
+		http.Error(w, "sha must be a 4-64 char hex commit SHA", http.StatusBadRequest)
 		return
 	}
 	// Column-size validation: reject oversized inputs as client errors

@@ -600,7 +600,7 @@ func (s *Server) handleListReviewRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	commitSHA := strings.ToLower(strings.TrimSpace(query.Get("commit_sha")))
 	if commitSHA != "" && !isFullSHA(commitSHA) {
-		writeV1Error(w, http.StatusBadRequest, "invalid_filter", "commit_sha must be a full 40-character hexadecimal SHA")
+		writeV1Error(w, http.StatusBadRequest, "invalid_filter", "commit_sha must be a full hexadecimal commit SHA")
 		return
 	}
 	status := strings.TrimSpace(query.Get("status"))
@@ -834,7 +834,7 @@ func normalizeCreateReviewRunRequest(request *createReviewRunRequest) error {
 		return errors.New("target.owner, target.repo, and a positive target.pull_request are required")
 	}
 	if request.Target.ExpectedHeadSHA != "" && !isFullSHA(request.Target.ExpectedHeadSHA) {
-		return errors.New("target.expected_head_sha must be a full 40-character hexadecimal SHA")
+		return errors.New("target.expected_head_sha must be a full hexadecimal commit SHA")
 	}
 	return nil
 }
@@ -857,7 +857,7 @@ func isSafeGitHubName(value string) bool {
 }
 
 func isFullSHA(value string) bool {
-	return len(value) == 40 && isSafeSHA(value)
+	return (len(value) == 40 || len(value) == 64) && isSafeSHA(value)
 }
 
 func requireJSONEOF(decoder *json.Decoder) error {

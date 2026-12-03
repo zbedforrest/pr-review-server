@@ -63,6 +63,9 @@ func NewGormDB(dialector gorm.Dialector) (*GormDB, error) {
 			return nil, fmt.Errorf("failed to apply idempotent column adds: %w", err)
 		}
 	}
+	if err := gormDB.widenColumns(); err != nil {
+		return nil, fmt.Errorf("failed to widen columns: %w", err)
+	}
 	// The missing-canonical-artifact fallback queries by review_path in both
 	// normal and SKIP_DB_MIGRATIONS deployments. Keep this small idempotent
 	// index outside AutoMigrate so both startup modes have the same plan.
@@ -107,9 +110,8 @@ func NewGormPostgres(databaseURL string) (*GormDB, error) {
 	return NewGormDB(dialector)
 }
 
-// AutoMigrate creates or updates the database schema
-func (g *GormDB) AutoMigrate() error {
-	if err := g.db.AutoMigrate(
+func schemaModels() []any {
+	return []any{
 		&UserModel{},
 		&SessionModel{},
 		&PRModel{},
@@ -129,7 +131,46 @@ func (g *GormDB) AutoMigrate() error {
 		&AutoReviewIntentModel{},
 		&FeedbackItemModel{},
 		&CommentGradeModel{},
-	); err != nil {
+	}
+}
+
+// widenColumns grows varchar columns that are narrower than their model
+// field. It runs on every boot so SKIP_DB_MIGRATIONS deployments get wider
+// commit id columns too.
+func (g *GormDB) widenColumns() error {
+	if g.db.Dialector.Name() != "postgres" {
+		return nil
+	}
+	for _, model := range schemaModels() {
+		if !g.db.Migrator().HasTable(model) {
+			continue
+		}
+		stmt := &gorm.Statement{DB: g.db}
+		if err := stmt.Parse(model); err != nil {
+			return fmt.Errorf("parse %T: %w", model, err)
+		}
+		columns, err := g.db.Migrator().ColumnTypes(model)
+		if err != nil {
+			return fmt.Errorf("columns of %s: %w", stmt.Schema.Table, err)
+		}
+		for _, column := range columns {
+			field := stmt.Schema.LookUpField(column.Name())
+			length, ok := column.Length()
+			if field == nil || !ok || length <= 0 || int64(field.Size) <= length {
+				continue
+			}
+			alter := fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE varchar(%d)", stmt.Quote(stmt.Schema.Table), stmt.Quote(column.Name()), field.Size)
+			if err := g.db.Exec(alter).Error; err != nil {
+				return fmt.Errorf("widen %s.%s: %w", stmt.Schema.Table, column.Name(), err)
+			}
+		}
+	}
+	return nil
+}
+
+// AutoMigrate creates or updates the database schema
+func (g *GormDB) AutoMigrate() error {
+	if err := g.db.AutoMigrate(schemaModels()...); err != nil {
 		return err
 	}
 
@@ -200,7 +241,7 @@ var publishedFindingColumns = []struct {
 	{"mute_lifted_at", "MuteLiftedAt", "timestamptz"},
 	{"external_comment_id", "ExternalCommentID", "bigint NOT NULL DEFAULT 0"},
 	{"line", "Line", "integer NOT NULL DEFAULT 0"},
-	{"merge_base", "MergeBase", "varchar(40) NOT NULL DEFAULT ''"},
+	{"merge_base", "MergeBase", "varchar(64) NOT NULL DEFAULT ''"},
 	{"settled_pr_number", "SettledPRNumber", "integer NOT NULL DEFAULT 0"},
 	{"settled_comment_id", "SettledCommentID", "bigint NOT NULL DEFAULT 0"},
 }
@@ -211,7 +252,7 @@ var greptileStatusColumns = []struct {
 	postgres string
 }{
 	{"greptile_status", "GreptileStatus", "varchar(8) NOT NULL DEFAULT ''"},
-	{"greptile_status_sha", "GreptileStatusSHA", "varchar(40) NOT NULL DEFAULT ''"},
+	{"greptile_status_sha", "GreptileStatusSHA", "varchar(64) NOT NULL DEFAULT ''"},
 	{"greptile_review_count", "GreptileReviewCount", "integer NOT NULL DEFAULT 0"},
 }
 

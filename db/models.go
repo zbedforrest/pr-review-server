@@ -86,7 +86,7 @@ type PRModel struct {
 	PRNumber        int             `gorm:"not null;uniqueIndex:idx_prs_unique"`
 	Title           string          `gorm:"type:text"`
 	Author          string          `gorm:"size:255;index"`
-	LastCommitSHA   string          `gorm:"size:40;not null"`
+	LastCommitSHA   string          `gorm:"size:64;not null"`
 	Status          string          `gorm:"size:20;default:pending;index"`
 	ReviewPath      string          `gorm:"column:review_path;type:text"`
 	LastReviewedAt  *time.Time      `gorm:"index"`
@@ -130,7 +130,7 @@ type PRModel struct {
 	// Greptile's verdict on GreptileStatusSHA: "green", "red" or "absent".
 	// Stale once the head moves past GreptileStatusSHA; readers compare.
 	GreptileStatus    string `gorm:"column:greptile_status;size:8;not null;default:''"`
-	GreptileStatusSHA string `gorm:"column:greptile_status_sha;size:40;not null;default:''"`
+	GreptileStatusSHA string `gorm:"column:greptile_status_sha;size:64;not null;default:''"`
 	// How many Greptile reviews of GreptileStatusSHA the verdict covers, so a
 	// later review of the same head triggers a recompute.
 	GreptileReviewCount int `gorm:"column:greptile_review_count;not null;default:0"`
@@ -163,7 +163,7 @@ type ReviewRunModel struct {
 	RepoOwner         string `gorm:"size:255;not null;index:idx_review_runs_pr_history,priority:1;index:idx_review_runs_commit_history,priority:1"`
 	RepoName          string `gorm:"size:255;not null;index:idx_review_runs_pr_history,priority:2;index:idx_review_runs_commit_history,priority:2"`
 	PRNumber          int    `gorm:"not null;index:idx_review_runs_pr_history,priority:3"`
-	CommitSHA         string `gorm:"size:40;not null;index:idx_review_runs_commit_history,priority:3"`
+	CommitSHA         string `gorm:"size:64;not null;index:idx_review_runs_commit_history,priority:3"`
 	RequestedByUserID *uint  `gorm:"column:requested_by_user_id;index"`
 	TriggerSource     string `gorm:"size:32;not null;index"`
 	Status            string `gorm:"size:32;not null;index;index:idx_review_runs_status_lease,priority:1;index:idx_review_runs_status_queue,priority:1"`
@@ -336,7 +336,7 @@ type FindingOutcomeModel struct {
 	// ReviewedSHA is the commit the review that surfaced the finding was
 	// generated at (short or full, stored as given) — outcomes are per-SHA
 	// so the harvest can join them against per-SHA sidecars.
-	ReviewedSHA string `gorm:"size:40;not null;uniqueIndex:idx_finding_outcomes_unique"`
+	ReviewedSHA string `gorm:"size:64;not null;uniqueIndex:idx_finding_outcomes_unique"`
 	// Fingerprint identifies the finding robustly across regenerations:
 	// "<file>:<line/10>:<sha256(normalized comment prefix)[:12]>". Exact
 	// line numbers drift between pushes and comment tails vary between
@@ -371,8 +371,8 @@ type PublishedFindingModel struct {
 	Kind         string     `gorm:"size:16;not null"`
 	SourceTag    string     `gorm:"size:32"`
 	Severity     string     `gorm:"size:16"`
-	ReviewedSHA  string     `gorm:"size:40;not null"`
-	LastSeenSHA  string     `gorm:"size:40;not null"`
+	ReviewedSHA  string     `gorm:"size:64;not null"`
+	LastSeenSHA  string     `gorm:"size:64;not null"`
 	CommentID    int64      `gorm:"not null;default:0"`
 	ThreadNodeID string     `gorm:"size:64"`
 	ReviewID     int64      `gorm:"not null;default:0"`
@@ -391,7 +391,7 @@ type PublishedFindingModel struct {
 	// Line is the line the finding cited at LastSeenSHA; MergeBase, on the
 	// summary row, is the merge-base the last published review diffed against.
 	Line      int    `gorm:"not null;default:0"`
-	MergeBase string `gorm:"size:40;not null;default:''"`
+	MergeBase string `gorm:"size:64;not null;default:''"`
 	// SettledPRNumber and SettledCommentID, on a settled row, name the
 	// earlier pull request and thread the point was settled in.
 	SettledPRNumber  int   `gorm:"not null;default:0"`
@@ -470,7 +470,7 @@ type MentionTriggerModel struct {
 	RepoName    string    `gorm:"size:255;not null"`
 	PRNumber    int       `gorm:"not null;index"`
 	Author      string    `gorm:"size:255;not null"`
-	CommitSHA   string    `gorm:"size:40;not null;default:''"`
+	CommitSHA   string    `gorm:"size:64;not null;default:''"`
 	Publish     bool      `gorm:"not null;default:false"`
 	Queued      bool      `gorm:"not null;default:false"` // false while reserved, true once the review was admitted
 	Holder      string    `gorm:"size:128;not null;default:''"`

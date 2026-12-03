@@ -23,7 +23,7 @@ type CommentGradeModel struct {
 	PRNumber   int       `gorm:"not null"`
 	Kind       string    `gorm:"size:16;not null"`
 	Severity   string    `gorm:"size:16;not null;default:''"`
-	HeadSHA    string    `gorm:"size:40;not null;default:''"`
+	HeadSHA    string    `gorm:"size:64;not null;default:''"`
 	CommentURL string    `gorm:"type:text"`
 	PostedAt   time.Time `gorm:"not null"`
 	Grade      string    `gorm:"size:8;not null"`

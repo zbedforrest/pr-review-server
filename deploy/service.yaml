@@ -191,6 +191,11 @@ spec:
             secretKeyRef:
               key: '1'
               name: gemini-api-key
+        - name: SLACK_ALERT_WEBHOOK_URL
+          valueFrom:
+            secretKeyRef:
+              key: latest
+              name: slack-alert-webhook-url
         image: ${PRISM_IMAGE}
         ports:
         - containerPort: 8080
