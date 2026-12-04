@@ -391,3 +391,63 @@ func TestCommentQualityCheckFlagsAHighBadRate(t *testing.T) {
 		t.Errorf("enabled grader that graded nothing: status = %s, want warn", got)
 	}
 }
+
+func checkDetail(t *testing.T, r Report, name string) string {
+	t.Helper()
+	for _, c := range r.Checks {
+		if c.Name == name {
+			return c.Detail
+		}
+	}
+	t.Fatalf("no %q check in %+v", name, r.Checks)
+	return ""
+}
+
+func TestEvaluateNamesThePRsAndTextsBehindErrorCounts(t *testing.T) {
+	m := healthyMetrics()
+	m.PRErrors = 3
+	m.PRErrorDetails = GroupErrors([]ErrorOccurrence{
+		{PR: "acme/example#12", Text: "review run abandoned after lease expiry"},
+		{PR: "acme/example#7", Text: "review run abandoned after lease expiry"},
+		{PR: "acme/widgets#3", Text: "clone failed:\n  exit status 128"},
+	})
+	m.Telemetry["reply_scan_error"] = 2
+	m.Telemetry["reply_link_error"] = 1
+	m.ReplyErrors = GroupErrors([]ErrorOccurrence{
+		{PR: "acme/example#12", Text: "acme/example#12: list review comments: 502 Bad Gateway"},
+		{PR: "acme/example#12", Text: "acme/example#12: list review comments: 502 Bad Gateway"},
+		{Text: "list open PRs: context deadline exceeded"},
+	})
+	r := Evaluate(m)
+	if got, want := checkDetail(t, r, "PR error messages"), `3 PRs currently show an error on the dashboard: "review run abandoned after lease expiry" on acme/example#12, acme/example#7; "clone failed: exit status 128" on acme/widgets#3`; got != want {
+		t.Errorf("PR error messages:\n got %s\nwant %s", got, want)
+	}
+	if got, want := checkDetail(t, r, "reply scan errors"), `3 scan or link errors: "list review comments: 502 Bad Gateway" (2 times) on acme/example#12; "list open PRs: context deadline exceeded"`; got != want {
+		t.Errorf("reply scan errors:\n got %s\nwant %s", got, want)
+	}
+	if !strings.Contains(r.Markdown(), `on acme/widgets#3`) {
+		t.Errorf("markdown lacks the detail:\n%s", r.Markdown())
+	}
+}
+
+func TestErrorListCapsGroupsAndPRsAndCountsTheRest(t *testing.T) {
+	var occurrences []ErrorOccurrence
+	for i := 1; i <= 7; i++ {
+		occurrences = append(occurrences, ErrorOccurrence{PR: "acme/example#" + string(rune('0'+i)), Text: "agent exited with status 1"})
+	}
+	for _, text := range []string{"a", "b", "c", "d", "e", "f"} {
+		occurrences = append(occurrences, ErrorOccurrence{PR: "acme/widgets#9", Text: "error " + text})
+	}
+	got := errorList(GroupErrors(occurrences), 15)
+	want := `: "agent exited with status 1" on acme/example#1, acme/example#2, acme/example#3, acme/example#4, acme/example#5 and 2 more; "error a" on acme/widgets#9; "error b" on acme/widgets#9; "error c" on acme/widgets#9; "error d" on acme/widgets#9; and 4 more`
+	if got != want {
+		t.Errorf("\n got %s\nwant %s", got, want)
+	}
+	if got := errorList(nil, 4); got != "" {
+		t.Errorf("no details should leave the bare count, got %q", got)
+	}
+	long := GroupErrors([]ErrorOccurrence{{PR: "acme/example#1", Text: strings.Repeat("x", 400)}})
+	if n := len([]rune(long[0].Text)); n != maxErrorTextRunes+1 {
+		t.Errorf("clipped text is %d runes", n)
+	}
+}

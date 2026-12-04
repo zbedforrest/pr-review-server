@@ -338,11 +338,17 @@ The `auto-review backlog` line names the push hold
 design, and `auto-review rounds per PR per day` gives the p50 and maximum of
 automatic rounds per PR per UTC day in the window, the PR-days at and over
 `auto_review_daily_round_cap`, and the pushes the cap turned away.
+The `reply scan errors` and `PR error messages` lines follow their count with
+the first 5 distinct error texts and the PRs each was seen on, secrets masked.
 
 The run also scans GitHub, read-only, for what authors said about PRism's
 comments in the last 7 days on PRs the publication ledger knows: replies under
-PRism inline comments, conversation comments naming the bot (`@MENTION_HANDLE`
-or "prism") and reactions on PRism comments. Each new item is labelled
+PRism inline comments, conversation comments addressed to the bot and
+reactions on PRism comments. A conversation comment counts when it mentions
+`@MENTION_HANDLE` with more than a review request, or says "prism" in a short
+comment (up to 1,000 characters, no headings, tables or HTML comment marker),
+so a bare `@MENTION_HANDLE review` and a long report that cites a PRism run
+are not stored. Each new item is labelled
 `happy`, `neutral`, `frustrated` or `very_frustrated` with one Gemini flash
 call (the review pipeline's classification model) and a deterministic lexicon
 when the model is unavailable, then stored once per comment or reaction id, so

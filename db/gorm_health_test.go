@@ -1,6 +1,7 @@
 package db
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -172,4 +173,46 @@ func TestGormDB_HealthMetrics_BudgetsEachRunByItsProfile(t *testing.T) {
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"lite", "full"}, seen, "the budget sees each run's profile")
 	assert.Equal(t, 1, m.Queue.RunningOverBudget, "the 30-minute lite run is inside its size-scaled budget, the full run is not")
+}
+
+func TestGormDB_HealthMetrics_NamesErrorsAndRedactsSecrets(t *testing.T) {
+	db := newTestDB(t)
+	now := time.Date(2026, 9, 10, 14, 0, 0, 0, time.UTC)
+	for n, message := range map[int]string{
+		1: "review run abandoned after lease expiry",
+		2: "clone failed: fatal: unable to access 'https://x-access-token:ghs_abcdefgh12345678@github.com/acme/example.git/'",
+		3: "review run abandoned after lease expiry",
+		4: "",
+	} {
+		require.NoError(t, db.UpsertPR(&PR{RepoOwner: "acme", RepoName: "example", PRNumber: n, PRState: "open", LastCommitSHA: "abc", Title: "t", Author: "a", Status: "completed"}))
+		if message != "" {
+			require.NoError(t, db.SetPRError("acme", "example", n, message))
+		}
+	}
+	user := &User{GitHubID: -1, GitHubUsername: "prism_system"}
+	require.NoError(t, db.CreateUser(user))
+	require.NoError(t, db.CreateTelemetryEvents([]TelemetryEvent{
+		{UserID: user.ID, Action: "reply_scan_error", Label: "acme/example#1: list review comments: 502 Bad Gateway", PROwner: "acme", PRRepo: "example", PRNumber: 1},
+		{UserID: user.ID, Action: "reply_link_error", Label: "acme/example#2: list review comments: 502 Bad Gateway", PROwner: "acme", PRRepo: "example", PRNumber: 2},
+		{UserID: user.ID, Action: "reply_scan_error", Label: "list open PRs: token=ghp_abcdefgh12345678 rejected"},
+		{UserID: user.ID, Action: "reply_decision", Label: "not an error"},
+	}))
+	require.NoError(t, db.db.Model(&TelemetryEventModel{}).Where("user_id = ?", user.ID).UpdateColumn("created_at", now.Add(-time.Hour)).Error)
+	require.NoError(t, db.CreateTelemetryEvents([]TelemetryEvent{{UserID: user.ID, Action: "reply_scan_error", Label: "outside the window"}}))
+	require.NoError(t, db.db.Model(&TelemetryEventModel{}).Where("label = ?", "outside the window").UpdateColumn("created_at", now.Add(-30*time.Hour)).Error)
+
+	m, err := db.HealthMetrics(now.Add(-24*time.Hour), now, now, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 3, m.PRErrors)
+	assert.Equal(t, []health.ErrorDetail{
+		{Text: "review run abandoned after lease expiry", Count: 2, PRs: []string{"acme/example#1", "acme/example#3"}},
+		{Text: "clone failed: fatal: unable to access 'https://x-access-token:[redacted]'", Count: 1, PRs: []string{"acme/example#2"}},
+	}, m.PRErrorDetails)
+	assert.Equal(t, []health.ErrorDetail{
+		{Text: "list review comments: 502 Bad Gateway", Count: 2, PRs: []string{"acme/example#1", "acme/example#2"}},
+		{Text: "list open PRs: token=[redacted] rejected", Count: 1, PRs: []string{}},
+	}, m.ReplyErrors)
+	body, err := json.Marshal(health.Evaluate(m))
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), "abcdefgh12345678")
 }

@@ -36,8 +36,12 @@ type Metrics struct {
 	Quality    QualityMetrics    `json:"quality"`
 	Telemetry  map[string]int    `json:"telemetry"` // action -> events in the window
 	Lease      LeaseMetrics      `json:"lease"`
-	PRErrors   int               `json:"pr_errors"`     // PRs currently carrying an error message
-	WallClock  time.Duration     `json:"wall_clock_ns"` // the configured agent wall clock
+	PRErrors   int               `json:"pr_errors"` // PRs currently carrying an error message
+	// PRErrorDetails and ReplyErrors name what PRErrors and the reply scan
+	// error count stand for: distinct error texts and their PRs.
+	PRErrorDetails []ErrorDetail `json:"pr_error_details,omitempty"`
+	ReplyErrors    []ErrorDetail `json:"reply_errors,omitempty"`
+	WallClock      time.Duration `json:"wall_clock_ns"` // the configured agent wall clock
 	// PollingDisabled marks an on-demand deployment, which holds no poller
 	// lease by design.
 	PollingDisabled bool `json:"polling_disabled"`
@@ -147,7 +151,7 @@ type ReplyMetrics struct {
 }
 
 // FeedbackMetrics is what authors said about PRism's comments in the window:
-// replies under inline findings, conversation comments naming the bot, and
+// replies under inline findings, conversation comments addressed to the bot, and
 // reactions, each labelled happy, neutral, frustrated or very_frustrated.
 type FeedbackMetrics struct {
 	// Scanned is false when the daily run could not look at GitHub (no
@@ -346,18 +350,114 @@ func Evaluate(m Metrics) Report {
 		add("stuck reply steps", StatusWarn, fmt.Sprintf("%d pending for over an hour, %d given up after repeated failures", m.Replies.StuckPending, m.Replies.Failed))
 	}
 	if n := m.Telemetry["reply_scan_error"] + m.Telemetry["reply_link_error"]; n > 0 {
-		add("reply scan errors", StatusWarn, fmt.Sprintf("%d scan or link errors", n))
+		add("reply scan errors", StatusWarn, fmt.Sprintf("%d scan or link errors", n)+errorList(m.ReplyErrors, n))
 	}
 	if m.Replies.UnlinkedRoots > 0 {
 		add("unlinked reply roots", StatusWarn, fmt.Sprintf("%d inline findings on open PRs have no comment id", m.Replies.UnlinkedRoots))
 	}
 
 	if m.PRErrors > 0 {
-		add("PR error messages", StatusWarn, fmt.Sprintf("%d PRs currently show an error on the dashboard", m.PRErrors))
+		add("PR error messages", StatusWarn, fmt.Sprintf("%d PRs currently show an error on the dashboard", m.PRErrors)+errorList(m.PRErrorDetails, m.PRErrors))
 	}
 
 	r.Headline = headline(r, attempted, completed, cancelled)
 	return r
+}
+
+// ErrorDetail is one distinct error text, how often it occurred and where.
+type ErrorDetail struct {
+	Text  string   `json:"text"`
+	Count int      `json:"count"`
+	PRs   []string `json:"prs"`
+}
+
+// ErrorOccurrence is one error as stored: its text and the PR it belongs to
+// ("owner/repo#n", empty when unknown).
+type ErrorOccurrence struct {
+	PR   string
+	Text string
+}
+
+const (
+	maxErrorGroupsShown = 5
+	maxErrorPRsShown    = 5
+	maxErrorTextRunes   = 160
+)
+
+// GroupErrors folds occurrences into distinct texts, most frequent first. A
+// leading "owner/repo#n:" that repeats the occurrence's own PR is dropped so
+// the same failure on two PRs is one group. Callers redact secrets first.
+func GroupErrors(occurrences []ErrorOccurrence) []ErrorDetail {
+	index := map[string]int{}
+	var out []ErrorDetail
+	seen := map[string]map[string]bool{}
+	for _, o := range occurrences {
+		text := o.Text
+		if o.PR != "" {
+			text = strings.TrimPrefix(text, o.PR+":")
+		}
+		text = clip(strings.Join(strings.Fields(text), " "), maxErrorTextRunes)
+		if text == "" {
+			text = "(no error text)"
+		}
+		i, ok := index[text]
+		if !ok {
+			i = len(out)
+			index[text] = i
+			out = append(out, ErrorDetail{Text: text, PRs: []string{}})
+			seen[text] = map[string]bool{}
+		}
+		out[i].Count++
+		if o.PR != "" && !seen[text][o.PR] {
+			seen[text][o.PR] = true
+			out[i].PRs = append(out[i].PRs, o.PR)
+		}
+	}
+	for i := range out {
+		sort.Strings(out[i].PRs)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Text < out[j].Text
+	})
+	return out
+}
+
+// errorList renders the first few groups after a count so a reader can act on
+// the line; total is the count the line leads with.
+func errorList(details []ErrorDetail, total int) string {
+	if len(details) == 0 {
+		return ""
+	}
+	var parts []string
+	shown := 0
+	for i, d := range details {
+		if i == maxErrorGroupsShown {
+			break
+		}
+		shown += d.Count
+		part := fmt.Sprintf("%q", d.Text)
+		if d.Count > 1 && d.Count != len(d.PRs) {
+			part += fmt.Sprintf(" (%d times)", d.Count)
+		}
+		if len(d.PRs) > 0 {
+			prs := d.PRs
+			more := ""
+			if len(prs) > maxErrorPRsShown {
+				more = fmt.Sprintf(" and %d more", len(prs)-maxErrorPRsShown)
+				prs = prs[:maxErrorPRsShown]
+			}
+			part += " on " + strings.Join(prs, ", ") + more
+		}
+		parts = append(parts, part)
+	}
+	line := ": " + strings.Join(parts, "; ")
+	if rest := total - shown; rest > 0 {
+		line += fmt.Sprintf("; and %d more", rest)
+	}
+	return line
 }
 
 // dailyRoundsDetail is the rounds-per-PR-per-day line: the spread, how the
