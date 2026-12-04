@@ -85,11 +85,15 @@
 // Header form: paste a PR URL, start a background review.
 .generate-review {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: $spacing-sm;
+  max-width: 100%;
 
   &__input {
     width: 280px;
+    max-width: 100%;
     padding: 8px 12px;
     font-size: 14px;
     font-family: $font-system;

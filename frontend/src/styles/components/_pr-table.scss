@@ -5,6 +5,7 @@
   @include card;
   padding: 0;
   margin-bottom: $spacing-2xl;
+  overflow-x: auto;
 }
 
 .pr-table {
