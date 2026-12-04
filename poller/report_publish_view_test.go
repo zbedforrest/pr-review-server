@@ -41,6 +41,7 @@ func TestReportHeldMatchesWhatThePublisherHolds(t *testing.T) {
 		{"low value", finding(6, "LOW", &types.Verification{Status: types.VerifyKeep, Applied: true, LowValue: true}), true},
 		{"graded bad", finding(7, "MEDIUM", &types.Verification{Status: types.VerifyKeep, Applied: true, Gate: "BAD", GateApplied: true}), true},
 		{"critical graded bad is demoted and posted", finding(8, "LOW", &types.Verification{Status: types.VerifyKeep, Applied: true, Gate: "BAD", GateApplied: true, GateDemoted: true}), false},
+		{"medium against stated intent", finding(9, "MEDIUM", &types.Verification{Status: types.VerifyKeep, Applied: true, LowValue: true, ValueKind: "stated_intent", ValueReason: "The PR description defers it."}), true},
 	}
 	result := &service.ReviewResult{}
 	for _, tc := range cases {
@@ -54,6 +55,7 @@ func TestReportHeldMatchesWhatThePublisherHolds(t *testing.T) {
 	assert.Equal(t, "the verifier refuted it", view.Held(cases[2].c))
 	assert.Equal(t, "the verifier could not stand behind it as written", view.Held(cases[4].c))
 	assert.Equal(t, "the verifier judged it true but not worth posting", view.Held(cases[5].c))
+	assert.Equal(t, "the verifier judged it true but not worth posting", view.Held(cases[8].c))
 	assert.True(t, view.Inline(cases[0].c), "a gate-endorsed finding posts inline")
 	assert.False(t, view.Inline(cases[1].c), "an unverified finding does not")
 	assert.Equal(t, publisher.MergeConfidence(0, 1, false), view.Confidence, "only the endorsed MEDIUM counts; held ones do not")

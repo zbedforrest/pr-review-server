@@ -125,7 +125,10 @@ type Config struct {
 	VerifyPacketCall bool
 	// VerifyDemoteMedium posts a MEDIUM the verify agent judged not worth
 	// posting as a LOW note (default on).
-	VerifyDemoteMedium      bool
+	VerifyDemoteMedium bool
+	// VerifyHoldStatedIntent hides such a MEDIUM instead when the agent's
+	// ground is intent the PR already states (default on).
+	VerifyHoldStatedIntent  bool
 	VerifyAgentBackend      string
 	VerifyAgentModel        string
 	VerifyAgentWallClockSec int
@@ -485,6 +488,7 @@ func Load() *Config {
 		VerifyEscalate:              getEnvBoolOrDefault("VERIFY_ESCALATE", true),
 		VerifyPacketCall:            getEnvBoolOrDefault("VERIFY_PACKET_CALL", false),
 		VerifyDemoteMedium:          getEnvBoolOrDefault("VERIFY_DEMOTE_MEDIUM", true),
+		VerifyHoldStatedIntent:      getEnvBoolOrDefault("VERIFY_HOLD_STATED_INTENT", true),
 		VerifyAgentBackend:          os.Getenv("VERIFY_AGENT_BACKEND"),
 		VerifyAgentModel:            os.Getenv("VERIFY_AGENT_MODEL"),
 		VerifyAgentWallClockSec:     getPositiveEnvIntOrDefault("VERIFY_AGENT_WALL_CLOCK_SEC", 420),
