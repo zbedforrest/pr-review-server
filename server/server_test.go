@@ -1,12 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1068,4 +1070,64 @@ func TestHandleSetPRHidden_NoViewRow_Returns404(t *testing.T) {
 
 	assert.Equal(t, http.StatusNotFound, w.Code,
 		"0-row update must surface as 404 so the frontend rolls back instead of silently snapping back")
+}
+
+func TestHandleGenerateReview_RejectsUnsafeOwnerAndRepo(t *testing.T) {
+	var upstream atomic.Int32
+	mockGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstream.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"number":1,"title":"t","state":"open","user":{"login":"lorem-dev"},"head":{"sha":"0123456789abcdef0123456789abcdef01234567"}}`)
+	}))
+	defer mockGH.Close()
+	server, database := newTestServerWithGH(t, "testuser", gh.NewTestClient(mockGH.URL, "testuser"))
+	defer database.Close()
+
+	for name, target := range map[string][2]string{
+		"alias owner":       {"zz9/../acme", "example"},
+		"dot segments":      {"../..", "x"},
+		"control character": {"a\x00b", "x"},
+		"query in repo":     {"acme", "example/pulls/1/commits?per_page=1&x="},
+		"encoded slash":     {"acme%2Fexample", "x"},
+		"dot dot repo":      {"acme", ".."},
+		"inner whitespace":  {"ac me", "example"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{"owner": target[0], "repo": target[1], "number": 1})
+			require.NoError(t, err)
+			w := httptest.NewRecorder()
+			server.handleGenerateReview(w, httptest.NewRequest(http.MethodPost, "/api/prs/generate-review", bytes.NewReader(body)))
+
+			assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			pr, err := database.GetPR(target[0], target[1], 1)
+			require.NoError(t, err)
+			assert.Nil(t, pr)
+		})
+	}
+	assert.Zero(t, upstream.Load(), "a rejected name must not reach GitHub")
+}
+
+func TestHandleGenerateReview_UpstreamFailureDoesNotEchoTheUpstreamURL(t *testing.T) {
+	for name, tc := range map[string]struct{ upstream, want int }{
+		"server error": {http.StatusInternalServerError, http.StatusBadGateway},
+		"not found":    {http.StatusNotFound, http.StatusNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mockGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, `{"message":"upstream detail"}`, tc.upstream)
+			}))
+			defer mockGH.Close()
+			server, database := newTestServerWithGH(t, "testuser", gh.NewTestClient(mockGH.URL, "testuser"))
+			defer database.Close()
+
+			w := httptest.NewRecorder()
+			server.handleGenerateReview(w, httptest.NewRequest(http.MethodPost, "/api/prs/generate-review",
+				strings.NewReader(`{"owner":"acme","repo":"example","number":1}`)))
+
+			assert.Equal(t, tc.want, w.Code)
+			assert.NotContains(t, w.Body.String(), mockGH.URL)
+			assert.NotContains(t, w.Body.String(), "/repos/")
+			assert.NotContains(t, w.Body.String(), "upstream detail")
+		})
+	}
 }
