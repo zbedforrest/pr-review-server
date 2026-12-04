@@ -421,6 +421,7 @@ func (p *Poller) runLeaderElection(ctx context.Context) {
 
 func New(cfg *config.Config, database db.Database, ghClient *github.Client, gcsClient *gcs.Client) *Poller {
 	verify.DemoteMediumNotWorth = cfg.VerifyDemoteMedium
+	verify.HoldStatedIntentNotes = cfg.VerifyHoldStatedIntent
 	p := &Poller{
 		cfg:               cfg,
 		db:                database,
