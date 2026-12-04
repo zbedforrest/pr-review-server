@@ -381,6 +381,8 @@ func TestAddressMatcherKeepsCommentsSaidToTheBot(t *testing.T) {
 		{"@prism-bot review this PR again please, thanks", false},
 		{"@prism-bot review https://github.com/acme/example/pull/42", false},
 		{"@prism-bot[bot] review", false},
+		{"@prism-bot could you please review my changes", false},
+		{"same fix as https://github.com/acme/prism/pull/1", false},
 		{"> @prism-bot this is wrong\n\nAgreed, rebasing.", false},
 		{"> @prism-bot this is wrong\n\n@prism-bot review again", false},
 		{report, false},

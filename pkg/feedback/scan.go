@@ -299,6 +299,7 @@ var requestFiller = map[string]bool{
 	"please": true, "again": true, "this": true, "the": true, "pr": true, "it": true, "now": true,
 	"thanks": true, "thank": true, "you": true, "latest": true, "new": true, "changes": true,
 	"commit": true, "head": true, "once": true, "more": true, "one": true, "time": true,
+	"my": true, "our": true, "these": true, "those": true, "a": true, "when": true, "ready": true,
 }
 
 // addressMatcher decides whether a conversation comment talks to the bot.
@@ -315,7 +316,7 @@ func newAddressMatcher(handle string) addressMatcher {
 	return addressMatcher{
 		mention: regexp.MustCompile(at + `(?:$|[^\w-])`),
 		// The same shape the mention trigger acts on: the command word follows the handle.
-		command: regexp.MustCompile(at + `(?:\[bot\])?[\s,:]+(?:please\s+|can you\s+|could you\s+)?(?:re-?review|review)\b`),
+		command: regexp.MustCompile(at + `(?:\[bot\])?[\s,:]+(?:(?:please|can you|could you)\s+)*(?:re-?review|review)\b`),
 	}
 }
 
@@ -335,7 +336,7 @@ func (m addressMatcher) addresses(body string) bool {
 			return true
 		}
 	}
-	return prismWordRe.MatchString(body) && conversational(body)
+	return prismWordRe.MatchString(urlRe.ReplaceAllString(body, " ")) && conversational(body)
 }
 
 func onlyRequestFiller(rest string) bool {
