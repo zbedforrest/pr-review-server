@@ -239,6 +239,14 @@ func TestApplyAgent_HidesAMediumArguingAgainstStatedIntentInsteadOfPostingItAsAN
 		t.Errorf("a CRITICAL was touched: importance %q verification %+v", c.Importance, c.Verification)
 	}
 
+	raised := revised
+	raised.Revised = &Revision{LineNumber: 1, Importance: "CRITICAL", Headline: "h", CommentBody: "worse", Materiality: "current_impact", CurrentImpact: "data loss", Falsifiability: "not_falsifiable", Uncertainty: "u", SeverityRationale: "s"}
+	c, _ = ApplyAgent(medium, raised)
+	c.Verification.Applied = true
+	if c.Verification.Suppresses() {
+		t.Errorf("a finding revised to %s was hidden: %+v", c.Importance, c.Verification)
+	}
+
 	hold := decide(ValueStatedIntent)
 	hold.Decision = "drop"
 	if c, valid := ApplyAgent(medium, hold); valid || c.Verification.LowValue {

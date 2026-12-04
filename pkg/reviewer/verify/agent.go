@@ -218,8 +218,8 @@ func readQuote(c AgentCite, headDir, baseDir string) string {
 // (see DemoteMediumNotWorth), unless its ground is stated intent: lowered,
 // it would post as a summary note against a choice the author already
 // explained, so it is hidden like a LOW one. All need a stated reason; a
-// duplicate names the finding it repeats. A finding that started CRITICAL
-// is never touched.
+// duplicate names the finding it repeats. A finding that started CRITICAL,
+// or that the agent revised up to it, is never touched.
 func ApplyAgent(c types.LineComment, d AgentDecision) (types.LineComment, bool) {
 	cites := make([]string, 0, len(d.Cites))
 	for _, ci := range d.Cites {
@@ -238,7 +238,7 @@ func ApplyAgent(c types.LineComment, d AgentDecision) (types.LineComment, bool) 
 		v.ValueReason = cut("Repeats another finding: "+v.ValueReason, maxReasonRunes)
 	}
 	v.ValueKind = d.ValueKind
-	critical := strings.EqualFold(strings.TrimSpace(c.Importance), "CRITICAL")
+	critical := strings.EqualFold(strings.TrimSpace(c.Importance), "CRITICAL") || strings.EqualFold(strings.TrimSpace(out.Importance), "CRITICAL")
 	low := strings.EqualFold(strings.TrimSpace(out.Importance), "LOW") && strings.EqualFold(strings.TrimSpace(c.Importance), "LOW")
 	intent := HoldStatedIntentNotes && d.ValueKind == ValueStatedIntent && !critical
 	standing := v.Status == types.VerifyKeep || v.Status == types.VerifyRevise || v.Status == types.VerifyUnavailable
