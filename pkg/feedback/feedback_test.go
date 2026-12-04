@@ -357,14 +357,65 @@ func TestDigestMarkdownAndHealthMetrics(t *testing.T) {
 	assert.NotNil(t, empty.Items)
 }
 
-func TestNamesBotNeedsTheWordOrTheHandle(t *testing.T) {
-	s := Scanner{Handle: "prism-bot"}
-	assert.True(t, s.namesBot("@prism-bot please re-review"))
-	assert.True(t, s.namesBot("PRism flagged this already"))
-	assert.True(t, s.namesBot("thanks prism."))
-	assert.False(t, s.namesBot("see my-prism-fork"))
-	assert.False(t, s.namesBot("switched the highlighter to prism.js"))
-	assert.False(t, s.namesBot("a prismatic palette"))
+func TestAddressMatcherKeepsCommentsSaidToTheBot(t *testing.T) {
+	m := newAddressMatcher("prism-bot")
+	report := "<!-- proof head=3f2a1c9 -->\n## Proof\n\n| Reviewer | Result |\n|---|---|\n| PRism | approve, 0 critical |\n"
+	cases := []struct {
+		body string
+		want bool
+	}{
+		{"@prism-bot thanks, the summary was helpful today", true},
+		{"@Prism-Bot this is wrong, the lock is already held", true},
+		{"@prism-bot review, the last one flagged the same line three times", true},
+		{"@prism-bot stop", true},
+		{"PRism flagged this already", true},
+		{"thanks prism.", true},
+		{"> PRism: the retry can loop forever\n\nIt cannot, the caller bounds it.", true},
+
+		{"@prism-bot review", false},
+		{"@prism-bot review\r\n@lorem-reviewer", false},
+		{"@prism-bot please re-review", false},
+		{"@prism-bot, could you review this PR", false},
+		{"> @prism-bot this is wrong\n\n@prism-bot review again", false},
+		{report, false},
+		{"## Notes\nPRism run 12 approved this head.", false},
+		{"PRism approved this head. " + strings.Repeat("The replay matched on every row. ", 40), false},
+		{"asked @prism-botany for a second look", false},
+		{"see my-prism-fork", false},
+		{"switched the highlighter to prism.js", false},
+		{"a prismatic palette", false},
+		{"Rebased on main.", false},
+	}
+	for _, c := range cases {
+		assert.Equal(t, c.want, m.addresses(c.body), "%q", c.body)
+	}
+	assert.True(t, newAddressMatcher("").addresses("thanks prism."), "no handle configured")
+	assert.False(t, newAddressMatcher("").addresses(report))
+}
+
+func TestScannerSkipsReviewCommandsAndReportsThatOnlyCiteTheBot(t *testing.T) {
+	now := time.Date(2026, 10, 2, 14, 0, 0, 0, time.UTC)
+	s, gh, store, _ := fixtureScanner(now)
+	recent := now.Add(-2 * time.Hour)
+	gh.issue[42] = append(gh.issue[42],
+		Comment{ID: 210, Author: "sam-q", Body: "@prism-bot review", CreatedAt: recent},
+		Comment{ID: 211, Author: "sam-q", Body: "@prism-bot review\r\n@lorem-reviewer", CreatedAt: recent},
+		Comment{ID: 212, Author: "lorem-dev", Body: "<!-- proof head=3f2a1c9 -->\n## Proof\n\nHead `3f2a1c9`.\n\n- PRism: run 12, verdict approve, 0 critical.\n", CreatedAt: recent},
+		Comment{ID: 213, Author: "dana-dev", Body: "PRism keeps flagging the same nil check, this is wrong.", CreatedAt: recent},
+	)
+	res, err := s.Run(context.Background())
+	require.NoError(t, err)
+
+	var comments []int64
+	for _, it := range res.Added {
+		if it.Source == SourceComment {
+			comments = append(comments, it.ItemID)
+		}
+	}
+	assert.ElementsMatch(t, []int64{201, 213}, comments)
+	for _, id := range []int64{210, 211, 212} {
+		assert.NotContains(t, store.rows, db.FeedbackKey{Source: SourceComment, ItemID: id})
+	}
 }
 
 func TestTruncateBytesKeepsUTF8Whole(t *testing.T) {
