@@ -618,6 +618,9 @@ type PRBase struct {
 	Commits        int
 }
 
+// ErrMergedWithoutMergeCommit means a merged PR's base cannot be located.
+var ErrMergedWithoutMergeCommit = errors.New("merged but the API reports no merge commit")
+
 func (c *Client) GetPRBase(ctx context.Context, owner, repo string, prNumber int) (PRBase, error) {
 	pr, _, err := c.GetPR(ctx, owner, repo, prNumber)
 	if err != nil {
@@ -627,7 +630,7 @@ func (c *Client) GetPRBase(ctx context.Context, owner, repo string, prNumber int
 	if pr.GetMerged() {
 		base.MergeCommitSHA = pr.GetMergeCommitSHA()
 		if base.MergeCommitSHA == "" {
-			return PRBase{}, fmt.Errorf("%s/%s#%d is merged but the API reports no merge commit", owner, repo, prNumber)
+			return PRBase{}, fmt.Errorf("%s/%s#%d is %w", owner, repo, prNumber, ErrMergedWithoutMergeCommit)
 		}
 	}
 	return base, nil

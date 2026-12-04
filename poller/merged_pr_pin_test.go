@@ -69,7 +69,9 @@ func TestBasePinFor_MergedPRWithoutAMergeCommitFailsTheRun(t *testing.T) {
 	p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
 	p.ghClientConcrete = github.NewTestClient(gh.URL, "bot")
 
-	pin, err := p.basePinFor(context.Background(), customReviewJob(t, "run-26000000000000000000000000000002"), true)
-	require.ErrorContains(t, err, "merged but the API reports no merge commit")
-	assert.Nil(t, pin)
+	for _, mergedAtFetch := range []bool{true, false} {
+		pin, err := p.basePinFor(context.Background(), customReviewJob(t, "run-26000000000000000000000000000002"), mergedAtFetch)
+		require.ErrorIs(t, err, github.ErrMergedWithoutMergeCommit)
+		assert.Nil(t, pin)
+	}
 }

@@ -642,7 +642,7 @@ func (p *Poller) basePinFor(ctx context.Context, job ReviewJob, merged bool) (*s
 	pinRequested := job.Config.Effective.Agent.PinBase
 	base, err := p.ghClientConcrete.GetPRBase(ctx, pr.Owner, pr.Repo, pr.Number)
 	if err != nil {
-		if pinRequested || merged {
+		if pinRequested || merged || errors.Is(err, github.ErrMergedWithoutMergeCommit) {
 			return nil, err
 		}
 		log.Printf("[REVIEWER] WARN: PR %d merge state lookup failed (%v); reviewing against the live base", pr.Number, err)
