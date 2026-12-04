@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 
 	"pr-review-server/github"
@@ -16,9 +15,7 @@ import (
 )
 
 func TestBasePinFor_MergedPRIsPinnedAtItsMergeCommit(t *testing.T) {
-	var lookups atomic.Int32
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lookups.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"number":7,"state":"closed","merged":true,"merge_commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","commits":2,"base":{"ref":"main","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}`)
 	}))
@@ -36,10 +33,31 @@ func TestBasePinFor_MergedPRIsPinnedAtItsMergeCommit(t *testing.T) {
 		Commits:        2,
 	}, pin)
 
-	open, err := p.basePinFor(context.Background(), job, false)
+	late, err := p.basePinFor(context.Background(), job, false)
 	require.NoError(t, err)
-	assert.Nil(t, open, "an open PR still diffs against the live base")
-	assert.EqualValues(t, 1, lookups.Load(), "an open PR costs no extra GitHub call")
+	assert.Equal(t, pin, late, "a PR that merged after its inputs were fetched is pinned too")
+}
+
+func TestBasePinFor_OpenPRDiffsAgainstTheLiveBase(t *testing.T) {
+	status := http.StatusOK
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		fmt.Fprint(w, `{"number":7,"state":"open","merged":false,"merge_commit_sha":"cccccccccccccccccccccccccccccccccccccccc","base":{"ref":"main","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}`)
+	}))
+	defer gh.Close()
+	p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
+	p.ghClientConcrete = github.NewTestClient(gh.URL, "bot")
+	job := customReviewJob(t, "run-26000000000000000000000000000003")
+
+	pin, err := p.basePinFor(context.Background(), job, false)
+	require.NoError(t, err)
+	assert.Nil(t, pin, "an open PR's merge_commit_sha is a test merge, not a pin")
+
+	status = http.StatusBadGateway
+	pin, err = p.basePinFor(context.Background(), job, false)
+	require.NoError(t, err, "a failed state lookup must not fail an open PR's review")
+	assert.Nil(t, pin)
 }
 
 func TestBasePinFor_MergedPRWithoutAMergeCommitFailsTheRun(t *testing.T) {

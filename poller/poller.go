@@ -635,17 +635,24 @@ func localReviewAlias(pr db.PR) string {
 // basePinFor returns where the review's base is pinned, or nil to diff
 // against the live base branch. A merged PR is always pinned: the live base
 // already holds its change, so every changed path would read as inherited and
-// the review would cover nothing.
+// the review would cover nothing. The state is read again here because the PR
+// can merge while the first pass runs.
 func (p *Poller) basePinFor(ctx context.Context, job ReviewJob, merged bool) (*service.BasePin, error) {
-	if !job.Config.Effective.Agent.PinBase && !merged {
-		return nil, nil
-	}
 	pr := job.PR
+	pinRequested := job.Config.Effective.Agent.PinBase
 	base, err := p.ghClientConcrete.GetPRBase(ctx, pr.Owner, pr.Repo, pr.Number)
 	if err != nil {
-		return nil, err
+		if pinRequested || merged {
+			return nil, err
+		}
+		log.Printf("[REVIEWER] WARN: PR %d merge state lookup failed (%v); reviewing against the live base", pr.Number, err)
+		return nil, nil
 	}
-	if merged && !job.Config.Effective.Agent.PinBase {
+	merged = merged || base.MergeCommitSHA != ""
+	if !pinRequested && !merged {
+		return nil, nil
+	}
+	if !pinRequested {
 		log.Printf("[REVIEWER] PR %d is merged (merge commit %.7s): reviewing against its pre-merge base", pr.Number, base.MergeCommitSHA)
 	}
 	return &service.BasePin{MergeCommitSHA: base.MergeCommitSHA, BaseSHA: base.BaseSHA, Commits: base.Commits}, nil
