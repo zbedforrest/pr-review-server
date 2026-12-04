@@ -64,9 +64,10 @@ func TestReportKeepsLongLinesInsideThePage(t *testing.T) {
 
 	assert.True(t, strings.Contains(report, ".diff-table { display: table; table-layout: fixed; width: 100%;"), "diff table uses fixed layout")
 	assert.True(t, strings.Contains(report, "\n        pre { overflow-x: auto; }"), "code blocks scroll inside themselves")
-	for _, selector := range []string{".line-content", ".comment-body", ".file-header", ".fix-first-title-link", ".finding-location"} {
+	assert.True(t, strings.Contains(report, ".container { max-width: 1200px; margin: 20px auto; overflow-wrap: anywhere; }"), "long tokens break anywhere in the report")
+	for _, selector := range []string{".fix-first-title-link", ".finding-location", ".finding-title"} {
 		rule := report[strings.Index(report, selector+" {"):]
-		assert.Contains(t, rule[:strings.Index(rule, "}")], "overflow-wrap: anywhere", selector)
+		assert.Contains(t, rule[:strings.Index(rule, "}")], "min-width: 0", selector)
 	}
 }
 
