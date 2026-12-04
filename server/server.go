@@ -883,9 +883,10 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Invalid request: %v", err), http.StatusBadRequest)
 		return
 	}
-	if req.Owner == "" || req.Repo == "" || req.Number <= 0 {
+	req.Owner, req.Repo = strings.TrimSpace(req.Owner), strings.TrimSpace(req.Repo)
+	if !isSafeGitHubName(req.Owner) || !isSafeGitHubName(req.Repo) || req.Number <= 0 {
 		log.Printf("[API] generate-review: missing/invalid fields owner=%q repo=%q number=%d", req.Owner, req.Repo, req.Number)
-		http.Error(w, "owner, repo, and a positive number are required", http.StatusBadRequest)
+		http.Error(w, "owner and repo must be plain GitHub names and number must be positive", http.StatusBadRequest)
 		return
 	}
 	log.Printf("[API] generate-review: received for %s/%s#%d", req.Owner, req.Repo, req.Number)
@@ -903,12 +904,12 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 	// of this endpoint. PullRequests.Get succeeds for merged/closed PRs too.
 	ghPR, resp, err := s.ghClient.GetPR(r.Context(), req.Owner, req.Repo, req.Number)
 	if err != nil {
-		status := http.StatusBadGateway
+		status, message := http.StatusBadGateway, "Failed to fetch PR from GitHub"
 		if resp != nil && resp.StatusCode == http.StatusNotFound {
-			status = http.StatusNotFound
+			status, message = http.StatusNotFound, "PR not found on GitHub"
 		}
 		log.Printf("[API] generate-review: GetPR failed for %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
-		http.Error(w, fmt.Sprintf("Failed to fetch PR from GitHub: %v", err), status)
+		http.Error(w, message, status)
 		return
 	}
 	if ghPR == nil {
