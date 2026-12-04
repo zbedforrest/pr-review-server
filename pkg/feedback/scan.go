@@ -285,16 +285,21 @@ var (
 	quotedLineRe   = regexp.MustCompile(`(?m)^[ \t]*>.*$`)
 	anyMentionRe   = regexp.MustCompile(`@[\w-]+(?:\[bot\])?`)
 	wordRe         = regexp.MustCompile(`[\pL\pN]+`)
+	urlRe          = regexp.MustCompile(`https?://\S+`)
 	documentLineRe = regexp.MustCompile(`(?m)^[ \t]*(?:#{1,6}[ \t]|\|.*\|)`)
 )
 
 // maxConversationalRunes is the longest comment that counts as talking to the
-// bot by name alone; maxCommandExtraWords is how much may ride along with a
-// review request ("again", "this PR") before it reads as feedback.
-const (
-	maxConversationalRunes = 1000
-	maxCommandExtraWords   = 2
-)
+// bot by name alone.
+const maxConversationalRunes = 1000
+
+// requestFiller is what may ride along with a review request without making
+// it feedback. Any other word keeps the comment.
+var requestFiller = map[string]bool{
+	"please": true, "again": true, "this": true, "the": true, "pr": true, "it": true, "now": true,
+	"thanks": true, "thank": true, "you": true, "latest": true, "new": true, "changes": true,
+	"commit": true, "head": true, "once": true, "more": true, "one": true, "time": true,
+}
 
 // addressMatcher decides whether a conversation comment talks to the bot.
 type addressMatcher struct {
@@ -310,7 +315,7 @@ func newAddressMatcher(handle string) addressMatcher {
 	return addressMatcher{
 		mention: regexp.MustCompile(at + `(?:$|[^\w-])`),
 		// The same shape the mention trigger acts on: the command word follows the handle.
-		command: regexp.MustCompile(at + `[\s,:]+(?:please\s+|can you\s+|could you\s+)?(?:re-?review|review)\b`),
+		command: regexp.MustCompile(at + `(?:\[bot\])?[\s,:]+(?:please\s+|can you\s+|could you\s+)?(?:re-?review|review)\b`),
 	}
 }
 
@@ -322,16 +327,24 @@ func (m addressMatcher) addresses(body string) bool {
 	if m.mention != nil {
 		unquoted := quotedLineRe.ReplaceAllString(body, "")
 		if m.command.MatchString(unquoted) {
-			rest := anyMentionRe.ReplaceAllString(m.command.ReplaceAllString(unquoted, " "), " ")
-			if len(wordRe.FindAllString(rest, maxCommandExtraWords+1)) <= maxCommandExtraWords {
+			if onlyRequestFiller(anyMentionRe.ReplaceAllString(urlRe.ReplaceAllString(m.command.ReplaceAllString(unquoted, " "), " "), " ")) {
 				return false
 			}
 		}
-		if m.mention.MatchString(body) {
+		if m.mention.MatchString(unquoted) {
 			return true
 		}
 	}
 	return prismWordRe.MatchString(body) && conversational(body)
+}
+
+func onlyRequestFiller(rest string) bool {
+	for _, w := range wordRe.FindAllString(strings.ToLower(rest), -1) {
+		if !requestFiller[w] {
+			return false
+		}
+	}
+	return true
 }
 
 // conversational is false for a document: long, or carrying headings, tables
