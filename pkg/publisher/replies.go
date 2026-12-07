@@ -669,6 +669,11 @@ type ReplyReactor struct {
 	Text      TextPolicy
 	Now       func() time.Time
 
+	// Reader (REPLY_JEV_VERDICTS), when set, reads a reply the scan's rules
+	// left as pushback; one that stands by the behavior is settled as a
+	// verdict. Nil, or a failed read, leaves the reply to the model.
+	Reader ReplyReader
+
 	// Background, when set, runs each text step off the scan so a burst of
 	// replies cannot hold up reactions; InFlight then prevents a later scan
 	// from starting the same reply twice. OnOutcome receives every finished
@@ -943,6 +948,14 @@ func (r ReplyReactor) scan(ctx context.Context, t db.PublishedReplyTarget, rep *
 			reply.Class = ReplyPushback
 		}
 		row, handled := seen[reply.CommentID]
+		if reply.Class == ReplyPushback && r.verdictFastPath() {
+			switch {
+			case handled && row.Class == string(ReplyVerdict):
+				reply.Class = ReplyVerdict
+			case !handled && r.Reader != nil && r.reacts() && r.standsBy(ctx, comments, reply):
+				reply.Class = ReplyVerdict
+			}
+		}
 		// A verdict is settled as soon as a mode that reacts sees it, whether
 		// it is new, was recorded under observe and never finished, or was
 		// only thumbed up under shadow. A row a text step still holds (an

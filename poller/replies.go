@@ -12,6 +12,7 @@ import (
 	"pr-review-server/db"
 	"pr-review-server/github"
 	"pr-review-server/pkg/health"
+	"pr-review-server/pkg/jev"
 	"pr-review-server/pkg/publisher"
 	"pr-review-server/pkg/reviewer/service"
 )
@@ -247,6 +248,17 @@ func replyInputFromRequest(req publisher.ReplyRequest, ourID int64) service.Repl
 // replyResponder runs the reply model under its own concurrency cap so a busy
 // review pool cannot delay acknowledgements, and a burst of replies cannot
 // starve reviews.
+func (p *Poller) replyReader() publisher.ReplyReader {
+	if !p.cfg.ReplyJevVerdicts {
+		return nil
+	}
+	client := jev.New(jev.Config{APIKey: p.cfg.OpenRouterAPIKey})
+	if client == nil {
+		return nil
+	}
+	return publisher.JevReplyReader{Client: client}
+}
+
 func (p *Poller) replyResponder() publisher.Responder {
 	return func(ctx context.Context, req publisher.ReplyRequest) (publisher.ReplyDecision, error) {
 		token, err := p.ghClientConcrete.CurrentToken(ctx)
@@ -338,6 +350,7 @@ func (p *Poller) scanAuthorReplies(ctx context.Context) {
 		LastScanned: p.replyLastScanned,
 		Full:        full,
 		Responder:   p.replyResponder(),
+		Reader:      p.replyReader(),
 		InFlight:    &p.replyInFlight,
 		// The execution slot is taken before the task claims its row, so time
 		// spent queued is never counted against the claim lease.
