@@ -92,10 +92,12 @@ type ensembleOutcome struct {
 
 var errEnsembleTooFewValid = errors.New("ensemble: too few valid runs")
 
-// runEnsembleAgent runs one agent of an ensemble, and prepareEnsembleCheckout
-// makes the worktree its runs share; tests replace both.
+// runEnsembleAgent runs one agent of an ensemble, runFallbackAgent the
+// fallback profile's single agent, and prepareEnsembleCheckout makes the
+// worktree the ensemble's runs share; tests replace all three.
 var (
 	runEnsembleAgent        = service.RunAgentReview
+	runFallbackAgent        = service.RunAgentReview
 	prepareEnsembleCheckout = service.PrepareSharedCheckout
 )
 
@@ -111,11 +113,11 @@ func (p *Poller) runEnsembleStage(ctx context.Context, execution *reviewExecutio
 	if errors.Is(err, errEnsembleTooFewValid) {
 		report.StopReason, report.Fallback = "fallback", ens.FallbackProfile
 		logEnsembleReport(pr.Owner, pr.Repo, pr.Number, report)
-		fallback, ferr := p.ensembleFallbackConfig(ens.FallbackProfile, base)
+		fallback, ferr := p.ensembleFallbackConfig(execution.Job.Config, base)
 		if ferr != nil {
 			return nil, fmt.Errorf("ensemble fallback: %w", ferr)
 		}
-		out, runErr := service.RunAgentReview(ctx, fallback, p.agentSpawner, pr.Owner, pr.Repo, result.BaseRef, pr.Number, pr.CommitSHA, result.Comments)
+		out, runErr := runFallbackAgent(ctx, fallback, p.agentSpawner, pr.Owner, pr.Repo, result.BaseRef, pr.Number, pr.CommitSHA, result.Comments)
 		if runErr == nil {
 			out.CostUSD += report.TotalCostUSD
 			out.DurationMS = time.Since(started).Milliseconds()
@@ -188,20 +190,32 @@ func capLoneRunCriticals(comments []types.LineComment) int {
 	return downgraded
 }
 
-// ensembleFallbackConfig is the single-agent config of the fallback profile,
-// keeping the run's clone, credentials and observers.
-func (p *Poller) ensembleFallbackConfig(profile string, base service.AgentConfig) (service.AgentConfig, error) {
-	eff, err := runconfig.Expand(profile, runconfig.Effective{})
+// ensembleFallbackConfig is the single-agent config of the run's fallback
+// profile, keeping the run's clone, credentials and observers. A wall clock
+// the caller chose carries over as given, and a max_turns the caller chose
+// caps the fallback's own (the two backends count turns in different units,
+// so it never raises it).
+func (p *Poller) ensembleFallbackConfig(run runconfig.Snapshot, base service.AgentConfig) (service.AgentConfig, error) {
+	if run.Effective.Ensemble == nil {
+		return base, errors.New("run has no ensemble")
+	}
+	eff, err := runconfig.Expand(run.Effective.Ensemble.FallbackProfile, runconfig.Effective{})
 	if err != nil {
 		return base, err
+	}
+	if run.Sources["agent.max_turns"] == runconfig.SourceRequest && run.Effective.Agent.MaxTurns < eff.Agent.MaxTurns {
+		eff.Agent.MaxTurns = run.Effective.Agent.MaxTurns
 	}
 	cfg := base
 	cfg.SharedCheckout = ""
 	cfg.Backend, cfg.Model, cfg.Effort = eff.Agent.Backend, eff.Agent.Model, eff.Agent.Effort
 	cfg.Tools, cfg.Prompt, cfg.MaxTurns = eff.Agent.Tools, eff.Agent.Prompt, eff.Agent.MaxTurns
-	cfg.WallClock = time.Duration(eff.Agent.WallClockSeconds) * time.Second
-	cfg.CappedDiffWallClock = time.Duration(runconfig.CappedDiffWallClockSeconds(eff)) * time.Second
-	if base.SizeWallClock != nil {
+	if run.Sources["agent.wall_clock_seconds"] == runconfig.SourceRequest {
+		cfg.WallClock = time.Duration(run.Effective.Agent.WallClockSeconds) * time.Second
+		cfg.CappedDiffWallClock, cfg.SizeWallClock = 0, nil
+	} else {
+		cfg.WallClock = time.Duration(eff.Agent.WallClockSeconds) * time.Second
+		cfg.CappedDiffWallClock = time.Duration(runconfig.CappedDiffWallClockSeconds(eff)) * time.Second
 		cfg.SizeWallClock = sizeWallClock(eff, p.wallClockCeiling())
 	}
 	cfg.Invocation = 0

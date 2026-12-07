@@ -121,14 +121,68 @@ func TestAgentConfigForExecutionKeepsARequestedWallClock(t *testing.T) {
 	if cfg.SizeWallClock != nil {
 		assert.Zero(t, cfg.SizeWallClock(3000), "a requested wall clock stands as given")
 	}
-	fallback, err := p.ensembleFallbackConfig(runconfig.ProfileLiteClassic, cfg)
-	require.NoError(t, err)
-	assert.Nil(t, fallback.SizeWallClock, "the fallback keeps a requested wall clock unsized")
-	sizedBase := p.agentConfigForExecution(&reviewExecution{Job: liteReviewJob(t, "run-51000000000000000000000000000010", runconfig.ProfileLiteClassic)}, "tok")
-	sizedFallback, err := p.ensembleFallbackConfig(runconfig.ProfileLiteClassic, sizedBase)
-	require.NoError(t, err)
-	require.NotNil(t, sizedFallback.SizeWallClock)
-	assert.Equal(t, 900*time.Second, sizedFallback.SizeWallClock(3000))
+	assert.Zero(t, cfg.CappedDiffWallClock, "a requested wall clock is not raised for a capped diff")
+	sized := p.agentConfigForExecution(&reviewExecution{Job: liteReviewJob(t, "run-51000000000000000000000000000010", runconfig.ProfileLiteClassic)}, "tok")
+	assert.Equal(t, 360*time.Second, sized.CappedDiffWallClock)
+}
+
+func requestedLiteJob(t *testing.T, runID string, wallClockSeconds, maxTurns int) ReviewJob {
+	t.Helper()
+	job := liteReviewJob(t, runID, runconfig.ProfileLite)
+	effective := job.Config.Effective
+	if wallClockSeconds > 0 {
+		effective.Agent.WallClockSeconds = wallClockSeconds
+	}
+	if maxTurns > 0 {
+		effective.Agent.MaxTurns = maxTurns
+	}
+	job.Config = snapshotFor(t, effective)
+	if wallClockSeconds > 0 {
+		job.Config.Sources["agent.wall_clock_seconds"] = runconfig.SourceRequest
+	}
+	if maxTurns > 0 {
+		job.Config.Sources["agent.max_turns"] = runconfig.SourceRequest
+	}
+	return job
+}
+
+func TestEnsembleFallbackConfigKeepsRequestedLimits(t *testing.T) {
+	p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
+	p.cfg.ReviewMaxWallClockSec = 900
+	fallbackFor := func(job ReviewJob) service.AgentConfig {
+		cfg, err := p.ensembleFallbackConfig(job.Config, p.agentConfigForExecution(&reviewExecution{Job: job}, "tok"))
+		require.NoError(t, err)
+		return cfg
+	}
+
+	profile := fallbackFor(liteReviewJob(t, "run-51000000000000000000000000000011", runconfig.ProfileLite))
+	assert.Equal(t, 300*time.Second, profile.WallClock)
+	assert.Equal(t, 360*time.Second, profile.CappedDiffWallClock)
+	assert.Equal(t, 60, profile.MaxTurns)
+	require.NotNil(t, profile.SizeWallClock)
+	assert.Equal(t, 900*time.Second, profile.SizeWallClock(3000))
+
+	short := fallbackFor(requestedLiteJob(t, "run-51000000000000000000000000000012", 1, 5))
+	assert.Equal(t, time.Second, short.WallClock)
+	assert.Zero(t, short.CappedDiffWallClock)
+	assert.Nil(t, short.SizeWallClock)
+	assert.Equal(t, 5, short.MaxTurns)
+	assert.Equal(t, runconfig.LiteModel, short.Model, "the fallback keeps its own model")
+
+	asProfile := fallbackFor(requestedLiteJob(t, "run-51000000000000000000000000000013", 300, 0))
+	assert.Equal(t, 300*time.Second, asProfile.WallClock)
+	assert.Zero(t, asProfile.CappedDiffWallClock, "a requested 300 s is not the profile's 300 s")
+	assert.Nil(t, asProfile.SizeWallClock)
+
+	long := fallbackFor(requestedLiteJob(t, "run-51000000000000000000000000000014", 600, 200))
+	assert.Equal(t, 600*time.Second, long.WallClock)
+	assert.Equal(t, 60, long.MaxTurns, "a larger request does not raise the fallback's turns")
+}
+
+func TestReviewTimeoutCoversAFallbackWithARaisedWallClock(t *testing.T) {
+	cfg := requestedLiteJob(t, "run-51000000000000000000000000000015", 1200, 0).Config.Effective
+	assert.Equal(t, 2400*time.Second, reviewTimeoutWithMargin(cfg, 0))
+	assert.Equal(t, 2400, AgentBudgetSeconds(runconfig.ProfileLite, 1200))
 }
 
 func TestAgentConfigForExecutionFollowsTheProfile(t *testing.T) {

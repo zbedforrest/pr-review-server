@@ -623,11 +623,7 @@ func reviewTimeoutWithMargin(cfg runconfig.Effective, margin time.Duration) time
 	wallClock := longestAgentWallClock(cfg)
 	// An ensemble that comes back with too few valid runs starts its
 	// fallback agent afterwards, so the lease holds both budgets.
-	if cfg.Ensemble != nil && cfg.Ensemble.FallbackProfile != "" {
-		if fallback, err := runconfig.Expand(cfg.Ensemble.FallbackProfile, runconfig.Effective{}); err == nil {
-			wallClock += longestAgentWallClock(fallback)
-		}
-	}
+	wallClock += fallbackAgentWallClock(cfg)
 	if wallClock > 0 {
 		timeout += time.Duration(wallClock) * time.Second
 	}
@@ -645,6 +641,20 @@ func longestAgentWallClock(cfg runconfig.Effective) int {
 		wallClock = sized
 	}
 	return wallClock
+}
+
+// fallbackAgentWallClock is the most agent time the fallback of cfg's
+// ensemble can get (0 without one): its profile's longest budget, or the
+// run's own wall clock when a caller raised it past that.
+func fallbackAgentWallClock(cfg runconfig.Effective) int {
+	if cfg.Ensemble == nil || cfg.Ensemble.FallbackProfile == "" {
+		return 0
+	}
+	fallback, err := runconfig.Expand(cfg.Ensemble.FallbackProfile, runconfig.Effective{})
+	if err != nil {
+		return 0
+	}
+	return max(longestAgentWallClock(fallback), cfg.Agent.WallClockSeconds)
 }
 
 func (p *Poller) reviewTimeout(cfg runconfig.Effective) time.Duration {
@@ -722,13 +732,15 @@ func (p *Poller) agentConfigForExecution(exec *reviewExecution, gitToken string)
 		priors = p.priorFindingsFor(pr.Owner, pr.Repo, pr.Number, pr.Author)
 	}
 	var sized func(int) time.Duration
+	var capped time.Duration
 	if exec.Job.Config.Sources["agent.wall_clock_seconds"] != runconfig.SourceRequest {
 		sized = sizeWallClock(effective, p.wallClockCeiling())
+		capped = time.Duration(runconfig.CappedDiffWallClockSeconds(effective)) * time.Second
 	}
 	return service.AgentConfig{
 		CloneRootDir: p.cfg.AgentCloneRootDir, LogsDir: p.cfg.AgentLogsDir,
 		WallClock: time.Duration(agent.WallClockSeconds) * time.Second, MaxTurns: agent.MaxTurns,
-		CappedDiffWallClock: time.Duration(runconfig.CappedDiffWallClockSeconds(effective)) * time.Second,
+		CappedDiffWallClock: capped,
 		SizeWallClock:       sized,
 		GitHubToken:         gitToken, Backend: agent.Backend, Model: agent.Model, Effort: agent.Effort,
 		Tools: agent.Tools, Prompt: agent.Prompt, SkipGates: !effective.Gates,
@@ -1313,12 +1325,7 @@ func AgentBudgetSeconds(profile string, agentWallClockSec int) int {
 	}
 	cfg.Agent.WallClockSeconds = agentWallClockSec
 	total := longestAgentWallClock(cfg)
-	if cfg.Ensemble != nil && cfg.Ensemble.FallbackProfile != "" {
-		if fallback, err := runconfig.Expand(cfg.Ensemble.FallbackProfile, runconfig.Effective{}); err == nil {
-			total += longestAgentWallClock(fallback)
-		}
-	}
-	return total
+	return total + fallbackAgentWallClock(cfg)
 }
 
 // ReviewLease is how long a run of profile with the given agent wall clock
