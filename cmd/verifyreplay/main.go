@@ -79,6 +79,8 @@ func main() {
 	agentTurns := flag.Int("agent-turns", 100, "escalation agent turn budget")
 	agentWall := flag.Duration("agent-wall", 7*time.Minute, "escalation agent wall clock")
 	flag.BoolVar(&verify.DemoteMediumNotWorth, "demote-medium", true, "post a MEDIUM the agent judges not worth posting as a LOW note (VERIFY_DEMOTE_MEDIUM)")
+	flag.BoolVar(&verify.HoldStatedIntentNotes, "hold-stated-intent", true, "hide a MEDIUM the agent judges not worth posting on stated intent instead of lowering it (VERIFY_HOLD_STATED_INTENT)")
+	flag.StringVar(&prTextDir, "pr-text", "", "directory of owner__repo__number.json files holding each pull request's title and body, given to the verifier as production does")
 	flag.BoolVar(&keepSuppressed, "keep-suppressed", false, "keep held and dropped findings in the output with their applied Verification, as production does, for a publisher pass")
 	flag.Parse()
 	key := os.Getenv("OPENROUTER_API_KEY")
@@ -174,10 +176,28 @@ func main() {
 var keepSuppressed bool
 
 var (
-	agentAll bool
-	escalate bool
-	agentCfg service.AgentConfig
+	agentAll  bool
+	escalate  bool
+	agentCfg  service.AgentConfig
+	prTextDir string
 )
+
+// prText reads the pull request's title and body from prTextDir; a case
+// without a file is verified without them.
+func prText(owner, repo string, number int) string {
+	if prTextDir == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(prTextDir, fmt.Sprintf("%s__%s__%d.json", owner, repo, number)))
+	if err != nil {
+		return ""
+	}
+	var pr struct{ Title, Body string }
+	if json.Unmarshal(raw, &pr) != nil {
+		return ""
+	}
+	return strings.TrimSpace(pr.Title + "\n\n" + pr.Body)
+}
 
 // replay verifies one sidecar and writes its on-mode result. A case that
 // fails is written unchanged, as production would publish it.
@@ -217,7 +237,7 @@ func replay(ctx context.Context, v verify.Verifier, clones, outDir, path string)
 		write(raw)
 		return res, nil
 	}
-	input := verify.Input{Head: pl.CommitSHA, Findings: findings}
+	input := verify.Input{Head: pl.CommitSHA, PRText: prText(pl.Owner, pl.Repo, pl.PRNumber), Findings: findings}
 	if pl.Scope != nil {
 		input.Base = pl.Scope.MergeBase
 	}
