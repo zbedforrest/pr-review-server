@@ -302,7 +302,10 @@ var requestFiller = map[string]bool{
 	"commit": true, "head": true, "once": true, "more": true, "one": true, "time": true,
 	"my": true, "our": true, "these": true, "those": true, "a": true, "when": true, "ready": true,
 	"can": true, "could": true, "would": true, "will": true, "for": true, "me": true,
-	"hey": true, "hi": true, "hello": true,
+	"hey": true, "hi": true, "hello": true, "kindly": true,
+	"if": true, "possible": true, "whenever": true, "later": true, "soon": true, "are": true,
+	"have": true, "get": true, "chance": true, "able": true, "free": true, "moment": true,
+	"at": true, "your": true, "convenience": true,
 }
 
 // addressMatcher decides whether a conversation comment talks to the bot.
