@@ -285,8 +285,9 @@ var (
 	quotedLineRe   = regexp.MustCompile(`(?m)^[ \t]*>.*$`)
 	anyMentionRe   = regexp.MustCompile(`@[\w-]+(?:\[bot\])?`)
 	wordRe         = regexp.MustCompile(`[\pL\pN]+`)
-	urlRe          = regexp.MustCompile(`https?://\S+`)
-	documentLineRe = regexp.MustCompile(`(?m)^[ \t]*(?:#{1,6}[ \t]|\|.*\|)`)
+	urlRe          = regexp.MustCompile(`(?i)(?:https?://|(?:www\.)?github\.com/)\S+`)
+	documentLineRe = regexp.MustCompile(`(?m)^[ \t]*(?:#{1,6}[ \t]|\|.*\||:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$)`)
+	requestRefRe   = regexp.MustCompile(`(?i)#\d+|\b[0-9a-f]{7,64}\b`)
 )
 
 // maxConversationalRunes is the longest comment that counts as talking to the
@@ -300,6 +301,8 @@ var requestFiller = map[string]bool{
 	"thanks": true, "thank": true, "you": true, "latest": true, "new": true, "changes": true,
 	"commit": true, "head": true, "once": true, "more": true, "one": true, "time": true,
 	"my": true, "our": true, "these": true, "those": true, "a": true, "when": true, "ready": true,
+	"can": true, "could": true, "would": true, "will": true, "for": true, "me": true,
+	"hey": true, "hi": true, "hello": true,
 }
 
 // addressMatcher decides whether a conversation comment talks to the bot.
@@ -322,7 +325,8 @@ func newAddressMatcher(handle string) addressMatcher {
 
 // addresses reports whether a comment is said to the bot: it mentions the
 // handle with more than a review request, or names the product in a short
-// conversational comment. A report that cites the product in passing is not
+// conversational comment, judged on the author's own lines so a quoted
+// report does not disqualify the reply under it. A report that cites the product in passing is not
 // feedback, and neither is a bare "@handle review".
 func (m addressMatcher) addresses(body string) bool {
 	if m.mention != nil {
@@ -336,10 +340,12 @@ func (m addressMatcher) addresses(body string) bool {
 			return true
 		}
 	}
-	return prismWordRe.MatchString(urlRe.ReplaceAllString(body, " ")) && conversational(body)
+	own := strings.TrimSpace(quotedLineRe.ReplaceAllString(body, ""))
+	return own != "" && prismWordRe.MatchString(urlRe.ReplaceAllString(body, " ")) && conversational(own)
 }
 
 func onlyRequestFiller(rest string) bool {
+	rest = requestRefRe.ReplaceAllString(rest, " ")
 	for _, w := range wordRe.FindAllString(strings.ToLower(rest), -1) {
 		if !requestFiller[w] {
 			return false
