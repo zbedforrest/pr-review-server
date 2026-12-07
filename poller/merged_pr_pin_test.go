@@ -96,3 +96,23 @@ func TestBasePinFor_MergedPRWithoutAMergeCommitFailsTheRun(t *testing.T) {
 		assert.Nil(t, pin)
 	}
 }
+
+func TestBasePinFor_MergedPRWithNoCommitsOfItsOwnIsNotPinned(t *testing.T) {
+	job := customReviewJob(t, "run-26000000000000000000000000000005")
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"number":7,"state":"closed","merged":true,"merge_commit_sha":%q,"commits":0,"base":{"ref":"main","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}`, job.PR.CommitSHA)
+	}))
+	defer gh.Close()
+	p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
+	p.ghClientConcrete = github.NewTestClient(gh.URL, "bot")
+
+	pin, err := p.basePinFor(context.Background(), job, true)
+	require.NoError(t, err)
+	assert.Nil(t, pin)
+
+	job.Config.Effective.Agent.PinBase = true
+	pin, err = p.basePinFor(context.Background(), job, true)
+	require.NoError(t, err)
+	assert.NotNil(t, pin, "a requested pin is still attempted")
+}

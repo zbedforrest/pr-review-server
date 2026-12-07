@@ -657,6 +657,11 @@ func (p *Poller) basePinFor(ctx context.Context, job ReviewJob, merged bool) (*s
 		return nil, nil
 	}
 	if !pinRequested {
+		if base.Commits <= 0 && base.MergeCommitSHA == pr.CommitSHA {
+			// No commits of its own: there is no pre-merge base to find and nothing to hide.
+			log.Printf("[REVIEWER] PR %d is merged with no commits of its own: reviewing against the live base", pr.Number)
+			return nil, nil
+		}
 		log.Printf("[REVIEWER] PR %d is merged (merge commit %.7s): reviewing against its pre-merge base", pr.Number, base.MergeCommitSHA)
 	}
 	return &service.BasePin{MergeCommitSHA: base.MergeCommitSHA, BaseSHA: base.BaseSHA, Commits: base.Commits}, nil
