@@ -285,7 +285,7 @@ var (
 	quotedLineRe   = regexp.MustCompile(`(?m)^[ \t]*>.*$`)
 	anyMentionRe   = regexp.MustCompile(`@[\w-]+(?:\[bot\])?`)
 	wordRe         = regexp.MustCompile(`[\pL\pN]+`)
-	urlRe          = regexp.MustCompile(`(?i)(?:https?://|(?:www\.)?github\.com/)\S+`)
+	urlRe          = regexp.MustCompile(`(?i)(?:https?://|(?:www\.)?github\.com/)\S+|[\w.-]+/[\w.-]+#\d+`)
 	documentLineRe = regexp.MustCompile(`(?m)^[ \t]*(?:#{1,6}[ \t]|\|.*\||:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$)`)
 	requestRefRe   = regexp.MustCompile(`(?i)#\d+|\b[0-9a-f]{7,64}\b`)
 )
@@ -305,7 +305,9 @@ var requestFiller = map[string]bool{
 	"hey": true, "hi": true, "hello": true, "kindly": true,
 	"if": true, "possible": true, "whenever": true, "later": true, "soon": true, "are": true,
 	"have": true, "get": true, "chance": true, "able": true, "free": true, "moment": true,
-	"at": true, "your": true, "convenience": true,
+	"at": true, "your": true, "convenience": true, "on": true,
+	// contraction tails, as wordRe splits "it's" and "we're"
+	"s": true, "re": true, "ll": true, "ve": true, "we": true, "i": true, "m": true,
 }
 
 // addressMatcher decides whether a conversation comment talks to the bot.
@@ -322,7 +324,7 @@ func newAddressMatcher(handle string) addressMatcher {
 	return addressMatcher{
 		mention: regexp.MustCompile(at + `(?:$|[^\w-])`),
 		// The same shape the mention trigger acts on: the command word follows the handle.
-		command: regexp.MustCompile(at + `(?:\[bot\])?[\s,:]+(?:(?:please|can you|could you)\s+)*(?:re-?review|review)\b`),
+		command: regexp.MustCompile(at + `(?:\[bot\])?[\s,:]+(?:(?:please|kindly|can you|could you|would you|will you)\s+)*(?:re-?review|review)\b`),
 	}
 }
 
