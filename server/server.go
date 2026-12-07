@@ -883,18 +883,24 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Invalid request: %v", err), http.StatusBadRequest)
 		return
 	}
-	if req.Owner == "" || req.Repo == "" || req.Number <= 0 {
+	req.Owner, req.Repo = strings.TrimSpace(req.Owner), strings.TrimSpace(req.Repo)
+	if !isSafeGitHubName(req.Owner) || !isSafeGitHubName(req.Repo) || req.Number <= 0 {
 		log.Printf("[API] generate-review: missing/invalid fields owner=%q repo=%q number=%d", req.Owner, req.Repo, req.Number)
-		http.Error(w, "owner, repo, and a positive number are required", http.StatusBadRequest)
+		http.Error(w, "owner and repo must be plain GitHub names and number must be positive", http.StatusBadRequest)
 		return
 	}
 	log.Printf("[API] generate-review: received for %s/%s#%d", req.Owner, req.Repo, req.Number)
 
-	// Short-circuit if a review is already in flight for this PR (same dedup
-	// rationale as handleTriggerReview: avoid parallel clones + token burn).
-	if s.poller != nil && s.poller.IsReviewTracked(req.Owner, req.Repo, req.Number) {
+	inFlight := func() bool {
+		if s.poller == nil || !s.poller.IsReviewTracked(req.Owner, req.Repo, req.Number) {
+			return false
+		}
 		log.Printf("[API] generate-review: PR %s/%s#%d already in flight, returning 409", req.Owner, req.Repo, req.Number)
 		http.Error(w, "Review already in progress for this PR", http.StatusConflict)
+		return true
+	}
+	// Checked before the GitHub call, and again under GitHub's spelling.
+	if inFlight() {
 		return
 	}
 
@@ -903,18 +909,28 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 	// of this endpoint. PullRequests.Get succeeds for merged/closed PRs too.
 	ghPR, resp, err := s.ghClient.GetPR(r.Context(), req.Owner, req.Repo, req.Number)
 	if err != nil {
-		status := http.StatusBadGateway
+		status, message := http.StatusBadGateway, "Failed to fetch PR from GitHub"
 		if resp != nil && resp.StatusCode == http.StatusNotFound {
-			status = http.StatusNotFound
+			status, message = http.StatusNotFound, "PR not found on GitHub"
 		}
 		log.Printf("[API] generate-review: GetPR failed for %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
-		http.Error(w, fmt.Sprintf("Failed to fetch PR from GitHub: %v", err), status)
+		http.Error(w, message, status)
 		return
 	}
 	if ghPR == nil {
 		log.Printf("[API] generate-review: PR %s/%s#%d not found on GitHub", req.Owner, req.Repo, req.Number)
 		http.Error(w, "PR not found on GitHub", http.StatusNotFound)
 		return
+	}
+
+	// The poller stores GitHub's spelling, and the prs key is case-sensitive.
+	if canon := ghPR.GetBase().GetRepo(); canon.GetOwner().GetLogin() != "" && canon.GetName() != "" {
+		if canon.GetOwner().GetLogin() != req.Owner || canon.GetName() != req.Repo {
+			req.Owner, req.Repo = canon.GetOwner().GetLogin(), canon.GetName()
+			if inFlight() {
+				return
+			}
+		}
 	}
 
 	headSHA := ghPR.GetHead().GetSHA()

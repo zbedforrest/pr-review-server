@@ -106,8 +106,8 @@ type AgentConfig struct {
 
 	// BasePin, when set, reviews against a per-PR clone that holds nothing
 	// newer than the PR, origin/<base> pinned at the PR's own base (see
-	// cloneForAgentPinned). Benchmarks over historical PRs set it; nil uses
-	// the shared cache that tracks the live base.
+	// cloneForAgentPinned). Merged PRs and benchmarks over historical PRs
+	// set it; nil uses the shared cache that tracks the live base.
 	BasePin *BasePin
 
 	// RequiredChecks converts fired gates + matched memory entries into

@@ -2301,3 +2301,21 @@ func TestGetPRContext_TestingModeFlag(t *testing.T) {
 		assert.Nil(t, fileContents, "Should not store file contents when includeFileContents=false")
 	})
 }
+
+func TestFetchPRInputsReportsWhetherThePRIsMerged(t *testing.T) {
+	for name, mergedAt := range map[string]time.Time{"merged": time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), "open": {}} {
+		t.Run(name, func(t *testing.T) {
+			svc := NewService(&MockGithubClient{
+				GetReviewPRFunc: func(string, string, string, int) (github.PR, error) {
+					return github.PR{MergedAt: mergedAt}, nil
+				},
+				GetPRDiffFunc: func(string, string, string, int) (string, error) { return "diff", nil },
+			}, &MockLLMClient{}, nil)
+
+			result, err := svc.FetchPRInputs(context.Background(), PerformReviewConfig{Owner: "acme", RepoName: "example", PRNumber: 1})
+
+			require.NoError(t, err)
+			assert.Equal(t, !mergedAt.IsZero(), result.Merged)
+		})
+	}
+}
