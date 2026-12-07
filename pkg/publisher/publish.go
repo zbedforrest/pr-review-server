@@ -75,6 +75,10 @@ type Publisher struct {
 	Ledger Ledger
 	Policy Policy
 	Now    func() time.Time
+	// DuplicateShadow (PUBLISH_JEV_DUPLICATE_SHADOW), when set, has Jev read
+	// each inline comment a round posts against the comments already on the
+	// pull request and logs the ones it takes for duplicates. Log only.
+	DuplicateShadow DuplicateAsker
 }
 
 type Report struct {

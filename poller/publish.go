@@ -15,6 +15,7 @@ import (
 	"pr-review-server/gcs"
 	"pr-review-server/github"
 	"pr-review-server/pkg/health"
+	"pr-review-server/pkg/jev"
 	"pr-review-server/pkg/publisher"
 	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/reconcile"
@@ -469,6 +470,11 @@ func (p *Poller) publishGitHubReviewWith(ctx context.Context, pr github.PullRequ
 		round.DiffFiles[file] = true
 	}
 	pub := &publisher.Publisher{GH: ghPublishAdapter{p.ghClientConcrete}, Ledger: ledger, Policy: pol}
+	if p.cfg.PublishJevDuplicateShadow {
+		if client := jev.New(jev.Config{APIKey: p.cfg.OpenRouterAPIKey}); client != nil {
+			pub.DuplicateShadow = client
+		}
+	}
 	report, err := pub.Publish(ctx, round)
 	if errors.Is(err, publisher.ErrHeadAlreadyPublished) {
 		log.Printf("[PUBLISH] %s/%s#%d: skipped, head %s was published by a concurrent round", pr.Owner, pr.Repo, pr.Number, shortSHA(pr.CommitSHA))
