@@ -60,6 +60,27 @@ func TestBasePinFor_OpenPRDiffsAgainstTheLiveBase(t *testing.T) {
 	assert.Nil(t, pin)
 }
 
+func TestBasePinFor_RetriesAFailedLookupSoALateMergeIsStillPinned(t *testing.T) {
+	calls := 0
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		fmt.Fprint(w, `{"number":7,"state":"closed","merged":true,"merge_commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","commits":1,"base":{"ref":"main","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}`)
+	}))
+	defer gh.Close()
+	p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
+	p.ghClientConcrete = github.NewTestClient(gh.URL, "bot")
+
+	pin, err := p.basePinFor(context.Background(), customReviewJob(t, "run-26000000000000000000000000000004"), false)
+	require.NoError(t, err)
+	require.NotNil(t, pin, "one failed lookup must not send a merged PR to the live base")
+	assert.Equal(t, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", pin.MergeCommitSHA)
+}
+
 func TestBasePinFor_MergedPRWithoutAMergeCommitFailsTheRun(t *testing.T) {
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

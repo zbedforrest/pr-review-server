@@ -775,6 +775,27 @@ func TestHandleGenerateReview_IngestsMergedPRNotInDB(t *testing.T) {
 	assert.Greater(t, createdPR.CreatedAt.Year(), 2000, "missing created_at must not persist as the ancient zero time")
 }
 
+func TestHandleGenerateReview_StoresThePRUnderGitHubsSpellingOfOwnerAndRepo(t *testing.T) {
+	mockGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"number":5,"title":"t","state":"open","user":{"login":"a"},"head":{"sha":"1234567890abcdef1234567890abcdef12345678"},"base":{"repo":{"name":"Widgets","owner":{"login":"Acme"}}}}`)
+	}))
+	defer mockGH.Close()
+	server, database := newTestServerWithGH(t, "testuser", gh.NewTestClient(mockGH.URL, "testuser"))
+	defer database.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/prs/generate-review", strings.NewReader(`{"owner":"acme","repo":"WIDGETS","number":5}`))
+	w := httptest.NewRecorder()
+	server.handleGenerateReview(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	canonical, err := database.GetPR("Acme", "Widgets", 5)
+	require.NoError(t, err)
+	require.NotNil(t, canonical)
+	typed, _ := database.GetPR("acme", "WIDGETS", 5)
+	assert.Nil(t, typed, "a differently cased request must not create a second row for the same PR")
+}
+
 // TestHandleGenerateReview_ClaimsPRForRequester: the authed requester gets a
 // user_pr_views row with via_manual so the PR lands in their "Requested by
 // Me" section — even for a merged PR they never tracked.

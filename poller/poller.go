@@ -641,6 +641,9 @@ func (p *Poller) basePinFor(ctx context.Context, job ReviewJob, merged bool) (*s
 	pr := job.PR
 	pinRequested := job.Config.Effective.Agent.PinBase
 	base, err := p.ghClientConcrete.GetPRBase(ctx, pr.Owner, pr.Repo, pr.Number)
+	if err != nil && ctx.Err() == nil && !errors.Is(err, github.ErrMergedWithoutMergeCommit) {
+		base, err = p.ghClientConcrete.GetPRBase(ctx, pr.Owner, pr.Repo, pr.Number)
+	}
 	if err != nil {
 		if pinRequested || merged || errors.Is(err, github.ErrMergedWithoutMergeCommit) {
 			return nil, err
