@@ -72,7 +72,7 @@ type Scanner struct {
 	GitHub     GitHub
 	Classifier Classifier
 	// Handle is the bot login authors mention; conversation comments count
-	// when they name it (or say "prism").
+	// when they address it, see addressMatcher.
 	Handle   string
 	Lookback time.Duration
 	// MaxTargets bounds GitHub calls per run; MaxModelCalls bounds classifier
@@ -242,6 +242,7 @@ func (s Scanner) collect(ctx context.Context, t db.FeedbackTarget, since time.Ti
 	if err != nil {
 		return nil, skipped, err
 	}
+	addressed := newAddressMatcher(s.Handle)
 	for _, c := range conversation {
 		if t.Summaries[c.ID] && c.Reactions > 0 {
 			reactions, err := s.GitHub.ListIssueCommentReactions(ctx, t.RepoOwner, t.RepoName, c.ID)
@@ -251,7 +252,7 @@ func (s Scanner) collect(ctx context.Context, t db.FeedbackTarget, since time.Ti
 			}
 			items = append(items, reactionItems(base, c.ID, reactions, since, issueCommentURL(t, c.ID))...)
 		}
-		if isBot(c) || c.CreatedAt.Before(since) || !s.namesBot(c.Body) {
+		if isBot(c) || c.CreatedAt.Before(since) || !addressed.addresses(c.Body) {
 			continue
 		}
 		it := base
@@ -280,11 +281,88 @@ func reactionItems(base Item, commentID int64, reactions []Reaction, since time.
 // hyphenated identifier.
 var prismWordRe = regexp.MustCompile(`(?i)(?:^|[^\w.\-])prism(?:$|[^\w.\-]|\.(?:\s|$))`)
 
-func (s Scanner) namesBot(body string) bool {
-	if s.Handle != "" && strings.Contains(strings.ToLower(body), "@"+strings.ToLower(s.Handle)) {
-		return true
+var (
+	quotedLineRe   = regexp.MustCompile(`(?m)^[ \t]*>.*$`)
+	anyMentionRe   = regexp.MustCompile(`@[\w-]+(?:\[bot\])?`)
+	wordRe         = regexp.MustCompile(`[\pL\pN]+`)
+	urlRe          = regexp.MustCompile(`(?i)(?:https?://|(?:www\.)?github\.com/)\S+|[\w.-]+/[\w.-]+#\d+`)
+	documentLineRe = regexp.MustCompile(`(?m)^[ \t]*(?:#{1,6}[ \t]|\|.*\||:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$)`)
+	requestRefRe   = regexp.MustCompile(`(?i)#\d+|\b[0-9a-f]{7,64}\b`)
+)
+
+// maxConversationalRunes is the longest comment that counts as talking to the
+// bot by name alone.
+const maxConversationalRunes = 1000
+
+// requestFiller is what may ride along with a review request without making
+// it feedback. Any other word keeps the comment.
+var requestFiller = map[string]bool{
+	"please": true, "again": true, "this": true, "the": true, "pr": true, "it": true, "now": true,
+	"thanks": true, "thank": true, "you": true, "latest": true, "new": true, "changes": true,
+	"commit": true, "head": true, "once": true, "more": true, "one": true, "time": true,
+	"my": true, "our": true, "these": true, "those": true, "a": true, "when": true, "ready": true,
+	"can": true, "could": true, "would": true, "will": true, "for": true, "me": true,
+	"hey": true, "hi": true, "hello": true, "kindly": true,
+	"if": true, "possible": true, "whenever": true, "later": true, "soon": true, "are": true,
+	"have": true, "get": true, "chance": true, "able": true, "free": true, "moment": true,
+	"at": true, "your": true, "convenience": true, "on": true,
+	// contraction tails, as wordRe splits "it's" and "we're"
+	"s": true, "re": true, "ll": true, "ve": true, "we": true, "i": true, "m": true,
+}
+
+// addressMatcher decides whether a conversation comment talks to the bot.
+type addressMatcher struct {
+	mention *regexp.Regexp
+	command *regexp.Regexp
+}
+
+func newAddressMatcher(handle string) addressMatcher {
+	if handle == "" {
+		return addressMatcher{}
 	}
-	return prismWordRe.MatchString(body)
+	at := `(?i)(?:^|[^\w@/.-])@` + regexp.QuoteMeta(handle)
+	return addressMatcher{
+		mention: regexp.MustCompile(at + `(?:$|[^\w-])`),
+		// The same shape the mention trigger acts on: the command word follows the handle.
+		command: regexp.MustCompile(at + `(?:\[bot\])?[\s,:]+(?:(?:please|kindly|can you|could you|would you|will you)\s+)*(?:re-?review|review)\b`),
+	}
+}
+
+// addresses reports whether a comment is said to the bot: it mentions the
+// handle with more than a review request, or names the product in a short
+// conversational comment, judged on the author's own lines so a quoted
+// report does not disqualify the reply under it. A report that cites the product in passing is not
+// feedback, and neither is a bare "@handle review".
+func (m addressMatcher) addresses(body string) bool {
+	if m.mention != nil {
+		unquoted := quotedLineRe.ReplaceAllString(body, "")
+		if m.command.MatchString(unquoted) {
+			if onlyRequestFiller(anyMentionRe.ReplaceAllString(urlRe.ReplaceAllString(m.command.ReplaceAllString(unquoted, " "), " "), " ")) {
+				return false
+			}
+		}
+		if m.mention.MatchString(unquoted) {
+			return true
+		}
+	}
+	own := strings.TrimSpace(quotedLineRe.ReplaceAllString(body, ""))
+	return own != "" && prismWordRe.MatchString(urlRe.ReplaceAllString(body, " ")) && conversational(own)
+}
+
+func onlyRequestFiller(rest string) bool {
+	rest = requestRefRe.ReplaceAllString(rest, " ")
+	for _, w := range wordRe.FindAllString(strings.ToLower(rest), -1) {
+		if !requestFiller[w] {
+			return false
+		}
+	}
+	return true
+}
+
+// conversational is false for a document: long, or carrying headings, tables
+// or an HTML comment marker.
+func conversational(body string) bool {
+	return utf8.RuneCountInString(body) <= maxConversationalRunes && !strings.Contains(body, "<!--") && !documentLineRe.MatchString(body)
 }
 
 func isBot(c Comment) bool {
