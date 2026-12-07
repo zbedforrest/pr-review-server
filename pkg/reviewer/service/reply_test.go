@@ -243,6 +243,7 @@ func TestReplyPromptGuidanceIsEvidenceFirstAndCoversIntentAndDeferral(t *testing
 		"A fix that holds with nothing the finding raised left open gets the short confirmation",
 		"one sentence of at most 20 words that gives the file and line where the fix is",
 		"Do not restate what the author changed, explain how the fix works or walk through the code",
+		`When the fix is to the PR description or the docs and not to code, the sentence says only that`,
 		"name what is still missing with file:line",
 		`"finding_severity": "medium"`,
 		`"author_asserts_intent": true`,
