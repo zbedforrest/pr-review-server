@@ -891,6 +891,19 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("[API] generate-review: received for %s/%s#%d", req.Owner, req.Repo, req.Number)
 
+	inFlight := func() bool {
+		if s.poller == nil || !s.poller.IsReviewTracked(req.Owner, req.Repo, req.Number) {
+			return false
+		}
+		log.Printf("[API] generate-review: PR %s/%s#%d already in flight, returning 409", req.Owner, req.Repo, req.Number)
+		http.Error(w, "Review already in progress for this PR", http.StatusConflict)
+		return true
+	}
+	// Checked before the GitHub call, and again under GitHub's spelling.
+	if inFlight() {
+		return
+	}
+
 	// Fetch the PR directly from GitHub. Unlike handleTriggerReview, we do NOT
 	// require the PR to already exist in the database — that is the whole point
 	// of this endpoint. PullRequests.Get succeeds for merged/closed PRs too.
@@ -912,15 +925,12 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 
 	// The poller stores GitHub's spelling, and the prs key is case-sensitive.
 	if canon := ghPR.GetBase().GetRepo(); canon.GetOwner().GetLogin() != "" && canon.GetName() != "" {
-		req.Owner, req.Repo = canon.GetOwner().GetLogin(), canon.GetName()
-	}
-
-	// Short-circuit if a review is already in flight for this PR (same dedup
-	// rationale as handleTriggerReview: avoid parallel clones + token burn).
-	if s.poller != nil && s.poller.IsReviewTracked(req.Owner, req.Repo, req.Number) {
-		log.Printf("[API] generate-review: PR %s/%s#%d already in flight, returning 409", req.Owner, req.Repo, req.Number)
-		http.Error(w, "Review already in progress for this PR", http.StatusConflict)
-		return
+		if canon.GetOwner().GetLogin() != req.Owner || canon.GetName() != req.Repo {
+			req.Owner, req.Repo = canon.GetOwner().GetLogin(), canon.GetName()
+			if inFlight() {
+				return
+			}
+		}
 	}
 
 	headSHA := ghPR.GetHead().GetSHA()
