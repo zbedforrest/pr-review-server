@@ -238,6 +238,13 @@ func TestReplyPromptGuidanceIsEvidenceFirstAndCoversIntentAndDeferral(t *testing
 		`"If there is a ticket for this, reply with its key and this thread can be closed against it."`,
 		"Never invent a key",
 		"200 to 400 characters (about 40 to 90 words), never more than 600",
+		`"reports_fix":true|false`,
+		"reports_fix is your reading of the whole reply",
+		"A fix that holds with nothing the finding raised left open gets the short confirmation",
+		"one sentence of at most 20 words that gives the file and line where the fix is",
+		"Do not restate what the author changed, explain how the fix works or walk through the code",
+		`When the fix is to the PR description or the docs and not to code, the sentence says only that`,
+		"name what is still missing with file:line",
 		`"finding_severity": "medium"`,
 		`"author_asserts_intent": true`,
 		`"author_defers": true`,
@@ -247,10 +254,34 @@ func TestReplyPromptGuidanceIsEvidenceFirstAndCoversIntentAndDeferral(t *testing
 			t.Errorf("prompt missing %q", want)
 		}
 	}
-	for _, banned := range []string{`start with "You're right"`, "Withdrawing this"} {
+	for _, banned := range []string{`start with "You're right"`, "Withdrawing this", "say what the code now does, with file:line, and name the test that covers it"} {
 		if strings.Contains(prompt, banned) {
 			t.Errorf("prompt still carries %q", banned)
 		}
+	}
+}
+
+func TestRunAgentReply_CarriesTheModelsReadingOfAFixReport(t *testing.T) {
+	out, err, _ := runReply(t, `{"decision":"concede","reply":"Fixed at change.txt:1.","cited":[{"file":"change.txt","line":1}],"react":true,"reports_fix":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Decision != "concede" || out.Reply != "Fixed at change.txt:1." || out.ReportsFix == nil || !*out.ReportsFix {
+		t.Fatalf("out = %+v", out)
+	}
+	out, err, _ = runReply(t, `{"decision":"hold","reply":"nope.go:1 still drops the lease.","cited":[{"file":"nope.go","line":1}],"reports_fix":false}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Decision != "abstain" || out.ReportsFix == nil || *out.ReportsFix {
+		t.Fatalf("the reading of the author's words survives a hold that lost its evidence: %+v", out)
+	}
+	out, err, _ = runReply(t, `{"decision":"concede","reply":"Fixed at change.txt:1.","cited":[{"file":"change.txt","line":1}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.ReportsFix != nil {
+		t.Fatalf("a model that did not say leaves the class to the scan: %+v", out)
 	}
 }
 

@@ -175,9 +175,12 @@ type Config struct {
 	// ReplyVerdictFastPath settles an author's "intentional" / "won't fix"
 	// reply with a reaction and a dismissed finding instead of a model reply.
 	ReplyVerdictFastPath bool // REPLY_VERDICT_FAST_PATH, default on
-	ReplyWallClockSec    int
-	ReplyMaxTurns        int
-	ReplyMaxConcurrent   int
+	// ReplyJevVerdicts has the Jev decision model read replies the verdict
+	// rules miss, so a stand worded in prose is settled the same way.
+	ReplyJevVerdicts   bool // REPLY_JEV_VERDICTS, default off; needs OPENROUTER_API_KEY
+	ReplyWallClockSec  int
+	ReplyMaxTurns      int
+	ReplyMaxConcurrent int
 	// MentionHandle is the App login authors mention to request a review
 	// ("@<handle> review"); empty disables mention triggers.
 	MentionHandle string
@@ -520,6 +523,7 @@ func Load() *Config {
 		ReplyMaxConcurrent:          getPositiveEnvIntOrDefault("REPLY_MAX_CONCURRENT", 2),
 		ReplyPolicyV2:               !strings.EqualFold(strings.TrimSpace(os.Getenv("REPLY_POLICY_V2")), "false"),
 		ReplyVerdictFastPath:        !strings.EqualFold(strings.TrimSpace(os.Getenv("REPLY_VERDICT_FAST_PATH")), "false"),
+		ReplyJevVerdicts:            strings.EqualFold(strings.TrimSpace(os.Getenv("REPLY_JEV_VERDICTS")), "true"),
 		MentionHandle:               strings.TrimSpace(getEnvOrDefaultAllowEmpty("MENTION_HANDLE", "prism-pr-review-server")),
 		MentionPublishDrafts:        strings.EqualFold(strings.TrimSpace(os.Getenv("MENTION_PUBLISH_DRAFTS")), "true"),
 		DisableSettleFooter:         strings.EqualFold(strings.TrimSpace(os.Getenv("PUBLISH_SETTLE_FOOTER")), "false"),

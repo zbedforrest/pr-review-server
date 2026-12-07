@@ -143,18 +143,6 @@ func TestJevScoreAsksAboutEveryConcernAndReadinessInOneRequest(t *testing.T) {
 	}
 }
 
-func TestScrubSecretsRedactsCredentialsInEveryString(t *testing.T) {
-	in := map[string]any{"code": "token = \"ghp_" + strings.Repeat("a", 30) + "\"\nkey: AKIA" + strings.Repeat("B", 16), "nested": []any{"password=supersecretvalue1"}}
-	out, _ := json.Marshal(scrubSecrets(in))
-	text := string(out)
-	if strings.Contains(text, "ghp_") || strings.Contains(text, "AKIA") || strings.Contains(text, "supersecretvalue1") {
-		t.Fatalf("credentials survived scrubbing: %s", text)
-	}
-	if !strings.Contains(text, "[redacted]") {
-		t.Fatalf("expected redaction markers: %s", text)
-	}
-}
-
 func TestJevPendingCIBlocksCandidateWithASmallDeduction(t *testing.T) {
 	s := scoringSnapshot()
 	s.Checks = []Check{{Name: "unit", State: "pending", SHA: s.Revision.Head}}

@@ -74,11 +74,14 @@ type ReplyInput struct {
 // does not resolve in the checkout degrades to abstain, and cites that do not
 // resolve are dropped from every decision (listed in Unresolved).
 type ReplyResult struct {
-	Decision       string
-	Reply          string
-	React          bool
-	Cited          []types.EvidenceRef
-	Unresolved     []types.EvidenceRef
+	Decision   string
+	Reply      string
+	React      bool
+	Cited      []types.EvidenceRef
+	Unresolved []types.EvidenceRef
+	// ReportsFix is the model's reading of the author's reply: a change made
+	// to address the finding, or not. Nil when the model did not say.
+	ReportsFix     *bool
 	RequestedModel string
 	ServedModel    string
 	AssistantTurns int
@@ -90,6 +93,9 @@ type replyJSON struct {
 	Reply    string              `json:"reply"`
 	Cited    []types.EvidenceRef `json:"cited"`
 	React    *bool               `json:"react"`
+	// ReportsFix is read off the author's words, so it stands whatever
+	// becomes of the decision.
+	ReportsFix *bool `json:"reports_fix"`
 }
 
 // reacts follows the model's explicit choice; when it said nothing, a hold is
@@ -217,6 +223,7 @@ func RunAgentReply(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rep
 		log.Printf("%s final output is not a reply decision; abstaining (%s)", logPrefix, truncate(parsed.finalOutput, 200))
 		return out, nil
 	}
+	out.ReportsFix = decision.ReportsFix
 	resolves := evidenceRefResolves(nil, cloneDir)
 	for _, e := range decision.Cited {
 		if resolves(e) {

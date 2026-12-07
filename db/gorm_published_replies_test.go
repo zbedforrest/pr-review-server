@@ -197,6 +197,13 @@ func TestGormDB_PublishedReply_DecisionAndPostingRoundTrip(t *testing.T) {
 	require.Len(t, other, 1)
 	assert.Equal(t, "budget_exhausted", other[0].Note)
 	assert.Equal(t, "MSG-1,MSG-2", other[0].DeferredTo)
+	assert.Equal(t, "pushback", rows[0].Class, "a decision that names no class leaves the recorded one")
+
+	require.NoError(t, db.SetPublishedReplyDecision("owner", "repo", 7, 9010, ReplyDecisionRecord{Decision: "concede", Class: "resolution"}))
+	rows, err = db.ListPublishedRepliesForRoot("owner", "repo", 7, 9001)
+	require.NoError(t, err)
+	assert.Equal(t, "resolution", rows[0].Class)
+	assert.Equal(t, "question", rows[1].Class)
 
 	n, err := db.CountPublishedTextRepliesSince("owner", "repo", 7, base)
 	require.NoError(t, err)

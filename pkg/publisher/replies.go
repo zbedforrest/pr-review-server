@@ -24,7 +24,8 @@ import (
 // to. Questions, pushback and fix claims (resolution) earn a text response;
 // a verdict (intentional, by design, won't fix) dismisses the finding with a
 // reaction and no text; bare acknowledgements and everything classed other
-// get a reaction only.
+// get a reaction only. The scan's class is a first read: once the reply model
+// has read the reply, classAsRead settles pushback against fix claim.
 type ReplyClass string
 
 const (
@@ -524,6 +525,24 @@ type ReplyDecision struct {
 	React      bool
 	Model      string
 	DurationMS int64
+	// ReportsFix is the model's reading of the author's reply (a change made
+	// to address the finding, or not); nil when it did not say.
+	ReportsFix *bool
+}
+
+// classAsRead is the class the model's reading gives a reply the scan put
+// down as pushback or as a fix claim: the scan matches opening words, so a
+// fix reported in prose ("the guard runs first now") arrives as pushback and
+// "good catch, but this is intended" as a fix claim. Other classes, and a
+// model that did not say, keep the scan's class.
+func classAsRead(scanned ReplyClass, reportsFix *bool) ReplyClass {
+	if reportsFix == nil || (scanned != ReplyPushback && scanned != ReplyResolution) {
+		return scanned
+	}
+	if *reportsFix {
+		return ReplyResolution
+	}
+	return ReplyPushback
 }
 
 // renderDecision applies the posting conventions to the model's reply before
@@ -649,6 +668,11 @@ type ReplyReactor struct {
 	Responder Responder
 	Text      TextPolicy
 	Now       func() time.Time
+
+	// Reader (REPLY_JEV_VERDICTS), when set, reads a reply the scan's rules
+	// left as pushback; one that stands by the behavior is settled as a
+	// verdict. Nil, or a failed read, leaves the reply to the model.
+	Reader ReplyReader
 
 	// Background, when set, runs each text step off the scan so a burst of
 	// replies cannot hold up reactions; InFlight then prevents a later scan
@@ -924,6 +948,14 @@ func (r ReplyReactor) scan(ctx context.Context, t db.PublishedReplyTarget, rep *
 			reply.Class = ReplyPushback
 		}
 		row, handled := seen[reply.CommentID]
+		if reply.Class == ReplyPushback && r.verdictFastPath() {
+			switch {
+			case handled && row.Class == string(ReplyVerdict):
+				reply.Class = ReplyVerdict
+			case !handled && r.Reader != nil && r.reacts() && r.standsBy(ctx, comments, reply):
+				reply.Class = ReplyVerdict
+			}
+		}
 		// A verdict is settled as soon as a mode that reacts sees it, whether
 		// it is new, was recorded under observe and never finished, or was
 		// only thumbed up under shadow. A row a text step still holds (an
@@ -1498,7 +1530,7 @@ func (r ReplyReactor) text(ctx context.Context, t db.PublishedReplyTarget, state
 	adoptPosted := func(in []ThreadComment) (bool, error) {
 		for _, c := range in {
 			if id, ok := replyMarkerID(c.Body); ok && id == reply.CommentID && c.InReplyToID == reply.RootCommentID && c.AuthorID == root.AuthorID && c.ID != reply.CommentID {
-				return true, r.adopt(ctx, t, state.AuthorLogin, reply, c, &outcome, rep)
+				return true, r.adopt(ctx, t, state.AuthorLogin, asRecorded(reply, row), c, &outcome, rep)
 			}
 		}
 		return false, nil
@@ -1595,6 +1627,9 @@ func (r ReplyReactor) text(ctx context.Context, t db.PublishedReplyTarget, state
 		case err != nil:
 			return outcome, err
 		}
+		if read := classAsRead(reply.Class, decision.ReportsFix); decision.ReportsFix != nil && string(read) != row.Class {
+			record.Class = string(read)
+		}
 		decision, appendixRunes = renderDecision(decision, reply, root, prBody, r.Legacy)
 		cited, _ := json.Marshal(decision.Cited)
 		record.Decision, record.ReplyBody, record.Cited, record.Model, record.DurationMS, record.React = decision.Decision, decision.Reply, string(cited), decision.Model, decision.DurationMS, decision.React
@@ -1608,6 +1643,9 @@ func (r ReplyReactor) text(ctx context.Context, t db.PublishedReplyTarget, state
 		// of this row cannot blank the head, thread or citations just stored.
 		row.Decision, row.ReplyBody, row.Cited, row.Model, row.DurationMS = record.Decision, record.ReplyBody, record.Cited, record.Model, record.DurationMS
 		row.DecisionHead, row.DecisionThread, row.DecisionReact, row.Note, row.DeferredTo = record.Head, record.Thread, record.React, record.Note, record.DeferredTo
+		if record.Class != "" {
+			row.Class = record.Class
+		}
 		outcome.Decision, outcome.Note, outcome.Model, outcome.DurationMS = record.Decision, record.Note, record.Model, record.DurationMS
 		decidedNow = true
 	}
@@ -1731,13 +1769,24 @@ func (r ReplyReactor) text(ctx context.Context, t db.PublishedReplyTarget, state
 	if err != nil {
 		return outcome, err
 	}
-	if err := r.adopt(ctx, t, state.AuthorLogin, reply, ThreadComment{ID: id, CreatedAt: r.now()}, &outcome, rep); err != nil {
+	if err := r.adopt(ctx, t, state.AuthorLogin, asRecorded(reply, row), ThreadComment{ID: id, CreatedAt: r.now()}, &outcome, rep); err != nil {
 		return outcome, err
 	}
 	if rep != nil {
 		rep.Responded++
 	}
 	return finish("posted")
+}
+
+// asRecorded gives the reply the class its ledger row carries once the model
+// has read it, so a resumed step settles the finding the way the deciding
+// step would have. Only the pushback and fix claim classes are ever re-read.
+func asRecorded(reply AuthorReply, row db.PublishedReply) AuthorReply {
+	recorded := ReplyClass(row.Class)
+	if row.Decision != "" && (recorded == ReplyPushback || recorded == ReplyResolution) && (reply.Class == ReplyPushback || reply.Class == ReplyResolution) {
+		reply.Class = recorded
+	}
+	return reply
 }
 
 // adopt records a posted reply and applies the decision's side effect on the
