@@ -63,7 +63,8 @@
         pre { overflow-x: auto; }
         .comment-body pre { background-color: var(--panel); padding: 10px; border-radius: 3px; }
         .comment-body code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, Courier, monospace; }
-        .comment-counter { display: flex; align-items: center; justify-content: flex-end; gap: 6px; font-size: 12px; font-weight: bold; color: var(--muted); margin-bottom: 10px; }
+        .comment-counter { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; font-size: 12px; font-weight: bold; color: var(--muted); margin-bottom: 10px; }
+        .comment-counter-text { white-space: nowrap; }
         /* Copy-a-deep-link button. Kept quiet until hover so it doesn't compete
            with the review prose, but always present (not hover-only) so it is
            reachable on touch and by keyboard. */
