@@ -16,7 +16,10 @@ type ReplyReader interface {
 }
 
 const (
-	replyReadTimeout = 15 * time.Second
+	// The read runs inside the scan, ahead of every reaction on the pull
+	// request; Jev answers in a fraction of a second, so a slow call is cut
+	// short and the reply goes to the model.
+	replyReadTimeout = 4 * time.Second
 	// A verdict dismisses the finding with no text, so the read must be
 	// confident and must see no fix report.
 	standsByMinConfidence = 0.85
