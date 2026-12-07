@@ -99,6 +99,9 @@ type Verification struct {
 	LowValue     bool     `json:"low_value,omitempty"`
 	ValueReason  string   `json:"value_reason,omitempty"`
 	ValueKind    string   `json:"value_kind,omitempty"`
+	// IntentQuote is the statement a stated-intent hold rests on, as found in
+	// the pull request text or a cited file.
+	IntentQuote string `json:"intent_quote,omitempty"`
 	// Gate is the pre-publish quality gate's grade (GOOD, OK or BAD) on the
 	// finding as it would post; GateApplied is false in shadow mode. A BAD
 	// grade keeps the finding off GitHub, except that a CRITICAL is posted as

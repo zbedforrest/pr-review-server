@@ -86,6 +86,19 @@ type Packet struct {
 	Shared    []string
 }
 
+// PRText is the pull request title and description the packet carries.
+func (p *Packet) PRText() string {
+	if p == nil {
+		return ""
+	}
+	for _, it := range p.Items {
+		if it.Kind == KindPR {
+			return it.Text
+		}
+	}
+	return ""
+}
+
 // Item returns the item with the given ID.
 func (p *Packet) Item(id string) (Item, bool) {
 	n, err := strconv.Atoi(strings.TrimPrefix(id, "P"))

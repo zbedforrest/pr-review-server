@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"pr-review-server/pkg/reviewer/types"
 )
@@ -56,6 +57,10 @@ type AgentDecision struct {
 	ValueReason  string
 	ValueKind    string
 	DuplicateOf  string
+	// IntentQuote is the statement a stated-intent judgement rests on, as
+	// the agent copied it; intentInCode is whether a cited file carries it.
+	IntentQuote  string
+	intentInCode bool
 }
 
 // ValueStatedIntent is the ValueKind of a finding about behavior the pull
@@ -85,6 +90,7 @@ type agentReply struct {
 		Worth    *bool     `json:"worth_posting"`
 		ValueWhy string    `json:"value_reason"`
 		Kind     string    `json:"value_kind"`
+		Intent   *string   `json:"intent_quote"`
 		DupOf    *string   `json:"duplicate_of"`
 	} `json:"decisions"`
 }
@@ -140,6 +146,10 @@ func ResolveAgentReply(raw, headDir, baseDir string) ([]AgentDecision, error) {
 				ad.Quote = readQuote(q, headDir, baseDir)
 			}
 		}
+		if d.Intent != nil {
+			ad.IntentQuote = strings.TrimSpace(*d.Intent)
+			ad.intentInCode = quotedInCites(ad.IntentQuote, ad.Cites, headDir, baseDir)
+		}
 		if ad.Quote == "" && len(ad.Cites) > 0 {
 			first := ad.Cites[0]
 			first.End = min(first.End, first.Start+maxQuoteLines-1)
@@ -194,6 +204,52 @@ func citeResolves(c AgentCite, headDir, baseDir string) bool {
 	return ok && c.End <= len(lines)
 }
 
+// minIntentQuoteRunes keeps a quote long enough to be a statement, not a
+// word that appears everywhere.
+const minIntentQuoteRunes = 12
+
+var commentLeaderRe = regexp.MustCompile(`(?m)^[ \t]*(?://+|#+|--|;+)[ \t]?`)
+
+// foldQuote lowercases and drops comment leaders, Markdown emphasis and
+// line breaks, so a quote copied across two comment lines or out of a
+// rendered description matches.
+func foldQuote(s string) string {
+	s = commentLeaderRe.ReplaceAllString(s, "")
+	s = strings.NewReplacer("`", "", "*", "", "_", "", "\"", "", "“", "", "”", "").Replace(strings.ToLower(s))
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func quotedIn(quote, text string) bool {
+	q := foldQuote(quote)
+	return utf8.RuneCountInString(q) >= minIntentQuoteRunes && strings.Contains(foldQuote(text), q)
+}
+
+func quotedInCites(quote string, cites []AgentCite, headDir, baseDir string) bool {
+	for _, c := range cites {
+		if lines, ok := citeLines(c, headDir, baseDir); ok && quotedIn(quote, strings.Join(lines, "\n")) {
+			return true
+		}
+	}
+	return false
+}
+
+// ConfirmStatedIntent keeps a stated-intent judgement only when the agent
+// quoted the statement and the quote is in the pull request text or in a
+// file it cited. An unconfirmed one loses its kind, so the finding is
+// lowered to a note as any other not-worth-posting MEDIUM is, not hidden.
+// It returns the keys it did not confirm.
+func ConfirmStatedIntent(decisions []AgentDecision, prText string) []string {
+	var unconfirmed []string
+	for i := range decisions {
+		d := &decisions[i]
+		if d.ValueKind == ValueStatedIntent && !d.intentInCode && !quotedIn(d.IntentQuote, prText) {
+			d.ValueKind = ""
+			unconfirmed = append(unconfirmed, d.Key)
+		}
+	}
+	return unconfirmed
+}
+
 func readQuote(c AgentCite, headDir, baseDir string) string {
 	lines, ok := citeLines(c, headDir, baseDir)
 	if !ok || c.End > len(lines) {
@@ -239,6 +295,9 @@ func ApplyAgent(c types.LineComment, d AgentDecision) (types.LineComment, bool) 
 		v.ValueReason = cut("Repeats another finding: "+v.ValueReason, maxReasonRunes)
 	}
 	v.ValueKind = d.ValueKind
+	if d.ValueKind == ValueStatedIntent {
+		v.IntentQuote = cut(d.IntentQuote, maxReasonRunes)
+	}
 	critical := strings.EqualFold(strings.TrimSpace(c.Importance), "CRITICAL") || strings.EqualFold(strings.TrimSpace(out.Importance), "CRITICAL")
 	low := strings.EqualFold(strings.TrimSpace(out.Importance), "LOW") && strings.EqualFold(strings.TrimSpace(c.Importance), "LOW")
 	intent := DemoteMediumNotWorth && HoldStatedIntentNotes && d.ValueKind == ValueStatedIntent && !critical
@@ -296,7 +355,7 @@ Severity: CRITICAL is data loss, a security hole, a crash, or a broken core flow
 Separately, judge whether each finding is worth posting to the author at all ("worth_posting"), whatever its truth. Say false, with a one-sentence "value_reason" and the "value_kind" named in brackets, when the author would reasonably ignore it:
 - [speculation] speculation about a path the code does not reach, or about a hypothetical future change;
 - [nitpick] a nitpick (naming, wording, style, import order, comment text) with no defect behind it;
-- [stated_intent] it argues against behavior the PR description, a code comment or a test states is intended or deferred to later work, or only restates what the PR description already says. Quote or name the statement in "value_reason";
+- [stated_intent] it argues against behavior the PR description, a code comment or a test states is intended or deferred to later work, or only restates what the PR description already says. Name the statement in "value_reason" and copy its words into "intent_quote", verbatim, from the PR description or from a line of a file you cite (a code comment or a test); without a quote found there the finding is posted as a note;
 - [handled_elsewhere] the concern is already handled elsewhere (cite where);
 - [duplicate] it restates another finding in this list (set "duplicate_of" to that key);
 - [not_this_pr] it is not caused by this PR's change.
@@ -304,7 +363,7 @@ When more than one applies, name the one the author would answer with.
 Judge this the same way at every severity: a MEDIUM that accurately describes a change the PR description, a code comment or a test says is intended, without showing a concrete failure the author did not account for, is not worth posting; nor is a MEDIUM about behavior that is unchanged from the merge-base. Read the pull request text for stated intent before deciding.
 Say true for a real defect of any size, a test gap around logic that can break, or documentation that would mislead a reader. When unsure, say true.
 
-Return one JSON object: {"decisions":[{"key":"F1","decision":"keep|revise|hold|drop|evidence_unavailable","worth_posting":true,"value_reason":"","value_kind":null,"duplicate_of":null,"cites":["path:line"],"reason":"one or two plain sentences","refuting_quote":"path:start-end or null","revised":null or {"line_number":0,"importance":"CRITICAL|MEDIUM|LOW","headline":"","comment_body":"","materiality":"current_impact|future_condition_only|no_user_impact|unknown","current_impact":"","counterfactual_trigger":null,"falsifiability":"falsifiable|not_falsifiable|unknown","falsifiable_condition":null,"expected_observable":null,"uncertainty":"","severity_rationale":""}}]}
+Return one JSON object: {"decisions":[{"key":"F1","decision":"keep|revise|hold|drop|evidence_unavailable","worth_posting":true,"value_reason":"","value_kind":null,"intent_quote":null,"duplicate_of":null,"cites":["path:line"],"reason":"one or two plain sentences","refuting_quote":"path:start-end or null","revised":null or {"line_number":0,"importance":"CRITICAL|MEDIUM|LOW","headline":"","comment_body":"","materiality":"current_impact|future_condition_only|no_user_impact|unknown","current_impact":"","counterfactual_trigger":null,"falsifiability":"falsifiable|not_falsifiable|unknown","falsifiable_condition":null,"expected_observable":null,"uncertainty":"","severity_rationale":""}}]}
 `
 
 // Subset is the packet narrowed to what these findings cite plus the shared

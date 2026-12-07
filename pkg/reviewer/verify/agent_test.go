@@ -277,6 +277,41 @@ func TestApplyAgent_ShowsAStatedIntentMediumWhenDemotionIsOff(t *testing.T) {
 	}
 }
 
+func TestConfirmStatedIntent_KeepsTheKindOnlyWhenTheQuoteIsInThePRTextOrACitedFile(t *testing.T) {
+	head := t.TempDir()
+	if err := os.WriteFile(filepath.Join(head, "a.go"), []byte("package a\n\n// The early return is deliberate: nil callers\n// are audited upstream.\nfunc f() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	decision := func(key, quote, cites string) string {
+		return `{"key":"` + key + `","decision":"keep","worth_posting":false,"value_kind":"stated_intent","value_reason":"stated","intent_quote":` + quote + `,"cites":[` + cites + `],"reason":"r"}`
+	}
+	reply := `{"decisions":[` + strings.Join([]string{
+		decision("F1", `"The click handler lands in a **follow-up**"`, ``),
+		decision("F2", `"nil callers are audited upstream"`, `"a.go:3-4"`),
+		decision("F3", `"the author clearly wanted this"`, `"a.go:3-4"`),
+		decision("F4", `null`, ``),
+		decision("F5", `"follow-up"`, ``),
+	}, ",") + `]}`
+	got, err := ResolveAgentReply(reply, head, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ConfirmStatedIntent(got, "Add the checkbox\n\nThe click handler lands in a\nfollow-up PR.")
+	want := []string{ValueStatedIntent, ValueStatedIntent, "", "", ""}
+	for i, d := range got {
+		if d.ValueKind != want[i] {
+			t.Errorf("%s: kind %q, want %q (quote %q)", d.Key, d.ValueKind, want[i], d.IntentQuote)
+		}
+	}
+
+	medium := types.LineComment{FilePath: "a.go", LineNumber: 1, Importance: "MEDIUM", CommentBody: "x", FindingContract: validContract()}
+	c, _ := ApplyAgent(medium, got[2])
+	c.Verification.Applied = true
+	if c.Verification.Suppresses() || c.Importance != "LOW" || c.Verification.DemotedFrom != "MEDIUM" {
+		t.Errorf("an unconfirmed stated intent: importance %q verification %+v, want a LOW note", c.Importance, c.Verification)
+	}
+}
+
 func TestResolveAgentReply_ReadsTheValueKind(t *testing.T) {
 	reply := `{"decisions":[
 		{"key":"F1","decision":"keep","worth_posting":false,"value_reason":"the description defers it","value_kind":"Stated-Intent","cites":[],"reason":"r"},
@@ -295,7 +330,7 @@ func TestResolveAgentReply_ReadsTheValueKind(t *testing.T) {
 func TestAgentPrompt_AsksForTheValueKind(t *testing.T) {
 	pkt, findings := fixture()
 	prompt := AgentPrompt(pkt, findings, "/base")
-	for _, want := range []string{`"value_kind":null`, "[stated_intent]", "deferred to later work"} {
+	for _, want := range []string{`"value_kind":null`, `"intent_quote":null`, "[stated_intent]", "deferred to later work", `copy its words into "intent_quote", verbatim`} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt lacks %q", want)
 		}
