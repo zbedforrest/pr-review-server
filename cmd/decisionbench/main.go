@@ -8,6 +8,8 @@
 // the behavior and should be settled as a verdict) and "duplicate" (new,
 // earlier; label true when the new comment repeats one of the earlier ones).
 // A case's "set" names the group its numbers are reported under.
+// The reply task calls the reader directly, without the scan's four second
+// cap or its length cut.
 package main
 
 import (

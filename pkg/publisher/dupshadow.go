@@ -130,7 +130,8 @@ func writeShadowComment(out *bytes.Buffer, file, text string) {
 }
 
 // shadowDuplicates logs, off the publish path, the inline comments this round
-// posts that Jev reads as duplicates. It changes nothing that is posted.
+// selected to post that Jev reads as duplicates. It runs before the post, so
+// a round that then fails still logs. It changes nothing that is posted.
 func (p *Publisher) shadowDuplicates(r Round, inline []payload.Finding, rows map[string]*db.PublishedFinding) {
 	earlier := earlierComments(rows, r.External)
 	if p.DuplicateShadow == nil || len(inline) == 0 || len(earlier) == 0 {
@@ -141,10 +142,10 @@ func (p *Publisher) shadowDuplicates(r Round, inline []payload.Finding, rows map
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), duplicateShadowTimeout)
 		defer cancel()
-		found, _ := DuplicateShadow(ctx, p.DuplicateShadow, posting, earlier)
+		found, failed := DuplicateShadow(ctx, p.DuplicateShadow, posting, earlier)
 		for _, d := range found {
-			log.Printf("[JEV-SHADOW] %s: posted finding %s restates %s comment %d (%.2f)", where, d.FindingID, d.Source, d.CommentID, d.Score)
+			log.Printf("[JEV-SHADOW] %s: selected finding %s restates %s comment %d (%.2f)", where, d.FindingID, d.Source, d.CommentID, d.Score)
 		}
-		log.Printf("[JEV-SHADOW] %s: %d inline posted, %d read as duplicates of %d earlier comments", where, len(posting), len(found), len(earlier))
+		log.Printf("[JEV-SHADOW] %s: %d inline selected, %d read as duplicates of %d earlier comments, %d reads failed", where, len(posting), len(found), len(earlier), failed)
 	}()
 }
