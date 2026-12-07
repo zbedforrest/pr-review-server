@@ -263,6 +263,20 @@ func TestApplyAgent_HidesAMediumArguingAgainstStatedIntentInsteadOfPostingItAsAN
 	}
 }
 
+func TestApplyAgent_ShowsAStatedIntentMediumWhenDemotionIsOff(t *testing.T) {
+	prev := DemoteMediumNotWorth
+	DemoteMediumNotWorth = false
+	t.Cleanup(func() { DemoteMediumNotWorth = prev })
+	no := false
+	medium := types.LineComment{FilePath: "a.go", LineNumber: 1, Importance: "MEDIUM", CommentBody: "Clicking the checkbox does nothing.", FindingContract: validContract()}
+	c, valid := ApplyAgent(medium, AgentDecision{Key: "F1", Decision: "keep", Reason: "r", WorthPosting: &no, ValueKind: ValueStatedIntent,
+		ValueReason: "The PR description says the click handler lands in a follow-up."})
+	c.Verification.Applied = true
+	if !valid || c.Verification.Suppresses() || c.Importance != "MEDIUM" || c.Verification.DemotedFrom != "" {
+		t.Fatalf("importance %q verification %+v, want a shown MEDIUM", c.Importance, c.Verification)
+	}
+}
+
 func TestResolveAgentReply_ReadsTheValueKind(t *testing.T) {
 	reply := `{"decisions":[
 		{"key":"F1","decision":"keep","worth_posting":false,"value_reason":"the description defers it","value_kind":"Stated-Intent","cites":[],"reason":"r"},

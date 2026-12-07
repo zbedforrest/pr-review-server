@@ -240,7 +240,7 @@ func ApplyAgent(c types.LineComment, d AgentDecision) (types.LineComment, bool) 
 	v.ValueKind = d.ValueKind
 	critical := strings.EqualFold(strings.TrimSpace(c.Importance), "CRITICAL") || strings.EqualFold(strings.TrimSpace(out.Importance), "CRITICAL")
 	low := strings.EqualFold(strings.TrimSpace(out.Importance), "LOW") && strings.EqualFold(strings.TrimSpace(c.Importance), "LOW")
-	intent := HoldStatedIntentNotes && d.ValueKind == ValueStatedIntent && !critical
+	intent := DemoteMediumNotWorth && HoldStatedIntentNotes && d.ValueKind == ValueStatedIntent && !critical
 	standing := v.Status == types.VerifyKeep || v.Status == types.VerifyRevise || v.Status == types.VerifyUnavailable
 	v.LowValue = (low || intent) && standing
 	if DemoteMediumNotWorth && !v.LowValue && standing && strings.EqualFold(strings.TrimSpace(out.Importance), "MEDIUM") && !critical {
@@ -257,7 +257,8 @@ var DemoteMediumNotWorth = true
 
 // HoldStatedIntentNotes hides a MEDIUM the agent judged not worth posting
 // on stated intent instead of lowering it to a note
-// (VERIFY_HOLD_STATED_INTENT); set from config in poller.New.
+// (VERIFY_HOLD_STATED_INTENT); set from config in poller.New. It refines
+// the demotion, so it does nothing while DemoteMediumNotWorth is off.
 var HoldStatedIntentNotes = true
 
 // EstimateAgentTokens approximates the escalation prompts for these
