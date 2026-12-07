@@ -277,8 +277,12 @@ func (p *Poller) replyResponder() publisher.Responder {
 		for _, e := range out.Cited {
 			cited = append(cited, publisher.EvidenceRef{File: e.File, Line: e.Line})
 		}
-		log.Printf("[REPLY %s/%s#%d] decision=%s react=%t cited=%d unresolved=%d turns=%d ms=%d model=%s",
-			req.Owner, req.Repo, req.Number, out.Decision, out.React, len(out.Cited), len(out.Unresolved), out.AssistantTurns, out.DurationMS, out.ServedModel)
+		reportsFix := "unsaid"
+		if out.ReportsFix != nil {
+			reportsFix = strconv.FormatBool(*out.ReportsFix)
+		}
+		log.Printf("[REPLY %s/%s#%d] decision=%s react=%t reports_fix=%s cited=%d unresolved=%d turns=%d ms=%d model=%s",
+			req.Owner, req.Repo, req.Number, out.Decision, out.React, reportsFix, len(out.Cited), len(out.Unresolved), out.AssistantTurns, out.DurationMS, out.ServedModel)
 		return publisher.ReplyDecision{Decision: out.Decision, Reply: out.Reply, Cited: cited, React: out.React, Model: out.ServedModel, DurationMS: out.DurationMS, ReportsFix: out.ReportsFix}, nil
 	}
 }
