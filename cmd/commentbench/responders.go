@@ -97,7 +97,7 @@ func liveResponder(cfg service.AgentConfig) func(*Case, *Run) publisher.Responde
 			for _, e := range out.Cited {
 				cited = append(cited, publisher.EvidenceRef{File: e.File, Line: e.Line})
 			}
-			return publisher.ReplyDecision{Decision: out.Decision, Reply: out.Reply, Cited: cited, React: out.React, Model: out.ServedModel, DurationMS: out.DurationMS}, nil
+			return publisher.ReplyDecision{Decision: out.Decision, Reply: out.Reply, Cited: cited, React: out.React, Model: out.ServedModel, DurationMS: out.DurationMS, ReportsFix: out.ReportsFix}, nil
 		}
 	}
 }

@@ -534,6 +534,9 @@ type ReplyDecisionRecord struct {
 	React      bool
 	Note       string
 	DeferredTo string
+	// Class, when set, replaces the class the reply was recorded under: the
+	// model read the author's words, the scan only matched their opening.
+	Class string
 }
 
 // PublishedReplyTarget is a PR with inline comments PRism owns, keyed by the
