@@ -64,9 +64,10 @@ const ValueStatedIntent = "stated_intent"
 
 var valueKinds = map[string]bool{"speculation": true, "nitpick": true, ValueStatedIntent: true, "handled_elsewhere": true, "duplicate": true, "not_this_pr": true}
 
-// valueKind normalizes the agent's kind; one outside the list is dropped.
+// valueKind normalizes the agent's kind, brackets included since the prompt
+// shows them; one outside the list is dropped.
 func valueKind(raw string) string {
-	k := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(raw)), "-", "_")
+	k := strings.ReplaceAll(strings.ToLower(strings.Trim(strings.TrimSpace(raw), "[] ")), "-", "_")
 	if valueKinds[k] {
 		return k
 	}

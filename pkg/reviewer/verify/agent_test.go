@@ -281,13 +281,14 @@ func TestResolveAgentReply_ReadsTheValueKind(t *testing.T) {
 	reply := `{"decisions":[
 		{"key":"F1","decision":"keep","worth_posting":false,"value_reason":"the description defers it","value_kind":"Stated-Intent","cites":[],"reason":"r"},
 		{"key":"F2","decision":"keep","worth_posting":false,"value_reason":"style only","value_kind":"whatever","cites":[],"reason":"r"},
-		{"key":"F3","decision":"keep","worth_posting":false,"value_reason":"style only","cites":[],"reason":"r"}]}`
+		{"key":"F3","decision":"keep","worth_posting":false,"value_reason":"style only","cites":[],"reason":"r"},
+		{"key":"F4","decision":"keep","worth_posting":false,"value_reason":"the description defers it","value_kind":"[stated_intent]","cites":[],"reason":"r"}]}`
 	got, err := ResolveAgentReply(reply, t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got[0].ValueKind != ValueStatedIntent || got[1].ValueKind != "" || got[2].ValueKind != "" {
-		t.Fatalf("kinds = %q %q %q", got[0].ValueKind, got[1].ValueKind, got[2].ValueKind)
+	if got[0].ValueKind != ValueStatedIntent || got[1].ValueKind != "" || got[2].ValueKind != "" || got[3].ValueKind != ValueStatedIntent {
+		t.Fatalf("kinds = %q %q %q %q", got[0].ValueKind, got[1].ValueKind, got[2].ValueKind, got[3].ValueKind)
 	}
 }
 
