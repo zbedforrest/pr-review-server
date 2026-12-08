@@ -29,19 +29,21 @@ export function ReviewQualityPanel() {
   const [days, setDays] = useState(90);
   const [kind, setKind] = useState('all');
   const [hovered, setHovered] = useState<number | null>(null);
-  const [end] = useState(() => Date.now());
-  const { data, isLoading, isError } = useReviewQuality(days);
+  const { data, isLoading, isError, dataUpdatedAt } = useReviewQuality(days);
 
   if (isError) return null;
 
   const buckets = data ? weeklyBuckets(data.days, kind) : [];
-  const start = end - days * DAY_MS;
+  const end = dataUpdatedAt;
+  const start = Math.min(end - days * DAY_MS, buckets.length ? dayToMs(buckets[0].start) : end);
   const x = (ms: number) =>
     PAD.left + ((Math.max(ms, start) - start) / (end - start)) * (W - PAD.left - PAD.right);
   const y = (v: number) => PAD.top + (1 - v / 100) * (H - PAD.top - PAD.bottom);
   const bx = (b: QualityBucket) => x(dayToMs(b.start));
+  const follows = (i: number) => i > 0 && dayToMs(buckets[i].start) - dayToMs(buckets[i - 1].start) === 7 * DAY_MS;
   const line = (get: (b: QualityBucket) => number) =>
-    buckets.map((b, i) => `${i ? 'L' : 'M'}${bx(b).toFixed(1)},${y(get(b)).toFixed(1)}`).join(' ');
+    buckets.map((b, i) => `${follows(i) ? 'L' : 'M'}${bx(b).toFixed(1)},${y(get(b)).toFixed(1)}`).join(' ');
+  const hitWidth = Math.min(28, (7 * DAY_MS * (W - PAD.left - PAD.right)) / (end - start));
   const total = buckets.reduce((n, b) => n + b.total, 0);
   const good = buckets.reduce((n, b) => n + b.good, 0);
   const bad = buckets.reduce((n, b) => n + b.bad, 0);
@@ -133,9 +135,9 @@ export function ReviewQualityPanel() {
                 <circle className="review-quality__dot review-quality__dot--bad" cx={bx(b)} cy={y(b.badPct)} r={hovered === i ? 6 : 4} />
                 <rect
                   className="review-quality__hit"
-                  x={bx(b) - 14}
+                  x={bx(b) - hitWidth / 2}
                   y={PAD.top}
-                  width={28}
+                  width={hitWidth}
                   height={H - PAD.top - PAD.bottom}
                   tabIndex={0}
                   aria-label={describe(b)}
