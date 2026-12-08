@@ -78,7 +78,8 @@ const (
 // LowValue marks a finding that was LOW before verification and that the
 // agent judged not worth posting (true but not actionable); it keeps the
 // note off GitHub like a hold, with ValueReason saying why. A MEDIUM judged
-// the same way is lowered to LOW instead, with DemotedFrom set. Phase is 2 when the escalation agent made the decision. Proposed is the
+// the same way is lowered to LOW instead, with DemotedFrom set, unless
+// ValueKind is stated_intent, which sets LowValue on it too. Phase is 2 when the escalation agent made the decision. Proposed is the
 // model's decision when policy recorded a different
 // Status (an invalid decision, or a hold or drop on a CRITICAL). Cites are
 // evidence references: packet item ids (P3) from the one-call check, or
@@ -97,6 +98,10 @@ type Verification struct {
 	PriorComment string   `json:"prior_comment,omitempty"`
 	LowValue     bool     `json:"low_value,omitempty"`
 	ValueReason  string   `json:"value_reason,omitempty"`
+	ValueKind    string   `json:"value_kind,omitempty"`
+	// IntentQuote is the statement a stated-intent hold rests on, as found in
+	// the pull request text or a cited file.
+	IntentQuote string `json:"intent_quote,omitempty"`
 	// Gate is the pre-publish quality gate's grade (GOOD, OK or BAD) on the
 	// finding as it would post; GateApplied is false in shadow mode. A BAD
 	// grade keeps the finding off GitHub, except that a CRITICAL is posted as

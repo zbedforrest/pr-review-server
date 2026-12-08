@@ -152,6 +152,9 @@ func RunAgentVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 	if err != nil {
 		return spent, err
 	}
+	if keys := verify.ConfirmStatedIntent(decisions, in.Packet.PRText()); len(keys) > 0 {
+		log.Printf("[VERIFY %s/%s#%d] stated intent not confirmed by a quote for %s: posting as notes", in.Owner, in.Repo, in.PRNumber, strings.Join(keys, ","))
+	}
 	succeeded = true
 	out := &VerifyAgentResult{
 		Decisions: decisions, RequestedModel: runtime.model, AssistantTurns: parsed.assistantTurns,

@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"pr-review-server/pkg/jev"
 )
 
 // ProviderJev scores pull requests with TypeSafe's Jev decision model through
@@ -269,7 +270,7 @@ func (j JevScorer) ask(ctx context.Context, s Snapshot, chunk []jevConcern, read
 	if readiness {
 		questions["readiness"] = map[string]any{"type": "score", "instructions": "Given `pull_request` and the review `concerns`, how ready is this pull request for a human to approve now?", "criteria": []string{"Not ready: blocking problems remain", "Needs significant work before approval", "Needs minor follow-ups but could be approved with notes", "Ready: only trivial or no remaining concerns", "Clearly ready: verified clean"}}
 	}
-	state := scrubSecrets(map[string]any{"pull_request": prSummary(s), "concerns": concerns})
+	state := jev.Scrub(map[string]any{"pull_request": prSummary(s), "concerns": concerns})
 	if state == nil {
 		return nil, fmt.Errorf("could not prepare Jev state")
 	}
@@ -402,56 +403,6 @@ func scoreSummary(s Score) string {
 		parts = append(parts, "Top risks: "+strings.Join(top, "; ")+".")
 	}
 	return strings.Join(parts, " ")
-}
-
-var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`),
-	regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`),
-	regexp.MustCompile(`\b(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}\b`),
-	regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}\b`),
-	regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}\b`),
-	regexp.MustCompile(`(?i)\b(password|passwd|secret|api[_-]?key|token)\b(\s*[:=]\s*)["']?[^\s"']{8,}`),
-}
-
-// scrubSecrets redacts credential-shaped strings in every string value
-// before any text leaves the server; Jev's approval forbids submitting
-// credentials.
-func scrubSecrets(v any) any {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil
-	}
-	var generic any
-	if json.Unmarshal(b, &generic) != nil {
-		return nil
-	}
-	return scrubValue(generic)
-}
-
-func scrubValue(v any) any {
-	switch t := v.(type) {
-	case string:
-		for _, p := range secretPatterns {
-			t = p.ReplaceAllStringFunc(t, func(m string) string {
-				if sub := p.FindStringSubmatch(m); len(sub) == 4 {
-					return sub[1] + sub[2] + "[redacted]"
-				}
-				return "[redacted]"
-			})
-		}
-		return t
-	case map[string]any:
-		for k, x := range t {
-			t[k] = scrubValue(x)
-		}
-		return t
-	case []any:
-		for i, x := range t {
-			t[i] = scrubValue(x)
-		}
-		return t
-	}
-	return v
 }
 
 func clip(text string, n int) string {

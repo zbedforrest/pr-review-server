@@ -125,7 +125,10 @@ type Config struct {
 	VerifyPacketCall bool
 	// VerifyDemoteMedium posts a MEDIUM the verify agent judged not worth
 	// posting as a LOW note (default on).
-	VerifyDemoteMedium      bool
+	VerifyDemoteMedium bool
+	// VerifyHoldStatedIntent hides such a MEDIUM instead when the agent's
+	// ground is intent the PR already states (default on).
+	VerifyHoldStatedIntent  bool
 	VerifyAgentBackend      string
 	VerifyAgentModel        string
 	VerifyAgentWallClockSec int
@@ -172,9 +175,16 @@ type Config struct {
 	// ReplyVerdictFastPath settles an author's "intentional" / "won't fix"
 	// reply with a reaction and a dismissed finding instead of a model reply.
 	ReplyVerdictFastPath bool // REPLY_VERDICT_FAST_PATH, default on
-	ReplyWallClockSec    int
-	ReplyMaxTurns        int
-	ReplyMaxConcurrent   int
+	// ReplyJevVerdicts has the Jev decision model read replies the verdict
+	// rules miss, so a stand worded in prose is settled the same way.
+	ReplyJevVerdicts bool // REPLY_JEV_VERDICTS, default off; needs OPENROUTER_API_KEY
+	// PublishJevDuplicateShadow has Jev read each inline comment a round posts
+	// against the comments already on the pull request and logs the ones it
+	// takes for duplicates. Nothing posted changes.
+	PublishJevDuplicateShadow bool // PUBLISH_JEV_DUPLICATE_SHADOW, default off; needs OPENROUTER_API_KEY
+	ReplyWallClockSec         int
+	ReplyMaxTurns             int
+	ReplyMaxConcurrent        int
 	// MentionHandle is the App login authors mention to request a review
 	// ("@<handle> review"); empty disables mention triggers.
 	MentionHandle string
@@ -485,6 +495,7 @@ func Load() *Config {
 		VerifyEscalate:              getEnvBoolOrDefault("VERIFY_ESCALATE", true),
 		VerifyPacketCall:            getEnvBoolOrDefault("VERIFY_PACKET_CALL", false),
 		VerifyDemoteMedium:          getEnvBoolOrDefault("VERIFY_DEMOTE_MEDIUM", true),
+		VerifyHoldStatedIntent:      getEnvBoolOrDefault("VERIFY_HOLD_STATED_INTENT", true),
 		VerifyAgentBackend:          os.Getenv("VERIFY_AGENT_BACKEND"),
 		VerifyAgentModel:            os.Getenv("VERIFY_AGENT_MODEL"),
 		VerifyAgentWallClockSec:     getPositiveEnvIntOrDefault("VERIFY_AGENT_WALL_CLOCK_SEC", 420),
@@ -516,6 +527,8 @@ func Load() *Config {
 		ReplyMaxConcurrent:          getPositiveEnvIntOrDefault("REPLY_MAX_CONCURRENT", 2),
 		ReplyPolicyV2:               !strings.EqualFold(strings.TrimSpace(os.Getenv("REPLY_POLICY_V2")), "false"),
 		ReplyVerdictFastPath:        !strings.EqualFold(strings.TrimSpace(os.Getenv("REPLY_VERDICT_FAST_PATH")), "false"),
+		ReplyJevVerdicts:            strings.EqualFold(strings.TrimSpace(os.Getenv("REPLY_JEV_VERDICTS")), "true"),
+		PublishJevDuplicateShadow:   strings.EqualFold(strings.TrimSpace(os.Getenv("PUBLISH_JEV_DUPLICATE_SHADOW")), "true"),
 		MentionHandle:               strings.TrimSpace(getEnvOrDefaultAllowEmpty("MENTION_HANDLE", "prism-pr-review-server")),
 		MentionPublishDrafts:        strings.EqualFold(strings.TrimSpace(os.Getenv("MENTION_PUBLISH_DRAFTS")), "true"),
 		DisableSettleFooter:         strings.EqualFold(strings.TrimSpace(os.Getenv("PUBLISH_SETTLE_FOOTER")), "false"),

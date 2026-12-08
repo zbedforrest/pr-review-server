@@ -257,6 +257,9 @@ func (f *fakeReplyLedger) SetPublishedReplyDecision(_, _ string, _ int, authorCo
 			f.rows[i].Decision, f.rows[i].ReplyBody, f.rows[i].Cited, f.rows[i].Model = d.Decision, d.ReplyBody, d.Cited, d.Model
 			f.rows[i].DecisionHead, f.rows[i].DecisionThread, f.rows[i].DecisionReact = d.Head, d.Thread, d.React
 			f.rows[i].Note, f.rows[i].DeferredTo = d.Note, d.DeferredTo
+			if d.Class != "" {
+				f.rows[i].Class = d.Class
+			}
 		}
 	}
 	return nil
@@ -1264,6 +1267,94 @@ func TestReplyReactor_AcceptedAndDeferredResolutionsAreNotRebutted(t *testing.T)
 	rep, _ := r.Run(context.Background())
 	if len(gh.posted) != 0 || len(gh.reactions) != 1 || rep.Reacted != 1 || ledger.rows[0].Class != "resolution" || ledger.rows[0].DeferredTo != "XO-291" {
 		t.Fatalf("posted=%v reactions=%v rep=%+v row=%+v", gh.posted, gh.reactions, rep, ledger.rows[0])
+	}
+}
+
+func TestClassAsReadFollowsTheModelOnlyBetweenPushbackAndFixClaims(t *testing.T) {
+	yes, no := true, false
+	cases := []struct {
+		scanned    ReplyClass
+		reportsFix *bool
+		want       ReplyClass
+	}{
+		{ReplyPushback, &yes, ReplyResolution},
+		{ReplyPushback, &no, ReplyPushback},
+		{ReplyPushback, nil, ReplyPushback},
+		{ReplyResolution, &no, ReplyPushback},
+		{ReplyResolution, &yes, ReplyResolution},
+		{ReplyResolution, nil, ReplyResolution},
+		{ReplyQuestion, &yes, ReplyQuestion},
+		{ReplyVerdict, &yes, ReplyVerdict},
+		{ReplyOther, &no, ReplyOther},
+	}
+	for _, c := range cases {
+		if got := classAsRead(c.scanned, c.reportsFix); got != c.want {
+			t.Errorf("classAsRead(%s, %v) = %s, want %s", c.scanned, c.reportsFix, got, c.want)
+		}
+	}
+}
+
+func TestReplyReactor_AFixReportedInProseIsRecordedAndSettledAsAFix(t *testing.T) {
+	yes := true
+	var got ReplyRequest
+	r, gh, ledger := respondFixture(ReplyModeRespond, func(_ context.Context, req ReplyRequest) (ReplyDecision, error) {
+		got = req
+		return ReplyDecision{Decision: DecisionConcede, Reply: "Fixed at a.go:12, covered by TestCloseWhileModalOpen.", Cited: []EvidenceRef{{File: "a.go", Line: 12}}, React: true, ReportsFix: &yes}, nil
+	})
+	gh.threads["acme/example#7"][1].Body = "The close handler returns early while the modal is open now, and the new test covers it."
+	rep, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Reply.Class != ReplyPushback || rep.Responded != 1 || len(gh.posted) != 1 || len(gh.reactions) != 1 {
+		t.Fatalf("the scan reads prose as pushback and hands it to the model: req=%+v rep=%+v", got.Reply, rep)
+	}
+	if ledger.rows[0].Class != "resolution" {
+		t.Fatalf("the ledger carries the class the model read: %+v", ledger.rows[0])
+	}
+	if !strings.HasPrefix(gh.posted[0], "Fixed at a.go:12, covered by TestCloseWhileModalOpen.\n") {
+		t.Fatalf("the short confirmation is posted as written: %q", gh.posted[0])
+	}
+	if ledger.states["a.go:1:abc"] != db.PublishedStateFixed || len(ledger.settled) != 0 {
+		t.Fatalf("a confirmed fix is fixed, not a stand the author took: states=%v settled=%+v", ledger.states, ledger.settled)
+	}
+}
+
+func TestReplyReactor_AStandThatOpensLikeAFixClaimIsRecordedAsPushback(t *testing.T) {
+	no := false
+	r, gh, ledger := respondFixture(ReplyModeRespond, func(_ context.Context, req ReplyRequest) (ReplyDecision, error) {
+		if req.Reply.Class != ReplyResolution {
+			t.Errorf("the scan reads the opener as a fix claim: %+v", req.Reply)
+		}
+		return ReplyDecision{Decision: DecisionConcede, Reply: "Keeping the early return is your call; a.go:12 skips the audit line for a nil caller.", Cited: []EvidenceRef{{File: "a.go", Line: 12}}, React: true, ReportsFix: &no}, nil
+	})
+	gh.threads["acme/example#7"][1].Body = "Good catch on the nil caller, but the early return is what we want here and it stays."
+	if _, err := r.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(gh.posted) != 1 || ledger.rows[0].Class != "pushback" || ledger.states["a.go:1:abc"] != db.PublishedStateDismissed || len(ledger.settled) != 1 {
+		t.Fatalf("a conceded stand dismisses the finding and is remembered: row=%+v states=%v settled=%+v", ledger.rows[0], ledger.states, ledger.settled)
+	}
+}
+
+func TestReplyReactor_AResumedStepSettlesByTheRecordedClass(t *testing.T) {
+	r, gh, ledger := respondFixture(ReplyModeRespond, func(_ context.Context, _ ReplyRequest) (ReplyDecision, error) {
+		t.Fatal("a posted reply is adopted without another model run")
+		return ReplyDecision{}, nil
+	})
+	gh.threads["acme/example#7"][1].Body = "The close handler returns early while the modal is open now, and the new test covers it."
+	gh.threads["acme/example#7"] = append(gh.threads["acme/example#7"], ThreadComment{
+		ID: 170, InReplyToID: 100, AuthorID: 1, Body: "Fixed at a.go:12.\n\n" + ReplyMarker(101), CreatedAt: time.Date(2026, 9, 9, 18, 0, 0, 0, time.UTC),
+	})
+	ledger.rows = []db.PublishedReply{{
+		RepoOwner: "acme", RepoName: "example", PRNumber: 7, RootCommentID: 100, AuthorCommentID: 101, Fingerprint: "a.go:1:abc", AuthorID: 42,
+		Class: "resolution", Action: ReplyActionPending, Decision: DecisionConcede, ReplyBody: "Fixed at a.go:12.", DecisionReact: true,
+	}}
+	if _, err := r.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if ledger.rows[0].ReplyCommentID != 170 || ledger.states["a.go:1:abc"] != db.PublishedStateFixed || len(ledger.settled) != 0 {
+		t.Fatalf("the crash between posting and recording still ends in a fix: row=%+v states=%v settled=%+v", ledger.rows[0], ledger.states, ledger.settled)
 	}
 }
 

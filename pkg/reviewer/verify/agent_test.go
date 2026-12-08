@@ -198,6 +198,145 @@ func TestApplyAgent_PostsAMediumJudgedNotWorthPostingAsALowNote(t *testing.T) {
 	}
 }
 
+func TestApplyAgent_HidesAMediumArguingAgainstStatedIntentInsteadOfPostingItAsANote(t *testing.T) {
+	no := false
+	medium := types.LineComment{FilePath: "a.go", LineNumber: 1, Importance: "MEDIUM", CommentBody: "Clicking the checkbox does nothing.", FindingContract: validContract()}
+	decide := func(kind string) AgentDecision {
+		return AgentDecision{Key: "F1", Decision: "keep", Reason: "r", WorthPosting: &no, ValueKind: kind,
+			ValueReason: "The PR description says the click handler lands in a follow-up."}
+	}
+	c, valid := ApplyAgent(medium, decide(ValueStatedIntent))
+	c.Verification.Applied = true
+	if !valid || !c.Verification.LowValue || !c.Verification.Suppresses() || c.Verification.ValueKind != ValueStatedIntent {
+		t.Fatalf("verification = %+v", c.Verification)
+	}
+	if c.Importance != "MEDIUM" || c.Verification.DemotedFrom != "" {
+		t.Fatalf("importance = %q demoted_from = %q, want an untouched MEDIUM", c.Importance, c.Verification.DemotedFrom)
+	}
+
+	for _, kind := range []string{"", "speculation", "not_this_pr", "duplicate"} {
+		c, _ := ApplyAgent(medium, decide(kind))
+		c.Verification.Applied = true
+		if c.Verification.Suppresses() || c.Importance != "LOW" || c.Verification.DemotedFrom != "MEDIUM" {
+			t.Errorf("kind %q: importance %q verification %+v, want a LOW note", kind, c.Importance, c.Verification)
+		}
+	}
+
+	revised := decide(ValueStatedIntent)
+	revised.Decision, revised.Cites = "revise", []AgentCite{{File: "a.go", Start: 1, End: 1}}
+	revised.Revised = &Revision{LineNumber: 1, Importance: "LOW", Headline: "h", CommentBody: "smaller", Materiality: "no_user_impact", CurrentImpact: "none", Falsifiability: "not_falsifiable", Uncertainty: "u", SeverityRationale: "s"}
+	c, _ = ApplyAgent(medium, revised)
+	c.Verification.Applied = true
+	if c.Verification.Status != types.VerifyRevise || !c.Verification.Suppresses() {
+		t.Errorf("a MEDIUM revised to LOW on stated intent: %+v", c.Verification)
+	}
+
+	critical := medium
+	critical.Importance = "CRITICAL"
+	c, _ = ApplyAgent(critical, decide(ValueStatedIntent))
+	c.Verification.Applied = true
+	if c.Verification.Suppresses() || c.Importance != "CRITICAL" {
+		t.Errorf("a CRITICAL was touched: importance %q verification %+v", c.Importance, c.Verification)
+	}
+
+	raised := revised
+	raised.Revised = &Revision{LineNumber: 1, Importance: "CRITICAL", Headline: "h", CommentBody: "worse", Materiality: "current_impact", CurrentImpact: "data loss", Falsifiability: "not_falsifiable", Uncertainty: "u", SeverityRationale: "s"}
+	c, _ = ApplyAgent(medium, raised)
+	c.Verification.Applied = true
+	if c.Verification.Suppresses() {
+		t.Errorf("a finding revised to %s was hidden: %+v", c.Importance, c.Verification)
+	}
+
+	hold := decide(ValueStatedIntent)
+	hold.Decision = "drop"
+	if c, valid := ApplyAgent(medium, hold); valid || c.Verification.LowValue {
+		t.Errorf("an invalid decision hid the finding: %+v", c.Verification)
+	}
+
+	prev := HoldStatedIntentNotes
+	HoldStatedIntentNotes = false
+	t.Cleanup(func() { HoldStatedIntentNotes = prev })
+	c, _ = ApplyAgent(medium, decide(ValueStatedIntent))
+	c.Verification.Applied = true
+	if c.Verification.Suppresses() || c.Importance != "LOW" || c.Verification.DemotedFrom != "MEDIUM" {
+		t.Errorf("with the hold off: importance %q verification %+v, want a LOW note", c.Importance, c.Verification)
+	}
+}
+
+func TestApplyAgent_ShowsAStatedIntentMediumWhenDemotionIsOff(t *testing.T) {
+	prev := DemoteMediumNotWorth
+	DemoteMediumNotWorth = false
+	t.Cleanup(func() { DemoteMediumNotWorth = prev })
+	no := false
+	medium := types.LineComment{FilePath: "a.go", LineNumber: 1, Importance: "MEDIUM", CommentBody: "Clicking the checkbox does nothing.", FindingContract: validContract()}
+	c, valid := ApplyAgent(medium, AgentDecision{Key: "F1", Decision: "keep", Reason: "r", WorthPosting: &no, ValueKind: ValueStatedIntent,
+		ValueReason: "The PR description says the click handler lands in a follow-up."})
+	c.Verification.Applied = true
+	if !valid || c.Verification.Suppresses() || c.Importance != "MEDIUM" || c.Verification.DemotedFrom != "" {
+		t.Fatalf("importance %q verification %+v, want a shown MEDIUM", c.Importance, c.Verification)
+	}
+}
+
+func TestConfirmStatedIntent_KeepsTheKindOnlyWhenTheQuoteIsInThePRTextOrACitedFile(t *testing.T) {
+	head := t.TempDir()
+	if err := os.WriteFile(filepath.Join(head, "a.go"), []byte("package a\n\n// The early return is deliberate: nil callers\n// are audited upstream.\nfunc f() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	decision := func(key, quote, cites string) string {
+		return `{"key":"` + key + `","decision":"keep","worth_posting":false,"value_kind":"stated_intent","value_reason":"stated","intent_quote":` + quote + `,"cites":[` + cites + `],"reason":"r"}`
+	}
+	reply := `{"decisions":[` + strings.Join([]string{
+		decision("F1", `"The click handler lands in a **follow-up**"`, ``),
+		decision("F2", `"nil callers are audited upstream"`, `"a.go:3-4"`),
+		decision("F3", `"the author clearly wanted this"`, `"a.go:3-4"`),
+		decision("F4", `null`, ``),
+		decision("F5", `"follow-up"`, ``),
+	}, ",") + `]}`
+	got, err := ResolveAgentReply(reply, head, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ConfirmStatedIntent(got, "Add the checkbox\n\nThe click handler lands in a\nfollow-up PR.")
+	want := []string{ValueStatedIntent, ValueStatedIntent, "", "", ""}
+	for i, d := range got {
+		if d.ValueKind != want[i] {
+			t.Errorf("%s: kind %q, want %q (quote %q)", d.Key, d.ValueKind, want[i], d.IntentQuote)
+		}
+	}
+
+	medium := types.LineComment{FilePath: "a.go", LineNumber: 1, Importance: "MEDIUM", CommentBody: "x", FindingContract: validContract()}
+	c, _ := ApplyAgent(medium, got[2])
+	c.Verification.Applied = true
+	if c.Verification.Suppresses() || c.Importance != "LOW" || c.Verification.DemotedFrom != "MEDIUM" {
+		t.Errorf("an unconfirmed stated intent: importance %q verification %+v, want a LOW note", c.Importance, c.Verification)
+	}
+}
+
+func TestResolveAgentReply_ReadsTheValueKind(t *testing.T) {
+	reply := `{"decisions":[
+		{"key":"F1","decision":"keep","worth_posting":false,"value_reason":"the description defers it","value_kind":"Stated-Intent","cites":[],"reason":"r"},
+		{"key":"F2","decision":"keep","worth_posting":false,"value_reason":"style only","value_kind":"whatever","cites":[],"reason":"r"},
+		{"key":"F3","decision":"keep","worth_posting":false,"value_reason":"style only","cites":[],"reason":"r"},
+		{"key":"F4","decision":"keep","worth_posting":false,"value_reason":"the description defers it","value_kind":"[stated_intent]","cites":[],"reason":"r"}]}`
+	got, err := ResolveAgentReply(reply, t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].ValueKind != ValueStatedIntent || got[1].ValueKind != "" || got[2].ValueKind != "" || got[3].ValueKind != ValueStatedIntent {
+		t.Fatalf("kinds = %q %q %q %q", got[0].ValueKind, got[1].ValueKind, got[2].ValueKind, got[3].ValueKind)
+	}
+}
+
+func TestAgentPrompt_AsksForTheValueKind(t *testing.T) {
+	pkt, findings := fixture()
+	prompt := AgentPrompt(pkt, findings, "/base")
+	for _, want := range []string{`"value_kind":null`, `"intent_quote":null`, "[stated_intent]", "deferred to later work", `copy its words into "intent_quote", verbatim`} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt lacks %q", want)
+		}
+	}
+}
+
 func TestApplyAgent_KeepsSeverityWhenDemotionIsOffOrTheFindingIsWorthPosting(t *testing.T) {
 	no, yes := false, true
 	medium := types.LineComment{FilePath: "a.go", LineNumber: 1, Importance: "MEDIUM", CommentBody: "x"}

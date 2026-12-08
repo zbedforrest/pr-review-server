@@ -284,3 +284,34 @@ func TestCapLoneRunCriticalsDowngradesEveryCriticalButTheSummary(t *testing.T) {
 		t.Fatalf("importances = %q %q %q %q", comments[0].Importance, comments[1].Importance, comments[2].Importance, comments[3].Importance)
 	}
 }
+
+func TestEnsembleFallbackRunsUnderTheRequestedWallClock(t *testing.T) {
+	orig := ensembleRelaunchWindow
+	ensembleRelaunchWindow = time.Nanosecond
+	t.Cleanup(func() { ensembleRelaunchWindow = orig })
+	boom := fakeRun{delay: time.Millisecond, err: errors.New("wall_clock_timeout")}
+	withFakeRuns(t, map[int]fakeRun{1: boom, 2: boom, 3: boom, 4: boom, 5: boom})
+	var fallback service.AgentConfig
+	origFallback := runFallbackAgent
+	runFallbackAgent = func(_ context.Context, cfg service.AgentConfig, _ service.Spawner, _, _, _ string, _ int, _ string, _ []types.LineComment) (*service.AgentReview, error) {
+		fallback = cfg
+		return &service.AgentReview{}, nil
+	}
+	t.Cleanup(func() { runFallbackAgent = origFallback })
+
+	p := testPoller()
+	execution := &reviewExecution{Job: requestedLiteJob(t, "run-51000000000000000000000000000016", 1, 3)}
+	base := p.agentConfigForExecution(execution, "tok")
+	if _, err := p.runEnsembleStage(context.Background(), execution, base, &service.ReviewResult{}); err != nil {
+		t.Fatal(err)
+	}
+	if execution.Ensemble == nil || execution.Ensemble.Fallback != runconfig.ProfileLiteClassic {
+		t.Fatalf("the run did not fall back: %+v", execution.Ensemble)
+	}
+	if fallback.WallClock != time.Second || fallback.CappedDiffWallClock != 0 || fallback.SizeWallClock != nil {
+		t.Errorf("fallback wall clock %s (capped diff %s, sized %t), want the requested 1s alone", fallback.WallClock, fallback.CappedDiffWallClock, fallback.SizeWallClock != nil)
+	}
+	if fallback.MaxTurns != 3 {
+		t.Errorf("fallback max turns %d, want the requested 3", fallback.MaxTurns)
+	}
+}

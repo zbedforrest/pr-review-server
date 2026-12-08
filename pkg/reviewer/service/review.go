@@ -175,8 +175,10 @@ type ReviewResult struct {
 	PRTitle  string
 	// Checks is the required-check ledger from the agent stage, rendered in
 	// the report's review details; zero when the feature is off.
-	Checks               RequiredCheckTelemetry
-	BaseRef              string // the PR's base branch; "" when unknown
+	Checks  RequiredCheckTelemetry
+	BaseRef string // the PR's base branch; "" when unknown
+	// Merged is whether the PR had merged when its inputs were fetched.
+	Merged               bool
 	Prompt               string
 	PromptTokenCount     int32
 	CandidatesTokenCount int32
@@ -223,7 +225,7 @@ func (s *Service) FetchPRInputs(ctx context.Context, cfg PerformReviewConfig) (*
 	}
 	return &ReviewResult{
 		Diff: data.Diff, PRBody: data.PR.Body, PRTitle: data.PR.Title, BaseRef: data.PR.Base.Ref,
-		FileContents: data.FileContents,
+		Merged: !data.PR.MergedAt.IsZero(), FileContents: data.FileContents,
 	}, nil
 }
 
@@ -329,6 +331,7 @@ func (s *Service) PerformReviewWithContext(ctx context.Context, cfg PerformRevie
 		PRBody:               data.PR.Body,
 		PRTitle:              data.PR.Title,
 		BaseRef:              data.PR.Base.Ref,
+		Merged:               !data.PR.MergedAt.IsZero(),
 		Prompt:               fullPrompt,
 		PromptTokenCount:     execResult.PromptTokenCount,
 		CandidatesTokenCount: execResult.CandidatesTokenCount,

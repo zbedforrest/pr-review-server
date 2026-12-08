@@ -57,3 +57,29 @@ func TestReportShowsAnEmptySuggestionAsADeletion(t *testing.T) {
 
 	assert.Contains(t, report, `<div class="finding-suggestion-empty">Deletes the commented lines.</div>`)
 }
+
+func TestReportKeepsLongLinesInsideThePage(t *testing.T) {
+	report := reportWith(t, types.LineComment{FilePath: "a.md", LineNumber: 2, Importance: "MEDIUM",
+		CommentBody: "Row is short.\n\n```suggestion\n" + strings.Repeat("| lorem ipsum ", 80) + "|\n```"})
+
+	assert.True(t, strings.Contains(report, ".diff-table { display: table; table-layout: fixed; width: 100%;"), "diff table uses fixed layout")
+	assert.True(t, strings.Contains(report, "\n        pre { overflow-x: auto; }"), "code blocks scroll inside themselves")
+	assert.True(t, strings.Contains(report, ".container { max-width: 1200px; margin: 20px auto; overflow-wrap: anywhere; }"), "long tokens break anywhere in the report")
+	assert.True(t, strings.Contains(report, ".comment-counter-text { white-space: nowrap; }"), "the counter never breaks inside a word")
+	for _, selector := range []string{".fix-first-title-link", ".finding-location", ".finding-title"} {
+		rule := report[strings.Index(report, selector+" {"):]
+		assert.Contains(t, rule[:strings.Index(rule, "}")], "min-width: 0", selector)
+	}
+}
+
+func TestReportKeyHandlerIgnoresModifiersAndInputs(t *testing.T) {
+	report := reportWith(t, types.LineComment{FilePath: "a.go", LineNumber: 2, Importance: "MEDIUM", CommentBody: "Fix it."})
+
+	handler := report[strings.Index(report, "addEventListener('keydown'"):]
+	prevent := strings.Index(handler, "e.preventDefault()")
+	modifiers := strings.Index(handler, "if (e.ctrlKey || e.metaKey || e.altKey) return;")
+	inputs := strings.Index(handler, "target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)")
+	require.Positive(t, prevent)
+	assert.True(t, modifiers > 0 && modifiers < prevent, "modifier combinations return before preventDefault")
+	assert.True(t, inputs > 0 && inputs < prevent, "typing in a field returns before preventDefault")
+}

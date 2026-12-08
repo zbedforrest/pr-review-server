@@ -421,6 +421,7 @@ func (p *Poller) runLeaderElection(ctx context.Context) {
 
 func New(cfg *config.Config, database db.Database, ghClient *github.Client, gcsClient *gcs.Client) *Poller {
 	verify.DemoteMediumNotWorth = cfg.VerifyDemoteMedium
+	verify.HoldStatedIntentNotes = cfg.VerifyHoldStatedIntent
 	p := &Poller{
 		cfg:               cfg,
 		db:                database,
@@ -632,6 +633,40 @@ func localReviewAlias(pr db.PR) string {
 	return pr.ReviewHTMLPath
 }
 
+// basePinFor returns where the review's base is pinned, or nil to diff
+// against the live base branch. A merged PR is always pinned: the live base
+// already holds its change, so every changed path would read as inherited and
+// the review would cover nothing. The state is read again here because the PR
+// can merge while the first pass runs.
+func (p *Poller) basePinFor(ctx context.Context, job ReviewJob, merged bool) (*service.BasePin, error) {
+	pr := job.PR
+	pinRequested := job.Config.Effective.Agent.PinBase
+	base, err := p.ghClientConcrete.GetPRBase(ctx, pr.Owner, pr.Repo, pr.Number)
+	if err != nil && ctx.Err() == nil && !errors.Is(err, github.ErrMergedWithoutMergeCommit) {
+		base, err = p.ghClientConcrete.GetPRBase(ctx, pr.Owner, pr.Repo, pr.Number)
+	}
+	if err != nil {
+		if pinRequested || merged || errors.Is(err, github.ErrMergedWithoutMergeCommit) {
+			return nil, err
+		}
+		log.Printf("[REVIEWER] WARN: PR %d merge state lookup failed (%v); reviewing against the live base", pr.Number, err)
+		return nil, nil
+	}
+	merged = merged || base.MergeCommitSHA != ""
+	if !pinRequested && !merged {
+		return nil, nil
+	}
+	if !pinRequested {
+		if base.Commits <= 0 && base.MergeCommitSHA == pr.CommitSHA {
+			// No commits of its own: there is no pre-merge base to find and nothing to hide.
+			log.Printf("[REVIEWER] PR %d is merged with no commits of its own: reviewing against the live base", pr.Number)
+			return nil, nil
+		}
+		log.Printf("[REVIEWER] PR %d is merged (merge commit %.7s): reviewing against its pre-merge base", pr.Number, base.MergeCommitSHA)
+	}
+	return &service.BasePin{MergeCommitSHA: base.MergeCommitSHA, BaseSHA: base.BaseSHA, Commits: base.Commits}, nil
+}
+
 // runAgentStage runs the configured agent pass on a first-pass ReviewResult:
 // flips the PR status to agent_reviewing, spawns the agent against a clone of
 // the PR head, reconciles the agent's findings with the first-pass ones, and
@@ -675,14 +710,12 @@ func (p *Poller) runAgentStage(ctx context.Context, execution *reviewExecution, 
 	agentCfg.APIDiff = result.Diff
 	ticketCtx := p.linkedTicketContext(ctx, pr, result.PRBody)
 	ticketCtx.applyTo(&agentCfg)
-	if execution.Job.Config.Effective.Agent.PinBase {
-		base, err := p.ghClientConcrete.GetPRBase(ctx, pr.Owner, pr.Repo, pr.Number)
-		if err != nil {
-			log.Printf("[REVIEWER] ERROR: PR %d base pin lookup failed: %v", pr.Number, err)
-			return nil, fmt.Errorf("agent review: base pin: %w", err)
-		}
-		agentCfg.BasePin = &service.BasePin{MergeCommitSHA: base.MergeCommitSHA, BaseSHA: base.BaseSHA, Commits: base.Commits}
+	pin, err := p.basePinFor(ctx, execution.Job, result.Merged)
+	if err != nil {
+		log.Printf("[REVIEWER] ERROR: PR %d base pin lookup failed: %v", pr.Number, err)
+		return nil, fmt.Errorf("agent review: base pin: %w", err)
 	}
+	agentCfg.BasePin = pin
 	// Pass the PR's true base branch so the clone and the deterministic-layer
 	// diff (gates, bug memory, required checks) are computed against it. With
 	// "" the diff falls back to origin/HEAD, which inflates the changed-line

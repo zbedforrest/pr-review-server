@@ -1,5 +1,5 @@
 // Package feedback scans what authors say about PRism's comments (replies,
-// conversation comments naming the bot, reactions), labels each item by mood
+// conversation comments addressed to the bot, reactions), labels each item by mood
 // and keeps the result so the daily health report can quote the unhappy ones.
 package feedback
 
@@ -32,7 +32,7 @@ func (l Label) IsFrustrated() bool { return l == Frustrated || l == VeryFrustrat
 
 const (
 	SourceReply    = "reply"    // an author reply under a PRism inline comment
-	SourceComment  = "comment"  // a PR conversation comment that names the bot
+	SourceComment  = "comment"  // a PR conversation comment addressed to the bot
 	SourceReaction = "reaction" // a reaction on a PRism comment
 )
 

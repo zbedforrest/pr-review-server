@@ -1,6 +1,7 @@
 package db
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"pr-review-server/pkg/grader"
 	"pr-review-server/pkg/health"
 )
 
@@ -268,7 +270,39 @@ func (g *GormDB) HealthMetrics(start, end, now time.Time, budget func(profile st
 		return m, err
 	}
 	m.PRErrors = int(n)
+	var failing []PRModel
+	if err := g.db.Where("error_message <> '' AND error_message IS NOT NULL").Select("repo_owner, repo_name, pr_number, error_message").
+		Order("repo_owner, repo_name, pr_number").Limit(healthErrorDetailRows).Find(&failing).Error; err != nil {
+		return m, err
+	}
+	occurrences := make([]health.ErrorOccurrence, 0, len(failing))
+	for _, pr := range failing {
+		occurrences = append(occurrences, health.ErrorOccurrence{PR: prRef(pr.RepoOwner, pr.RepoName, pr.PRNumber), Text: grader.RedactSecrets(pr.ErrorMessage)})
+	}
+	m.PRErrorDetails = health.GroupErrors(occurrences)
+
+	var replyErrors []TelemetryEventModel
+	if err := g.db.Where("created_at >= ? AND created_at < ? AND action IN ?", start, end, []string{"reply_scan_error", "reply_link_error"}).
+		Select("label, pr_owner, pr_repo, pr_number").Order("created_at DESC, id DESC").Limit(healthErrorDetailRows).Find(&replyErrors).Error; err != nil {
+		return m, err
+	}
+	occurrences = make([]health.ErrorOccurrence, 0, len(replyErrors))
+	for _, ev := range replyErrors {
+		occurrences = append(occurrences, health.ErrorOccurrence{PR: prRef(ev.PROwner, ev.PRRepo, ev.PRNumber), Text: grader.RedactSecrets(ev.Label)})
+	}
+	m.ReplyErrors = health.GroupErrors(occurrences)
 	return m, nil
+}
+
+// healthErrorDetailRows bounds the rows read to name errors in the report;
+// the counts beside them stay exact.
+const healthErrorDetailRows = 200
+
+func prRef(owner, repo string, number int) string {
+	if owner == "" || repo == "" || number == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s/%s#%d", owner, repo, number)
 }
 
 // roundsPerPRDay counts admitted automatic runs per PR per UTC day, in a

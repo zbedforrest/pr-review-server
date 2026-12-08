@@ -284,6 +284,7 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 		}
 	}
 	sel := Select(r.Findings, alreadyPublished, r.Commentable, p.Policy.forRound(r.Previous, stillReported(r.Findings, held, rows)))
+	p.shadowDuplicates(r, sel.Inline, rows)
 
 	shown := map[string]bool{}
 	for _, f := range r.currentFindings() {

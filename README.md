@@ -77,6 +77,8 @@ The most common ones:
 | `AGENT_BACKEND` | No | `claude` (default) or `openrouter` |
 | `REPLY_POLICY_V2` | No | Reply policy for author pushback (default `true`): a reply the model could not verify within its budget abstains with a reaction instead of a canned hold, a hold must cite a file:line, a hold or author thumbs-down marks the finding `contested` so it is not re-posted, and a reply decided against an older head is retaken on the new one. `false` restores the previous posting and ledger behaviour (the reply prompt itself is not switched) |
 | `REPLY_VERDICT_FAST_PATH` | No | Author verdict fast path (default `true`): a reply under a PRism finding that rules on it ("intentional", "by design", "won't fix", "accepted risk", "not a bug") dismisses the finding, gets a thumbs-up and no model reply, so it is not raised again on the PR. `false`, or `REPLY_POLICY_V2=false`, sends such replies to the reply model as pushback |
+| `REPLY_JEV_VERDICTS` | No | Read replies with the Jev decision model (default `false`; needs `OPENROUTER_API_KEY` and the verdict fast path): a reply the verdict phrases miss but that keeps the behavior as intended or accepted, with no fix reported, is settled as a verdict when Jev is at least 85% sure. A failed or unsure read leaves the reply to the reply model |
+| `PUBLISH_JEV_DUPLICATE_SHADOW` | No | Log-only duplicate check (default `false`; needs `OPENROUTER_API_KEY`): after a round decides what to post, the Jev decision model reads each new inline comment against PRism's earlier comments and other reviewers' threads on the pull request, and logs `[JEV-SHADOW]` lines for the ones it is at least 85% sure repeat an earlier comment. Nothing posted changes |
 | `AGENT_MODEL` | No | Backend model; OpenRouter defaults to `openai/gpt-5.6-sol` |
 | `AGENT_CLONE_CACHE_MAX_GB` | No | Cap on the repo clone caches under `AGENT_CLONE_ROOT_DIR`; least recently used idle caches are evicted past it. `0` (default) is unlimited |
 | `OPENROUTER_API_KEY` | OpenRouter backend | Authenticates Codex requests routed through OpenRouter |
@@ -169,7 +171,7 @@ Changing a single review does not change these deployment defaults. If both runt
 
 Configuration snapshots use schema version 3. `max_turns` is explicitly backend-specific: Claude counts assistant stream events, while OpenRouter/Codex counts completed non-reasoning work items and excludes the terminal answer. Capabilities and every durable run expose `turn_budget_unit` and `turn_budget_version`, so clients must not compare raw turn counts across backends as though they represented the same event.
 
-`config.agent.pin_base` (`AGENT_PIN_BASE=true` makes it the deployment default; a request sets it per run either way) reviews a historical PR against a fix-free checkout: a per-PR clone holding only the PR head and the PR's own base, with `origin/<base>` pinned at the merge commit's first parent (the fork point for a squash or rebase merge, the reported base tip for an open PR). The shared cache tracks the live base branch, which for a merged PR already contains its fix, so benchmarks over past PRs must set this; live reviews of open PRs do not need it. With `AGENT_CLONE_CACHE_MAX_GB` set, each pinned PR keeps its own clone under `AGENT_CLONE_ROOT_DIR` for its next run until evicted; without the cap the clone is removed with the review's worktree, so a benchmark deployment that repeats cases sets the cap.
+`config.agent.pin_base` (`AGENT_PIN_BASE=true` makes it the deployment default; a request sets it per run either way) reviews a historical PR against a fix-free checkout: a per-PR clone holding only the PR head and the PR's own base, with `origin/<base>` pinned at the merge commit's first parent (the fork point for a squash or rebase merge, the reported base tip for an open PR). The shared cache tracks the live base branch, which for a merged PR already contains its fix, so a merged PR is pinned this way automatically when its agent stage runs. Set the option to pin an open PR, as a benchmark replaying a past head does; live reviews of open PRs do not need it. With `AGENT_CLONE_CACHE_MAX_GB` set, each pinned PR keeps its own clone under `AGENT_CLONE_ROOT_DIR` for its next run until evicted; without the cap the clone is removed with the review's worktree, so a benchmark deployment that repeats cases sets the cap.
 
 ### Recommended configuration
 
@@ -338,11 +340,17 @@ The `auto-review backlog` line names the push hold
 design, and `auto-review rounds per PR per day` gives the p50 and maximum of
 automatic rounds per PR per UTC day in the window, the PR-days at and over
 `auto_review_daily_round_cap`, and the pushes the cap turned away.
+The `reply scan errors` and `PR error messages` lines follow their count with
+the first 5 distinct error texts and the PRs each was seen on, secrets masked.
 
 The run also scans GitHub, read-only, for what authors said about PRism's
 comments in the last 7 days on PRs the publication ledger knows: replies under
-PRism inline comments, conversation comments naming the bot (`@MENTION_HANDLE`
-or "prism") and reactions on PRism comments. Each new item is labelled
+PRism inline comments, conversation comments addressed to the bot and
+reactions on PRism comments. A conversation comment counts when it mentions
+`@MENTION_HANDLE` with more than a review request, or says "prism" in a short
+comment (up to 1,000 characters, no headings, tables or HTML comment marker),
+so a bare `@MENTION_HANDLE review` and a long report that cites a PRism run
+are not stored. Each new item is labelled
 `happy`, `neutral`, `frustrated` or `very_frustrated` with one Gemini flash
 call (the review pipeline's classification model) and a deterministic lexicon
 when the model is unavailable, then stored once per comment or reaction id, so

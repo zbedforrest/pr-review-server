@@ -143,10 +143,14 @@ func (g *GormDB) replyRow(owner, repo string, number int, authorCommentID int64)
 // SetPublishedReplyDecision stores the model's conclusion before anything is
 // posted, so a crash between deciding and posting leaves an auditable row.
 func (g *GormDB) SetPublishedReplyDecision(owner, repo string, number int, authorCommentID int64, d ReplyDecisionRecord) error {
-	return g.replyRow(owner, repo, number, authorCommentID).Updates(map[string]interface{}{
+	updates := map[string]interface{}{
 		"decision": d.Decision, "reply_body": d.ReplyBody, "cited": d.Cited, "model": d.Model, "duration_ms": d.DurationMS,
 		"decision_head": d.Head, "decision_thread": d.Thread, "decision_react": d.React, "note": d.Note, "deferred_to": d.DeferredTo,
-	}).Error
+	}
+	if d.Class != "" {
+		updates["class"] = d.Class
+	}
+	return g.replyRow(owner, repo, number, authorCommentID).Updates(updates).Error
 }
 
 // SetPublishedReplyAction records how the author's comment was acknowledged

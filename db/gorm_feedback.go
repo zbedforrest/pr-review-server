@@ -7,7 +7,7 @@ import (
 )
 
 // FeedbackItemModel is one piece of author feedback on a PRism comment: a
-// reply under an inline finding, a conversation comment that names the bot,
+// reply under an inline finding, a conversation comment addressed to the bot,
 // or a reaction on a PRism comment. One row per GitHub item, so the daily
 // scan can be re-run without re-classifying.
 type FeedbackItemModel struct {

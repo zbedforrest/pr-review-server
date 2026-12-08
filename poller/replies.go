@@ -12,6 +12,7 @@ import (
 	"pr-review-server/db"
 	"pr-review-server/github"
 	"pr-review-server/pkg/health"
+	"pr-review-server/pkg/jev"
 	"pr-review-server/pkg/publisher"
 	"pr-review-server/pkg/reviewer/service"
 )
@@ -247,6 +248,17 @@ func replyInputFromRequest(req publisher.ReplyRequest, ourID int64) service.Repl
 // replyResponder runs the reply model under its own concurrency cap so a busy
 // review pool cannot delay acknowledgements, and a burst of replies cannot
 // starve reviews.
+func (p *Poller) replyReader() publisher.ReplyReader {
+	if !p.cfg.ReplyJevVerdicts {
+		return nil
+	}
+	client := jev.New(jev.Config{APIKey: p.cfg.OpenRouterAPIKey})
+	if client == nil {
+		return nil
+	}
+	return publisher.JevReplyReader{Client: client}
+}
+
 func (p *Poller) replyResponder() publisher.Responder {
 	return func(ctx context.Context, req publisher.ReplyRequest) (publisher.ReplyDecision, error) {
 		token, err := p.ghClientConcrete.CurrentToken(ctx)
@@ -277,9 +289,13 @@ func (p *Poller) replyResponder() publisher.Responder {
 		for _, e := range out.Cited {
 			cited = append(cited, publisher.EvidenceRef{File: e.File, Line: e.Line})
 		}
-		log.Printf("[REPLY %s/%s#%d] decision=%s react=%t cited=%d unresolved=%d turns=%d ms=%d model=%s",
-			req.Owner, req.Repo, req.Number, out.Decision, out.React, len(out.Cited), len(out.Unresolved), out.AssistantTurns, out.DurationMS, out.ServedModel)
-		return publisher.ReplyDecision{Decision: out.Decision, Reply: out.Reply, Cited: cited, React: out.React, Model: out.ServedModel, DurationMS: out.DurationMS}, nil
+		reportsFix := "unsaid"
+		if out.ReportsFix != nil {
+			reportsFix = strconv.FormatBool(*out.ReportsFix)
+		}
+		log.Printf("[REPLY %s/%s#%d] decision=%s react=%t reports_fix=%s cited=%d unresolved=%d turns=%d ms=%d model=%s",
+			req.Owner, req.Repo, req.Number, out.Decision, out.React, reportsFix, len(out.Cited), len(out.Unresolved), out.AssistantTurns, out.DurationMS, out.ServedModel)
+		return publisher.ReplyDecision{Decision: out.Decision, Reply: out.Reply, Cited: cited, React: out.React, Model: out.ServedModel, DurationMS: out.DurationMS, ReportsFix: out.ReportsFix}, nil
 	}
 }
 
@@ -334,6 +350,7 @@ func (p *Poller) scanAuthorReplies(ctx context.Context) {
 		LastScanned: p.replyLastScanned,
 		Full:        full,
 		Responder:   p.replyResponder(),
+		Reader:      p.replyReader(),
 		InFlight:    &p.replyInFlight,
 		// The execution slot is taken before the task claims its row, so time
 		// spent queued is never counted against the claim lease.
