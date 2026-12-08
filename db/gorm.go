@@ -131,6 +131,7 @@ func schemaModels() []any {
 		&AutoReviewIntentModel{},
 		&FeedbackItemModel{},
 		&CommentGradeModel{},
+		&ServiceRevisionModel{},
 	}
 }
 
@@ -272,6 +273,11 @@ func (g *GormDB) ensureIdempotentColumns() error {
 	if !g.db.Migrator().HasTable(&PublishedFindingModel{}) {
 		if err := g.db.Migrator().CreateTable(&PublishedFindingModel{}); err != nil {
 			return fmt.Errorf("create published_findings: %w", err)
+		}
+	}
+	if !g.db.Migrator().HasTable(&ServiceRevisionModel{}) {
+		if err := g.db.Migrator().CreateTable(&ServiceRevisionModel{}); err != nil {
+			return fmt.Errorf("create service_revisions: %w", err)
 		}
 	}
 	if !g.db.Migrator().HasTable(&CommentGradeModel{}) {

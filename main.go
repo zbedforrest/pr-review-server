@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"pr-review-server/auth"
 	"pr-review-server/config"
@@ -160,6 +161,7 @@ func start(cfg *config.Config) {
 		log.Printf("SQLite database initialized at %s", cfg.DBPath)
 	}
 	defer database.Close()
+	recordServiceRevision(database, os.Getenv("K_REVISION"), time.Now())
 
 	// Initialize GitHub client
 	var ghClient *github.Client
@@ -284,4 +286,20 @@ func startOpenRouterPin(cfg *config.Config) {
 	}
 	cfg.OpenRouterBaseURL = local
 	log.Printf("[CONFIG] OpenRouter provider preferences for %s*: only=%v order=%v ignore=%v (via %s)", prefs.Match, prefs.Only, prefs.Order, prefs.Ignore, local)
+}
+
+type serviceRevisionRecorder interface {
+	RecordServiceRevision(revision string, at time.Time) error
+}
+
+// recordServiceRevision notes the first boot of a deployed revision. Local
+// runs carry no revision name and record nothing.
+func recordServiceRevision(database db.Database, revision string, at time.Time) {
+	rec, ok := database.(serviceRevisionRecorder)
+	if !ok || revision == "" {
+		return
+	}
+	if err := rec.RecordServiceRevision(revision, at); err != nil {
+		log.Printf("[BOOT] Could not record revision %s: %v", revision, err)
+	}
 }
