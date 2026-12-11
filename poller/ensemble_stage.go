@@ -254,6 +254,11 @@ func (p *Poller) runEnsembleAgents(ctx context.Context, ens *runconfig.Ensemble,
 				select {
 				case p.ensembleSlots <- struct{}{}:
 					defer func() { <-p.ensembleSlots }()
+					// select can pick a free slot even when the context is already done
+					if err := runCtx.Err(); err != nil {
+						o.err = err
+						return
+					}
 				case <-runCtx.Done():
 					o.err = runCtx.Err()
 					return
