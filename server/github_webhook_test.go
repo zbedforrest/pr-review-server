@@ -267,3 +267,62 @@ func TestStatusSnapshotReportsWebhookIngress(t *testing.T) {
 	assert.NoError(t, parseErr)
 	assert.Equal(t, 1, snapshot.Webhook.IntentsQueued)
 }
+
+func TestGitHubWebhookParsesMergedOnClosedPullRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		merged string
+		want   bool
+	}{
+		{name: "merged", merged: "true", want: true},
+		{name: "closed without merge", merged: "false", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _, received := newWebhookServer(t)
+			body := []byte(`{
+				"action": "closed",
+				"installation": {"id": 42},
+				"repository": {"name": "example", "owner": {"login": "acme"}},
+				"pull_request": {
+					"number": 7,
+					"title": "Ready PR",
+					"state": "closed",
+					"draft": false,
+					"merged": ` + tc.merged + `,
+					"user": {"login": "alice"},
+					"head": {"sha": "1111111111111111111111111111111111111111"},
+					"base": {"sha": "0000000000000000000000000000000000000000", "repo": {"name": "example", "owner": {"login": "acme"}}}
+				}
+			}`)
+			w := httptest.NewRecorder()
+			server.handleGitHubWebhook(w, webhookRequest("pull_request", "delivery-"+tc.name, signWebhook(webhookTestSecret, body), body))
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+			select {
+			case d := <-received:
+				assert.Equal(t, "closed", d.Action)
+				assert.Equal(t, "closed", d.State)
+				assert.Equal(t, tc.want, d.Merged)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the delivery handler was not called")
+			}
+		})
+	}
+}
+
+func TestGitHubWebhookAcceptsReopenedPullRequest(t *testing.T) {
+	server, _, received := newWebhookServer(t)
+	body := []byte(strings.Replace(pullRequestPayload, "%s", "reopened", 1))
+	w := httptest.NewRecorder()
+	server.handleGitHubWebhook(w, webhookRequest("pull_request", "delivery-reopened", signWebhook(webhookTestSecret, body), body))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), `"accepted"`)
+
+	select {
+	case d := <-received:
+		assert.Equal(t, "reopened", d.Action)
+		assert.Equal(t, "open", d.State)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the delivery handler was not called")
+	}
+}

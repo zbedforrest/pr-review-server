@@ -584,6 +584,7 @@ type WebhookDelivery struct {
 	Title      string
 	Draft      bool
 	State      string
+	Merged     bool
 	ReceivedAt time.Time
 }
 
