@@ -133,8 +133,7 @@ func (s *Server) feedbackMetrics(now time.Time, run feedbackOutcome) health.Feed
 // handleFeedback serves the stored feedback for the last 1 or 7 days as JSON
 // or markdown. It reads the table only; the daily job does the scanning.
 func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !allowGetOrHead(w, r) {
 		return
 	}
 	store, ok := s.db.(feedbackStore)

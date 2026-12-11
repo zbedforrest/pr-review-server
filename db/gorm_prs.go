@@ -140,6 +140,21 @@ func (g *GormDB) GetPR(owner, repo string, prNumber int) (*PR, error) {
 	return prModelToPR(&model), nil
 }
 
+func (g *GormDB) GetPRCaseInsensitive(owner, repo string, prNumber int) (*PR, error) {
+	var model PRModel
+	result := g.db.Where(
+		"LOWER(repo_owner) = LOWER(?) AND LOWER(repo_name) = LOWER(?) AND pr_number = ?",
+		owner, repo, prNumber,
+	).Order("id DESC").First(&model)
+	if result.Error == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	return prModelToPR(&model), nil
+}
+
 // upsertMetadataColumns is the set of columns UpsertPR / BatchUpsertPRs
 // unconditionally update on conflict. Excludes status / review_path /
 // importance counts so a stale read from the polling cycle can't clobber
