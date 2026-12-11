@@ -1584,11 +1584,21 @@ func TestGormDBSetPRErrorIfNoLiveReviewClearsProjectionRunIDAndBatchLookup(t *te
 	require.NoError(t, database.PatchReviewRun(runB.RunID, ReviewRunPatch{Status: &failed, TerminalCode: &code}))
 
 	require.NoError(t, database.SetPRGeneratingForReviewRun(runA.RepoOwner, runA.RepoName, runA.PRNumber, runA.CommitSHA, "Title", "alice", nil, false, runA.RunID))
-	projected, err := database.SetPRErrorIfNoLiveReview(runA.RepoOwner, runA.RepoName, runA.PRNumber, "invalid deployment defaults")
+	projected, err := database.SetPRErrorForReviewRun(runA.RepoOwner, runA.RepoName, runA.PRNumber, runA.RunID, "review agent timed out")
 	require.NoError(t, err)
 	require.True(t, projected)
 
 	pr, err := database.GetPR(runA.RepoOwner, runA.RepoName, runA.PRNumber)
+	require.NoError(t, err)
+	require.NotNil(t, pr)
+	assert.Equal(t, "error", pr.Status)
+	assert.Equal(t, runA.RunID, pr.ProjectionRunID)
+
+	projected, err = database.SetPRErrorIfNoLiveReview(runA.RepoOwner, runA.RepoName, runA.PRNumber, "invalid deployment defaults")
+	require.NoError(t, err)
+	require.True(t, projected)
+
+	pr, err = database.GetPR(runA.RepoOwner, runA.RepoName, runA.PRNumber)
 	require.NoError(t, err)
 	require.NotNil(t, pr)
 	assert.Equal(t, "error", pr.Status)

@@ -615,19 +615,21 @@ func TestFailedReviewRunOmitsReportLinksAndExposesFailureCause(t *testing.T) {
 		})
 	}
 
-	require.NoError(t, database.UpsertPR(&db.PR{
-		RepoOwner: "acme", RepoName: "widgets", PRNumber: 42,
-		LastCommitSHA:   "0123456789abcdef0123456789abcdef01234567",
-		Status:          "error",
-		ErrorMessage:    "raw error",
-		ProjectionRunID: "run-40000000000000000000000000000001",
-	}))
+	require.NoError(t, database.SetPRGeneratingForReviewRun(
+		"acme", "widgets", 42,
+		"0123456789abcdef0123456789abcdef01234567",
+		"Title", "alice", nil, false,
+		"run-40000000000000000000000000000001",
+	))
+	projected, err := database.SetPRErrorForReviewRun("acme", "widgets", 42, "run-40000000000000000000000000000001", "raw error")
+	require.NoError(t, err)
+	require.True(t, projected)
 	resp := s.getPRResponseForUser(*userID, "acme", "widgets", 42)
 	require.NotNil(t, resp)
 	assert.Equal(t, "wall_clock_timeout", resp.FailureCode)
 	assert.Equal(t, "the review agent timed out before finishing", resp.FailureMessage)
 
-	projected, err := database.SetPRErrorIfNoLiveReview("acme", "widgets", 42, "invalid deployment review defaults")
+	projected, err = database.SetPRErrorIfNoLiveReview("acme", "widgets", 42, "invalid deployment review defaults")
 	require.NoError(t, err)
 	require.True(t, projected)
 	noRunResp := s.getPRResponseForUser(*userID, "acme", "widgets", 42)
@@ -665,13 +667,15 @@ func TestHandleGetPRsBatchesFailureRunLookupByProjectionRunID(t *testing.T) {
 		require.NoError(t, database.PatchReviewRun(runID, db.ReviewRunPatch{
 			Status: &status, TerminalCode: &code, FailureStage: &stage,
 		}))
-		require.NoError(t, database.UpsertPR(&db.PR{
-			RepoOwner: "acme", RepoName: "widgets", PRNumber: prNum,
-			LastCommitSHA:   "0123456789abcdef0123456789abcdef01234567",
-			Status:          "error",
-			ErrorMessage:    "raw error",
-			ProjectionRunID: runID,
-		}))
+		require.NoError(t, database.SetPRGeneratingForReviewRun(
+			"acme", "widgets", prNum,
+			"0123456789abcdef0123456789abcdef01234567",
+			"Title", "alice", nil, false,
+			runID,
+		))
+		projected, err := database.SetPRErrorForReviewRun("acme", "widgets", prNum, runID, "raw error")
+		require.NoError(t, err)
+		require.True(t, projected)
 		pr, err := database.GetPR("acme", "widgets", prNum)
 		require.NoError(t, err)
 		require.NoError(t, database.EnsureUserPRView(*userID, pr.ID, false))

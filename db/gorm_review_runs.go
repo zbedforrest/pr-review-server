@@ -76,7 +76,7 @@ func (g *GormDB) SetPRErrorForReviewRun(owner, repo string, prNumber int, runID,
 	result := g.db.Model(&PRModel{}).
 		Where("repo_owner = ? AND repo_name = ? AND pr_number = ? AND projection_run_id = ?", owner, repo, prNumber, runID).
 		Updates(map[string]any{
-			"status": "error", "error_message": message, "last_reviewed_at": now, "generating_since": nil, "projection_run_id": "",
+			"status": "error", "error_message": message, "last_reviewed_at": now, "generating_since": nil,
 		})
 	if result.Error != nil {
 		return false, fmt.Errorf("set PR error for run %s: %w", runID, result.Error)
