@@ -1559,6 +1559,8 @@ func classifyReviewFailure(err error, stage string) (string, string) {
 			return "clone_timeout", "fallback"
 		}
 		return "clone_timeout", "agent"
+	case errors.Is(err, service.ErrCloneFailed):
+		return "checkout_failed", "checkout"
 	case errors.Is(err, service.ErrAgentWallClockTimeout):
 		if inFallback {
 			return "fallback_timeout", "fallback"

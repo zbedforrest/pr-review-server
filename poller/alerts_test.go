@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 	"pr-review-server/db"
 	"pr-review-server/github"
 	"pr-review-server/pkg/alerts"
+	"pr-review-server/pkg/reviewer/runconfig"
 	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/pkg/reviewer/types"
 )
@@ -530,6 +532,69 @@ func TestFinderHealthTrackerWindowFloorCooldownAndCancelled(t *testing.T) {
 	now = now.Add(15 * time.Minute)
 	p.recordEnsembleFinderOutcomes([]EnsembleRun{{Status: "failed"}}, "deepseek/test")
 	require.Eventually(t, func() bool { return len(rec.posts()) == 2 }, 2*time.Second, 10*time.Millisecond, "after cooldown elapses, alert should fire again")
+}
+
+func TestFinderHealthTrackerIgnoresCheckoutFailures(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	tracker := newFinderHealthTracker(0.5, 2, time.Hour, time.Hour)
+	tracker.now = func() time.Time { return now }
+	p := &Poller{cfg: &config.Config{}, finderHealth: tracker}
+	rec := recordAlerts(t, p)
+
+	cloneFailed := EnsembleRun{Status: "failed", ErrorClass: ensembleErrorClassCheckout}
+	for i := 0; i < 2; i++ {
+		p.recordEnsembleFinderOutcomes([]EnsembleRun{cloneFailed, cloneFailed, cloneFailed, cloneFailed, cloneFailed}, "deepseek/test")
+	}
+	fire, okCount, total, _, _ := tracker.record([]EnsembleRun{cloneFailed})
+	assert.False(t, fire)
+	assert.Zero(t, okCount)
+	assert.Zero(t, total, "checkout failures must stay out of the success-rate window")
+	assert.Never(t, func() bool { return len(rec.posts()) > 0 }, 50*time.Millisecond, 5*time.Millisecond)
+
+	p.recordEnsembleFinderOutcomes([]EnsembleRun{cloneFailed, {Status: "failed"}, {Status: "valid"}, {Status: "failed"}}, "deepseek/test")
+	require.Eventually(t, func() bool { return len(rec.posts()) == 1 }, 2*time.Second, 10*time.Millisecond)
+	assert.Contains(t, rec.posts()[0], "33% (1/3")
+}
+
+func TestRunEnsembleStageCheckoutFailureIsNotAFinderFailure(t *testing.T) {
+	cloneErr := fmt.Errorf("agent: %w: git clone (cache init) after 1s: exit status 128 (fatal: Remote branch gone not found in upstream origin)", service.ErrCloneFailed)
+	origAgent := runEnsembleAgent
+	origFallback := runFallbackAgent
+	origCheckout := prepareEnsembleCheckout
+	failClone := func(_ context.Context, _ service.AgentConfig, _ service.Spawner, _, _, _ string, _ int, _ string, _ []types.LineComment) (*service.AgentReview, error) {
+		return nil, cloneErr
+	}
+	runEnsembleAgent = failClone
+	runFallbackAgent = failClone
+	prepareEnsembleCheckout = func(_ context.Context, _ service.AgentConfig, _, _, _ string, _ int, _ string) (string, func() error, error) {
+		return "", nil, fmt.Errorf("agent: shared checkout: %w", cloneErr)
+	}
+	t.Cleanup(func() {
+		runEnsembleAgent = origAgent
+		runFallbackAgent = origFallback
+		prepareEnsembleCheckout = origCheckout
+	})
+
+	p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
+	p.finderHealth = newFinderHealthTracker(0.5, 2, time.Hour, time.Hour)
+	rec := recordAlerts(t, p)
+	for _, runID := range []string{"run-51000000000000000000000000000021", "run-51000000000000000000000000000022"} {
+		execution := &reviewExecution{Job: liteReviewJob(t, runID, runconfig.ProfileLite)}
+		base := p.agentConfigForExecution(execution, "tok")
+		_, err := p.runEnsembleStage(context.Background(), execution, base, &service.ReviewResult{})
+		require.ErrorIs(t, err, errEnsembleTooFewValid)
+		code, stage := classifyReviewFailure(fmt.Errorf("agent review: %w", err), "agent")
+		assert.Equal(t, "checkout_failed", code)
+		assert.Equal(t, "checkout", stage)
+		require.NotNil(t, execution.Ensemble)
+		require.NotEmpty(t, execution.Ensemble.Runs)
+		for _, r := range execution.Ensemble.Runs {
+			assert.Equal(t, "failed", r.Status)
+			assert.Equal(t, ensembleErrorClassCheckout, r.ErrorClass)
+		}
+	}
+	assert.Empty(t, p.finderHealth.samples)
+	assert.Never(t, func() bool { return len(rec.posts()) > 0 }, 50*time.Millisecond, 5*time.Millisecond)
 }
 
 func TestFinderHealthAlertRetriesAfterWebhookFailure(t *testing.T) {

@@ -36,6 +36,7 @@ const FAILURE_CODE_LABELS: Record<string, string> = {
   lease_abandoned: 'Abandoned',
   queue_abandoned: 'Abandoned',
   clone_timeout: 'Clone timed out',
+  checkout_failed: 'Checkout failed',
   fallback_failed: 'Fallback failed',
   first_pass_failed: 'First pass failed',
   agent_error: 'Agent error',

@@ -44,6 +44,10 @@ const DefaultAgentPrepBudget = 4 * time.Minute
 // before the agent spawns; the run's terminal code is derived from it.
 var ErrCloneTimeout = errors.New("clone_timeout")
 
+// ErrCloneFailed is wrapped when the repository cannot be cloned or checked
+// out, so the run failed before any model was called.
+var ErrCloneFailed = errors.New("clone")
+
 // ErrAgentWallClockTimeout is wrapped when the agent's wall-clock deadline expires.
 var ErrAgentWallClockTimeout = errors.New("wall-clock timeout")
 
@@ -293,11 +297,11 @@ func RunAgentReview(
 		// the live base, which is what the pin keeps out.
 		if err := warmPinnedCache(ctx, agentCfg.CloneRootDir, owner, repo, defaultBranch, prNumber, commitSHA, agentCfg.GitHubToken, *agentCfg.BasePin); err != nil {
 			log.Printf("%s pinned cache init FAILED after %s: %v", logPrefix, time.Since(prepStart), err)
-			return nil, fmt.Errorf("agent: clone: %w", err)
+			return nil, fmt.Errorf("agent: %w: %w", ErrCloneFailed, err)
 		}
 	} else if _, err := ensureAgentCache(ctx, agentCfg.CloneRootDir, owner, repo, defaultBranch, agentCfg.GitHubToken, logPrefix); err != nil {
 		log.Printf("%s cache init FAILED after %s: %v", logPrefix, time.Since(prepStart), err)
-		return nil, fmt.Errorf("agent: clone: %w", err)
+		return nil, fmt.Errorf("agent: %w: %w", ErrCloneFailed, err)
 	}
 	prepBudget := agentCfg.PrepBudget
 	if prepBudget <= 0 {
@@ -315,7 +319,7 @@ func RunAgentReview(
 		if prepCtx.Err() == context.DeadlineExceeded {
 			return nil, fmt.Errorf("agent: %w: prep budget (%s) exhausted during clone: %v", ErrCloneTimeout, prepBudget, err)
 		}
-		return nil, fmt.Errorf("agent: clone: %w", err)
+		return nil, fmt.Errorf("agent: %w: %w", ErrCloneFailed, err)
 	}
 	// Remove the per-run worktree once we're done with it. On Cloud Run the
 	// clones live on /tmp (= memory), so leaking a per-review worktree on

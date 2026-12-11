@@ -214,6 +214,9 @@ func (t *finderHealthTracker) record(runs []EnsembleRun) (alert bool, okCount, t
 			t.samples = append(t.samples, finderSample{at: now, success: true})
 			added++
 		case "failed", "parse_fallback":
+			if r.ErrorClass == ensembleErrorClassCheckout {
+				continue
+			}
 			t.samples = append(t.samples, finderSample{at: now, success: false})
 			added++
 		}

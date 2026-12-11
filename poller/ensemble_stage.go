@@ -41,6 +41,7 @@ type EnsembleRun struct {
 	Invocation    int     `json:"invocation"`
 	Status        string  `json:"status"` // valid, valid_unmerged, parse_fallback, failed, cancelled
 	Error         string  `json:"error,omitempty"`
+	ErrorClass    string  `json:"error_class,omitempty"`
 	DurationMS    int64   `json:"duration_ms"`
 	Findings      int     `json:"findings"`
 	CostUSD       float64 `json:"cost_usd"`
@@ -92,6 +93,9 @@ type ensembleOutcome struct {
 }
 
 var errEnsembleTooFewValid = errors.New("ensemble: too few valid runs")
+
+// ensembleErrorClassCheckout marks a run that failed before a model was called.
+const ensembleErrorClassCheckout = "checkout"
 
 // runEnsembleAgent runs one agent of an ensemble, runFallbackAgent the
 // fallback profile's single agent, and prepareEnsembleCheckout makes the
@@ -489,6 +493,9 @@ func ensembleRuns(all, merged []ensembleOutcome, cancelled map[int]bool, parentD
 			r.Status = "cancelled"
 		default:
 			r.Status, r.Error = "failed", errString(o.err)
+			if errors.Is(o.err, service.ErrCloneFailed) || errors.Is(o.err, service.ErrCloneTimeout) {
+				r.ErrorClass = ensembleErrorClassCheckout
+			}
 		}
 		if o.review != nil {
 			r.Findings = len(o.review.Comments)

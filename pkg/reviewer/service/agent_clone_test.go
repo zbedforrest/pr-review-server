@@ -294,6 +294,26 @@ func TestRunAgentReview_PrepBudgetExhaustedIsCloneTimeout(t *testing.T) {
 	}
 }
 
+func TestRunAgentReview_CheckoutFailureIsCloneFailedBeforeSpawn(t *testing.T) {
+	bare, _ := setupLocalBareRepo(t)
+	cloneRoot := t.TempDir()
+	seedAgentCache(t, cloneRoot, "acme", "example", bare)
+
+	spawner := &fakeSpawner{proc: &fakeProcess{stdout: bytes.NewBufferString(fakeStream), stderr: &bytes.Buffer{}, killCh: make(chan struct{})}}
+	_, err := RunAgentReview(context.Background(), AgentConfig{
+		CloneRootDir: cloneRoot, LogsDir: t.TempDir(), WallClock: time.Minute, MaxTurns: 10,
+	}, spawner, "acme", "example", "deleted-base", 1, strings.Repeat("0", 39)+"1", nil)
+	if !errors.Is(err, ErrCloneFailed) || !strings.HasPrefix(err.Error(), "agent: clone: ") {
+		t.Fatalf("want a wrapped ErrCloneFailed with the agent: clone: prefix, got %v", err)
+	}
+	if errors.Is(err, ErrCloneTimeout) {
+		t.Fatalf("a failed checkout is not a clone timeout: %v", err)
+	}
+	if spawner.name != "" {
+		t.Fatal("agent must not spawn when the checkout failed")
+	}
+}
+
 // The PR head ref on GitHub can lag the push it reports: the fetch brings
 // the previous head and the worktree add fails on the commit the review
 // was queued for. The cache is a single-branch clone of the base, as in

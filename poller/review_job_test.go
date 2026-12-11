@@ -2778,6 +2778,20 @@ func TestFailedReviewRunRecordsSpecificTerminalCodeAndStage(t *testing.T) {
 			wantStage: "fallback",
 		},
 		{
+			name:      "checkout failure",
+			runID:     "run-50000000000000000000000000000015",
+			err:       fmt.Errorf("agent review: agent: %w: exit status 128", service.ErrCloneFailed),
+			wantCode:  "checkout_failed",
+			wantStage: "checkout",
+		},
+		{
+			name:      "fallback checkout failure",
+			runID:     "run-50000000000000000000000000000016",
+			err:       fmt.Errorf("agent review: %w: fallback failed: agent: %w: exit status 128", errEnsembleTooFewValid, service.ErrCloneFailed),
+			wantCode:  "checkout_failed",
+			wantStage: "checkout",
+		},
+		{
 			name:      "max turns exceeded",
 			runID:     "run-50000000000000000000000000000012",
 			err:       errors.New("agent review: agent: max-turns limit reached (60)"),
