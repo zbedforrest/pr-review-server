@@ -2672,7 +2672,7 @@ func TestForcedReReviewTimeoutPreservesCompletedPR(t *testing.T) {
 	assert.Equal(t, *beforePR.MergeConfidence, *afterPR.MergeConfidence)
 }
 
-func TestFailedReviewOfNewHeadDoesNotRestoreCarriedReview(t *testing.T) {
+func TestFailedReviewOfNewHeadDoesNotRestoreEarlierHeadReview(t *testing.T) {
 	database := NewMockDatabase()
 	gen := scoredReviewGenerator()
 	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), gen)
@@ -2684,7 +2684,7 @@ func TestFailedReviewOfNewHeadDoesNotRestoreCarriedReview(t *testing.T) {
 		LastCommitSHA: "8888888888888888888888888888888888888888", Status: "completed", Author: job.PR.Author,
 		ReviewHTMLPath: gcs.ReviewFileName(job.PR.Owner, job.PR.Repo, job.PR.Number, earlierHead),
 		ReviewRunID:    "run-53000000000000000000000000000000",
-		ReviewRunJSON:  `{"run_id":"run-53000000000000000000000000000000","carried_from_sha":"` + earlierHead + `"}`,
+		ReviewRunJSON:  `{"run_id":"run-53000000000000000000000000000000"}`,
 	}))
 	gen.Results[fmt.Sprintf("%s/%s/%d", job.PR.Owner, job.PR.Repo, job.PR.Number)] = struct {
 		Result *ReviewResult

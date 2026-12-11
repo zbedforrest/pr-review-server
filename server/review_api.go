@@ -144,10 +144,9 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 		filename = pr.ReviewHTMLPath
 	}
 
-	// A new head clears review_path until a new review completes or an
-	// unchanged-diff carry-forward runs, so a person opening the report sees
-	// the last run instead of a pending stub. API callers keep the pending
-	// status they poll on.
+	// A new head clears review_path even when the diff did not change and no
+	// review follows, so a person opening the report sees the last run instead
+	// of a pending stub. API callers keep the pending status they poll on.
 	restored := ""
 	if filename == "" && wantHTML && runID == "" {
 		if fallback := immutableReviewPath(pr.ReviewRunJSON, owner, repo, prNumber); fallback != "" &&

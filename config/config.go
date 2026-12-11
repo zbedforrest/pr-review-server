@@ -590,7 +590,7 @@ func Load() *Config {
 		PublishNoInlinePRBudget:     !getEnvBoolOrDefault("PUBLISH_INLINE_PR_BUDGET", true),
 		PublishNoPRMute:             !getEnvBoolOrDefault("PUBLISH_PR_MUTE", true),
 		AutoReviewSyncDebounceSec:   getNonNegativeEnvIntOrDefault("AUTO_REVIEW_SYNC_DEBOUNCE_SEC", defaultAutoReviewSyncDebounceSec),
-		AutoReviewSkipUnchangedDiff: getEnvBoolOrDefault("AUTO_REVIEW_SKIP_UNCHANGED_DIFF", true),
+		AutoReviewSkipUnchangedDiff: getEnvBoolOrDefault("AUTO_REVIEW_SKIP_UNCHANGED_DIFF", false),
 		AutoReviewNoDailyRoundCap:   !getEnvBoolOrDefault("AUTO_REVIEW_DAILY_ROUND_CAP", true),
 	}
 }

@@ -2,7 +2,6 @@ package poller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -11,10 +10,8 @@ import (
 	"time"
 
 	"pr-review-server/db"
-	"pr-review-server/gcs"
 	"pr-review-server/github"
 	"pr-review-server/pkg/health"
-	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/runconfig"
 )
 
@@ -393,86 +390,8 @@ func (p *Poller) skipUnchangedDiff(intent db.AutoReviewIntent, pr github.PullReq
 		return false
 	}
 	log.Printf("[AUTO-REVIEW] %s intent=%d: %s, no review", key, intent.ID, reason)
-	p.carryForwardUnchangedReview(pr, *last)
 	p.recordHygieneEvent(pr, health.ActionReviewSkippedUnchanged, "since="+shortSHA(last.HeadSHA)+" trigger="+intent.Trigger)
 	return true
-}
-
-// carryForwardUnchangedReview shows the review the PR row already holds on the
-// unchanged head. Any doubt (a claimed row, a failed lookup, a review from
-// another diff) leaves the head unreviewed.
-func (p *Poller) carryForwardUnchangedReview(pr github.PullRequest, last db.AutoReviewIntent) {
-	key := autoReviewKey(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA)
-	currentPR, err := p.db.GetPR(pr.Owner, pr.Repo, pr.Number)
-	if err != nil {
-		log.Printf("[AUTO-REVIEW] %s: load PR for unchanged-diff carry-forward: %v", key, err)
-		return
-	}
-	if currentPR == nil || currentPR.ReviewRunID == "" {
-		return
-	}
-	switch currentPR.Status {
-	case "completed":
-		if currentPR.ReviewHTMLPath == "" {
-			return
-		}
-	case "pending":
-		if !strings.EqualFold(currentPR.LastCommitSHA, pr.CommitSHA) {
-			return
-		}
-	default:
-		return
-	}
-	run, err := p.db.GetReviewRun(currentPR.ReviewRunID)
-	if err != nil {
-		log.Printf("[AUTO-REVIEW] %s: load review run %s for carry-forward: %v", key, currentPR.ReviewRunID, err)
-		return
-	}
-	if run == nil || run.Status != db.ReviewRunStatusCompleted || !strings.EqualFold(run.CommitSHA, last.HeadSHA) {
-		return
-	}
-
-	reviewPath := currentPR.ReviewHTMLPath
-	if reviewPath == "" {
-		reviewPath = gcs.ReviewFileName(pr.Owner, pr.Repo, pr.Number, last.HeadSHA)
-	}
-	var info payload.ReviewRunInfo
-	if currentPR.ReviewRunJSON != "" {
-		_ = json.Unmarshal([]byte(currentPR.ReviewRunJSON), &info)
-	}
-	if info.RunID == "" {
-		info.RunID = run.RunID
-		info.HTMLPath = run.HTMLPath
-		info.JSONPath = run.JSONPath
-		info.DurationMS = run.DurationMS
-		info.Profile = run.Profile
-		if run.StartedAt != nil {
-			info.StartedAt = *run.StartedAt
-		}
-		if run.CompletedAt != nil {
-			info.CompletedAt = *run.CompletedAt
-		}
-	}
-	info.CarriedFromSHA = last.HeadSHA
-	carriedRunJSON, err := json.Marshal(info)
-	if err != nil {
-		log.Printf("[AUTO-REVIEW] %s: marshal carried review run metadata: %v", key, err)
-		return
-	}
-
-	carried, err := p.db.CarryPRReviewForward(
-		pr.Owner, pr.Repo, pr.Number, run.RunID, currentPR.LastCommitSHA, pr.CommitSHA, reviewPath,
-		run.CriticalCount, run.MediumCount, run.LowCount, run.Verdict, run.ModelFallback, string(carriedRunJSON),
-	)
-	if err != nil {
-		log.Printf("[AUTO-REVIEW] %s: carry forward earlier review: %v", key, err)
-		return
-	}
-	if !carried {
-		return
-	}
-	p.restoreMergeConfidenceFromSidecar(run.RunID, pr, last.HeadSHA)
-	p.broadcastPRUpdate(pr.Owner, pr.Repo, pr.Number)
 }
 
 // settledWithoutReview reports a done intent whose head was never reviewed,

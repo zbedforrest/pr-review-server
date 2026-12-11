@@ -372,7 +372,6 @@ type Database interface {
 	SetPRErrorForReviewRun(owner, repo string, prNumber int, runID, message string) (bool, error)
 	SetPRErrorIfNoLiveReview(owner, repo string, prNumber int, message string) (bool, error)
 	MarkPRCompletedForReviewRun(owner, repo string, prNumber int, projectionRunID, reviewRunID, commitSHA, reviewPath string, critical, medium, low int, verdict string, modelFallback bool, reviewRunJSON string) (bool, error)
-	CarryPRReviewForward(owner, repo string, prNumber int, reviewRunID, observedCommitSHA, newCommitSHA, reviewPath string, critical, medium, low int, verdict string, modelFallback bool, reviewRunJSON string) (bool, error)
 	RestorePRCompletedFromCacheForReviewRun(owner, repo string, prNumber int, projectionRunID, reviewRunID, commitSHA, reviewPath string, critical, medium, low int, verdict string, modelFallback bool, reviewRunJSON string, inFlightStaleBefore time.Time) (bool, error)
 	SetPRMergeConfidence(owner, repo string, prNumber int, projectionRunID string, score int) (bool, error)
 	GetAllPRs() ([]PR, error)

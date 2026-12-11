@@ -126,39 +126,6 @@ func (g *GormDB) MarkPRCompletedForReviewRun(owner, repo string, prNumber int, p
 	return result.RowsAffected == 1, nil
 }
 
-// CarryPRReviewForward shows reviewRunID's completed review on newCommitSHA
-// without a new run. It only applies while the row still shows that review on
-// observedCommitSHA, is not claimed, and the PR has no queued or live run.
-func (g *GormDB) CarryPRReviewForward(owner, repo string, prNumber int, reviewRunID, observedCommitSHA, newCommitSHA, reviewPath string, critical, medium, low int, verdict string, modelFallback bool, reviewRunJSON string) (bool, error) {
-	if owner == "" || repo == "" || prNumber <= 0 || reviewRunID == "" || newCommitSHA == "" || reviewPath == "" {
-		return false, fmt.Errorf("carry PR review forward: complete PR target, review run, commit, and path are required")
-	}
-	now := time.Now().UTC()
-	result := g.db.Model(&PRModel{}).
-		Where("repo_owner = ? AND repo_name = ? AND pr_number = ?", owner, repo, prNumber).
-		Where("review_run_id = ? AND last_commit_sha = ?", reviewRunID, observedCommitSHA).
-		Where("status IN ?", []string{"completed", "pending"}).
-		Where(`NOT EXISTS (
-			SELECT 1 FROM review_runs
-			WHERE review_runs.repo_owner = prs.repo_owner
-			  AND review_runs.repo_name = prs.repo_name
-			  AND review_runs.pr_number = prs.pr_number
-			  AND (review_runs.status = ? OR
-			       (review_runs.status = ? AND (review_runs.lease_expires_at IS NULL OR review_runs.lease_expires_at > ?)))
-		)`, ReviewRunStatusQueued, ReviewRunStatusRunning, now).
-		Updates(map[string]any{
-			"status": "completed", "projection_run_id": reviewRunID,
-			"review_path": reviewPath, "last_commit_sha": newCommitSHA, "last_reviewed_at": now,
-			"generating_since": nil, "critical_count": critical, "medium_count": medium,
-			"low_count": low, "review_verdict": verdict, "model_fallback": modelFallback,
-			"review_run_json": reviewRunJSON, "error_message": "", "error_retry_count": 0,
-		})
-	if result.Error != nil {
-		return false, fmt.Errorf("carry PR review forward for run %s: %w", reviewRunID, result.Error)
-	}
-	return result.RowsAffected == 1, nil
-}
-
 // FinalizeReviewRunSuccess atomically terminalizes a holder-owned run and, when
 // that run still owns the matching PR+commit projection, publishes its result
 // there. Losing the mutable projection is a successful immutable completion:

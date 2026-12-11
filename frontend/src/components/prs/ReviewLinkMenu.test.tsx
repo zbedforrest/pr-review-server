@@ -356,23 +356,4 @@ describe('ReviewLinkMenu published indicator', () => {
     act(() => vi.advanceTimersByTime(300));
     expect(screen.queryByText(/posted to pr/i)).toBeNull();
   });
-
-  it('notes when the diff is unchanged from an earlier reviewed commit', () => {
-    renderMenu({
-      pr: makePR({
-        review_run: {
-          run_id: 'run-0123456789abcdef0123456789abcdef',
-          started_at: '2026-08-18T12:00:00Z',
-          completed_at: '2026-08-18T12:02:00Z',
-          duration_ms: 120000,
-          models: [],
-          carried_from_sha: '1111111111111111111111111111111111111111',
-        },
-      }),
-    });
-    fireEvent.mouseEnter(screen.getByRole('link', { name: /view/i }).parentElement!);
-    act(() => vi.advanceTimersByTime(300));
-    expect(screen.getByText(/Diff unchanged since/)).toBeTruthy();
-    expect(screen.getByText('1111111')).toBeTruthy();
-  });
 });

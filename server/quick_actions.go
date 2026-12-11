@@ -263,11 +263,9 @@ func validateQuickAction(req *quickActionRequest) *quickActionError {
 func draftApproveGate(pr *db.PR, head string) *quickActionError {
 	prism, greptile := "absent", "absent"
 	if strings.EqualFold(pr.LastCommitSHA, head) {
-		if !isCarriedReview(pr.ReviewRunJSON) {
-			prism = "red"
-			if (pr.ReviewVerdict == "approve" || pr.ReviewVerdict == "approve_suggestions") && pr.CriticalCount == 0 && pr.Status == "completed" {
-				prism = "green"
-			}
+		prism = "red"
+		if (pr.ReviewVerdict == "approve" || pr.ReviewVerdict == "approve_suggestions") && pr.CriticalCount == 0 && pr.Status == "completed" {
+			prism = "green"
 		}
 		greptile = greptileStatusFor(*pr)
 	}
@@ -286,16 +284,6 @@ func draftApproveGate(pr *db.PR, head string) *quickActionError {
 		"Draft PR: approve needs PRism and Greptile green on this head (" + strings.Join(failing, " and ") + " not green)",
 		map[string]string{"prism": prism, "greptile": greptile},
 	}
-}
-
-func isCarriedReview(reviewRunJSON string) bool {
-	if reviewRunJSON == "" {
-		return false
-	}
-	var info struct {
-		CarriedFromSHA string `json:"carried_from_sha"`
-	}
-	return json.Unmarshal([]byte(reviewRunJSON), &info) == nil && info.CarriedFromSHA != ""
 }
 
 // greptileStatusFor reads the stored verdict, which only counts for the head

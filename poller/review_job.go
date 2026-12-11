@@ -1114,7 +1114,7 @@ func (p *Poller) restoreCompletedReviewForHead(job ReviewJob) (bool, bool, error
 			return false, true, err
 		}
 		if projected {
-			p.restoreMergeConfidenceFromSidecar(job.RunID, pr, pr.CommitSHA)
+			p.restoreMergeConfidenceFromSidecar(job.RunID, pr)
 		}
 		return projected, true, nil
 	}
@@ -1130,18 +1130,18 @@ func (p *Poller) restoreCompletedReviewForHead(job ReviewJob) (bool, bool, error
 			return false, true, err
 		}
 		if projected {
-			p.restoreMergeConfidenceFromSidecar(job.RunID, pr, pr.CommitSHA)
+			p.restoreMergeConfidenceFromSidecar(job.RunID, pr)
 		}
 		return projected, true, nil
 	}
 	return false, false, nil
 }
 
-func (p *Poller) restoreMergeConfidenceFromSidecar(projectionRunID string, pr github.PullRequest, sidecarSHA string) {
+func (p *Poller) restoreMergeConfidenceFromSidecar(projectionRunID string, pr github.PullRequest) {
 	if p.storage == nil && (p.gcsClient == nil || p.gcsClient.BucketName() == "") && p.reviewDir == "" {
 		return
 	}
-	pl, err := p.loadReviewPayload(context.Background(), pr.Owner, pr.Repo, pr.Number, sidecarSHA)
+	pl, err := p.loadReviewPayload(context.Background(), pr.Owner, pr.Repo, pr.Number, pr.CommitSHA)
 	if err != nil || pl == nil {
 		return
 	}

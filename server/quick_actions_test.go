@@ -602,23 +602,6 @@ func TestQuickAction_DraftApproveGate(t *testing.T) {
 		w, _ := env.do(t, http.MethodPost, quickActionBody(nil), sessionToken(), nil)
 		assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	})
-	t.Run("carried prism review counts as absent", func(t *testing.T) {
-		env := newQuickActionEnv(t)
-		env.gh.draftJSON = "true"
-		require.NoError(t, env.database.UpdatePRDraft("acme", "example", 123, true))
-		require.NoError(t, env.database.MarkPRCompleted(
-			"acme", "example", 123, qaHead, "r.html", 0, 0, 0, "approve", false,
-			"run-old", `{"carried_from_sha":"`+qaOtherSHA+`"}`,
-		))
-		_, err := env.database.SetPRGreptileStatus("acme", "example", 123, qaHead, "green", 1)
-		require.NoError(t, err)
-		w, got := env.do(t, http.MethodPost, quickActionBody(nil), sessionToken(), nil)
-		assert.Equal(t, http.StatusUnprocessableEntity, w.Code)
-		assert.Equal(t, "draft_not_green", got["code"])
-		details := got["details"].(map[string]any)
-		assert.Equal(t, "absent", details["prism"])
-		assert.Equal(t, "green", details["greptile"])
-	})
 	t.Run("prism red", func(t *testing.T) {
 		env := newQuickActionEnv(t)
 		setDraftReviewState(t, env, "request_changes", 0, "green", qaHead)

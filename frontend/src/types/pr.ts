@@ -89,7 +89,6 @@ export interface ReviewRun {
   profile_label?: string;
   // Where a lite run's inlined diff came from: the worktree or the GitHub API.
   diff_source?: 'git' | 'api';
-  carried_from_sha?: string;
 }
 
 export interface ReviewConfigSnapshot {
