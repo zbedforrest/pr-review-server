@@ -1364,7 +1364,7 @@ func classifyReviewFailure(err error, stage string) (string, string) {
 				return "provider_quota_exhausted", "fallback"
 			}
 		}
-		return "finder_failed", "fallback"
+		return "fallback_failed", "fallback"
 	}
 	if err != nil {
 		msg := err.Error()

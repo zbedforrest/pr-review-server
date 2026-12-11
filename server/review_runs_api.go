@@ -997,8 +997,8 @@ func publicFailureMessage(terminalCode string) string {
 		return "the review agent reached its turn limit before finishing"
 	case "provider_quota_exhausted":
 		return "the review provider quota or spend limit was reached"
-	case "finder_failed":
-		return "the first-pass finders failed to produce enough valid reviews"
+	case "fallback_failed":
+		return "first-pass finders failed and the backup review agent failed"
 	case "first_pass_failed":
 		return "the first-pass review stage failed"
 	case "fetch_failed":

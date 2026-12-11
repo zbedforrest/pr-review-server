@@ -2570,10 +2570,10 @@ func TestFailedReviewRunRecordsSpecificTerminalCodeAndStage(t *testing.T) {
 			wantStage: "agent",
 		},
 		{
-			name:      "finder failure",
+			name:      "fallback config failure",
 			runID:     "run-50000000000000000000000000000011",
 			err:       fmt.Errorf("agent review: %w: fallback config invalid", errEnsembleTooFewValid),
-			wantCode:  "finder_failed",
+			wantCode:  "fallback_failed",
 			wantStage: "fallback",
 		},
 		{

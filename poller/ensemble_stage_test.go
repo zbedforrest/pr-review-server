@@ -333,7 +333,7 @@ func TestRunEnsembleStageFallbackFailurePreservesFinderCause(t *testing.T) {
 		{
 			name:      "fallback generic error",
 			runErr:    errors.New("agent crashed"),
-			wantCode:  "finder_failed",
+			wantCode:  "fallback_failed",
 			wantStage: "fallback",
 		},
 	}

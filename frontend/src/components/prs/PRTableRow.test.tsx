@@ -161,6 +161,14 @@ describe('PRTableRow review cell', () => {
     cleanup();
     renderRow(makePR({
       status: 'error',
+      failure_code: 'fallback_failed',
+      failure_message: 'first-pass finders failed and the backup review agent failed',
+    }));
+    expect(screen.getByText('Fallback failed')).toBeTruthy();
+
+    cleanup();
+    renderRow(makePR({
+      status: 'error',
       failure_code: 'lease_abandoned',
       failure_message: 'the review exceeded its execution budget',
     }));

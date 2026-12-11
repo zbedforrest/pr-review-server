@@ -185,17 +185,31 @@ func TestReviewTimeoutCoversAFallbackWithARaisedWallClock(t *testing.T) {
 	assert.Equal(t, 2400, AgentBudgetSeconds(runconfig.ProfileLite, 1200))
 }
 
-func TestEnsembleFallbackScalesForThousandLinePRWithoutCeilingClamp(t *testing.T) {
+func TestEnsembleFallbackSizeBudgetIsHeldToTheDeploymentCeiling(t *testing.T) {
 	p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
+	fallbackFor := func() service.AgentConfig {
+		job := liteReviewJob(t, "run-51000000000000000000000000000017", runconfig.ProfileLite)
+		cfg, err := p.ensembleFallbackConfig(job.Config, p.agentConfigForExecution(&reviewExecution{Job: job}, "tok"))
+		require.NoError(t, err)
+		require.NotNil(t, cfg.SizeWallClock)
+		return cfg
+	}
+
+	p.cfg.ReviewMaxWallClockSec = 900
+	raised := fallbackFor()
+	assert.Zero(t, raised.SizeWallClock(799))
+	assert.Equal(t, 480*time.Second, raised.SizeWallClock(1000))
+	assert.Greater(t, raised.SizeWallClock(1000), raised.WallClock)
+	assert.Equal(t, 600*time.Second, raised.SizeWallClock(1500))
+	assert.Equal(t, 900*time.Second, raised.SizeWallClock(3000))
+
 	p.cfg.ReviewMaxWallClockSec = fallbackReviewMaxWallClockSec
-	job := liteReviewJob(t, "run-51000000000000000000000000000017", runconfig.ProfileLite)
-	cfg, err := p.ensembleFallbackConfig(job.Config, p.agentConfigForExecution(&reviewExecution{Job: job}, "tok"))
-	require.NoError(t, err)
-	require.NotNil(t, cfg.SizeWallClock)
-	assert.Zero(t, cfg.SizeWallClock(799))
-	assert.Equal(t, 480*time.Second, cfg.SizeWallClock(1000))
-	assert.Equal(t, 600*time.Second, cfg.SizeWallClock(1500))
-	assert.Equal(t, 900*time.Second, cfg.SizeWallClock(3000))
+	held := fallbackFor()
+	assert.Equal(t, 360*time.Second, held.SizeWallClock(1000))
+	assert.Equal(t, 360*time.Second, held.SizeWallClock(3000))
+
+	p.cfg.FirstPassProvider = "no-such-provider"
+	assert.Zero(t, fallbackFor().SizeWallClock(3000), "an unreadable policy keeps the size tiers off")
 }
 
 func TestAgentConfigForExecutionFollowsTheProfile(t *testing.T) {

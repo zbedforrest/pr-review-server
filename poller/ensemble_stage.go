@@ -217,7 +217,7 @@ func (p *Poller) ensembleFallbackConfig(run runconfig.Snapshot, base service.Age
 	} else {
 		cfg.WallClock = time.Duration(eff.Agent.WallClockSeconds) * time.Second
 		cfg.CappedDiffWallClock = time.Duration(runconfig.CappedDiffWallClockSeconds(eff)) * time.Second
-		cfg.SizeWallClock = sizeWallClock(eff, 0)
+		cfg.SizeWallClock = sizeWallClock(eff, p.wallClockCeiling())
 	}
 	cfg.Invocation = 0
 	return cfg, nil

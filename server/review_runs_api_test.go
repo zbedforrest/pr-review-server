@@ -567,9 +567,9 @@ func TestFailedReviewRunOmitsReportLinksAndExposesFailureCause(t *testing.T) {
 		},
 		{
 			runID:        "run-40000000000000000000000000000002",
-			terminalCode: "finder_failed",
+			terminalCode: "fallback_failed",
 			failureStage: "fallback",
-			wantMessage:  "the first-pass finders failed to produce enough valid reviews",
+			wantMessage:  "first-pass finders failed and the backup review agent failed",
 		},
 		{
 			runID:        "run-40000000000000000000000000000003",
