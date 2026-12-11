@@ -185,6 +185,33 @@ func TestReviewTimeoutCoversAFallbackWithARaisedWallClock(t *testing.T) {
 	assert.Equal(t, 2400, AgentBudgetSeconds(runconfig.ProfileLite, 1200))
 }
 
+func TestEnsembleFallbackSizeBudgetIsHeldToTheDeploymentCeiling(t *testing.T) {
+	p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
+	fallbackFor := func() service.AgentConfig {
+		job := liteReviewJob(t, "run-51000000000000000000000000000017", runconfig.ProfileLite)
+		cfg, err := p.ensembleFallbackConfig(job.Config, p.agentConfigForExecution(&reviewExecution{Job: job}, "tok"))
+		require.NoError(t, err)
+		require.NotNil(t, cfg.SizeWallClock)
+		return cfg
+	}
+
+	p.cfg.ReviewMaxWallClockSec = 900
+	raised := fallbackFor()
+	assert.Zero(t, raised.SizeWallClock(799))
+	assert.Equal(t, 480*time.Second, raised.SizeWallClock(1000))
+	assert.Greater(t, raised.SizeWallClock(1000), raised.WallClock)
+	assert.Equal(t, 600*time.Second, raised.SizeWallClock(1500))
+	assert.Equal(t, 900*time.Second, raised.SizeWallClock(3000))
+
+	p.cfg.ReviewMaxWallClockSec = fallbackReviewMaxWallClockSec
+	held := fallbackFor()
+	assert.Equal(t, 360*time.Second, held.SizeWallClock(1000))
+	assert.Equal(t, 360*time.Second, held.SizeWallClock(3000))
+
+	p.cfg.FirstPassProvider = "no-such-provider"
+	assert.Zero(t, fallbackFor().SizeWallClock(3000), "an unreadable policy keeps the size tiers off")
+}
+
 func TestAgentConfigForExecutionFollowsTheProfile(t *testing.T) {
 	p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
 	p.bugMemory = &service.BugMemoryLibrary{Version: "v1"}
@@ -214,11 +241,12 @@ func TestAgentConfigForExecutionFollowsTheProfile(t *testing.T) {
 
 	assert.Equal(t, ReviewPipelineMargin+900*time.Second, reviewTimeout(plain.Config.Effective), "the lease covers the largest size budget")
 	assert.Equal(t, 360*time.Second, liteCfg.SizeWallClock(3000), "the size budget is held to the deployment ceiling")
-	assert.Zero(t, liteCfg.SizeWallClock(1499))
+	assert.Zero(t, liteCfg.SizeWallClock(799))
 	p.cfg.ReviewMaxWallClockSec = 900
 	raised := p.agentConfigForExecution(&reviewExecution{Job: plain}, "tok")
 	assert.Equal(t, 900*time.Second, raised.SizeWallClock(3000), "a 900 s ceiling admits the largest tier")
 	assert.Equal(t, 600*time.Second, raised.SizeWallClock(1500))
+	assert.Equal(t, 480*time.Second, raised.SizeWallClock(1000))
 	assert.Equal(t, ReviewPipelineMargin+600*time.Second, reviewTimeout(lite.Config.Effective))
 
 	full := customReviewJob(t, "run-51000000000000000000000000000006")

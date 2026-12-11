@@ -16,11 +16,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	githubclient "pr-review-server/github"
 )
 
 const maxRepositoryRead = 64 << 10
 
-var fullRevision = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var repositoryComponent = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 var errUnsearchableBlob = errors.New("binary or oversized repository file")
 
@@ -114,7 +115,7 @@ func (r *GitRepository) runInput(ctx context.Context, limit int, input string, a
 // missingCommits returns the revisions that are not commits in the
 // repository or its alternate, checked in one git process.
 func (r *GitRepository) missingCommits(ctx context.Context, revisions []string) ([]string, error) {
-	out, err := r.runInput(ctx, 64*len(revisions)+64, strings.Join(revisions, "\n")+"\n", "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	out, err := r.runInput(ctx, 96*len(revisions)+64, strings.Join(revisions, "\n")+"\n", "cat-file", "--batch-check=%(objectname) %(objecttype)")
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +146,7 @@ func NewGitRepository(ctx context.Context, root string, target Target, revisions
 		return nil, fmt.Errorf("invalid revision inventory")
 	}
 	for _, sha := range revisions {
-		if !fullRevision.MatchString(sha) {
+		if !githubclient.IsLowerFullSHA(sha) || len(sha) != len(revisions[0]) {
 			return nil, fmt.Errorf("invalid revision")
 		}
 	}
@@ -160,7 +161,12 @@ func NewGitRepository(ctx context.Context, root string, target Target, revisions
 			r.Close()
 		}
 	}()
-	if _, err = r.run(ctx, 4096, "init", "--bare", "--template=", directory); err != nil {
+	initArgs := []string{"init", "--bare", "--template="}
+	if len(revisions[0]) == 64 {
+		initArgs = append(initArgs, "--object-format=sha256")
+	}
+	initArgs = append(initArgs, directory)
+	if _, err = r.run(ctx, 4096, initArgs...); err != nil {
 		return nil, err
 	}
 	if reference != "" {
@@ -290,7 +296,7 @@ func (r *GitRepository) MergeBase(ctx context.Context, base, head string) (strin
 		return "", err
 	}
 	sha := strings.TrimSpace(out)
-	if !fullRevision.MatchString(sha) {
+	if !githubclient.IsLowerFullSHA(sha) {
 		return "", fmt.Errorf("invalid merge base")
 	}
 	r.revisions[sha] = true
@@ -327,7 +333,7 @@ func (r *GitRepository) readBlob(ctx context.Context, revision, p string) (strin
 		return "", fmt.Errorf("file unavailable")
 	}
 	fields := strings.Fields(parts[0])
-	if len(fields) != 3 || (fields[0] != "100644" && fields[0] != "100755") || fields[1] != "blob" || !fullRevision.MatchString(fields[2]) {
+	if len(fields) != 3 || (fields[0] != "100644" && fields[0] != "100755") || fields[1] != "blob" || !githubclient.IsLowerFullSHA(fields[2]) {
 		return "", fmt.Errorf("non-regular file denied")
 	}
 	sizeText, err := r.run(ctx, 64, "cat-file", "-s", fields[2])
@@ -354,7 +360,7 @@ func (r *GitRepository) readBlob(ctx context.Context, revision, p string) (strin
 func (r *GitRepository) Read(ctx context.Context, name string, req ReadRequest) (ReadResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !fullRevision.MatchString(req.Revision) || !r.revisions[req.Revision] {
+	if !githubclient.IsLowerFullSHA(req.Revision) || !r.revisions[req.Revision] {
 		return ReadResult{}, fmt.Errorf("unregistered revision")
 	}
 	if !validRepositoryPath(req.Path, true) {
@@ -379,7 +385,7 @@ func (r *GitRepository) Read(ctx context.Context, name string, req ReadRequest) 
 		}
 		return ReadResult{Text: text}, nil
 	case "read_diff":
-		if !fullRevision.MatchString(req.OtherRevision) || !r.revisions[req.OtherRevision] {
+		if !githubclient.IsLowerFullSHA(req.OtherRevision) || !r.revisions[req.OtherRevision] {
 			return ReadResult{}, fmt.Errorf("unregistered revision")
 		}
 		key := req.OtherRevision + "\x00" + req.Revision + "\x00" + req.Path

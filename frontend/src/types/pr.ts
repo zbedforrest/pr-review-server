@@ -9,6 +9,8 @@ export interface PR {
   review_url: string;
   status: 'pending' | 'generating' | 'agent_reviewing' | 'completed' | 'error';
   error_message?: string;
+  failure_code?: string;
+  failure_message?: string;
   title: string;
   author: string;
   generating_since: string | null;

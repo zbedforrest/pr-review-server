@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	githubclient "pr-review-server/github"
 )
 
 var ErrInvestigationLimit = errors.New("investigation resource limit exceeded")
@@ -60,7 +62,7 @@ func decodeStrict(data []byte, v any) error {
 	return nil
 }
 func allowedRevision(s Snapshot, rev string) bool {
-	if !fullSHA.MatchString(rev) {
+	if !githubclient.IsFullSHA(rev) {
 		return false
 	}
 	for _, r := range append([]string{s.Revision.Head, s.Revision.Base, s.Revision.MergeBase}, s.AllowedRevisions...) {

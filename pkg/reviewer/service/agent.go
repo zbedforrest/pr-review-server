@@ -44,6 +44,9 @@ const DefaultAgentPrepBudget = 4 * time.Minute
 // before the agent spawns; the run's terminal code is derived from it.
 var ErrCloneTimeout = errors.New("clone_timeout")
 
+// ErrAgentWallClockTimeout is wrapped when the agent's wall-clock deadline expires.
+var ErrAgentWallClockTimeout = errors.New("wall-clock timeout")
+
 // AgentConfig holds runtime knobs for a single agent-review invocation.
 type AgentConfig struct {
 	// SharedCheckout is a worktree of the PR head prepared by the caller (see
@@ -547,16 +550,20 @@ func RunAgentReview(
 		logRemovable = true
 	}
 
-	if parseErr != nil {
-		// Turn-cap hit or parse error — subprocess already killed inside parser.
+	if parseErr != nil && strings.Contains(parseErr.Error(), "max-turns") {
 		persistFailureLog()
 		return nil, fmt.Errorf("agent: %w (%s; stderr: %s)", parseErr, usage, redact(stderrBuf))
 	}
 
 	if runCtx.Err() == context.DeadlineExceeded {
 		persistFailureLog()
-		return nil, fmt.Errorf("agent: wall-clock timeout (%s; %s; stderr: %s)",
-			wallClock, usage, redact(stderrBuf))
+		return nil, fmt.Errorf("agent: %w (%s; %s; stderr: %s)",
+			ErrAgentWallClockTimeout, wallClock, usage, redact(stderrBuf))
+	}
+
+	if parseErr != nil {
+		persistFailureLog()
+		return nil, fmt.Errorf("agent: %w (%s; stderr: %s)", parseErr, usage, redact(stderrBuf))
 	}
 
 	// The stream error outranks the exit status: the CLI reports API failures

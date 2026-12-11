@@ -314,7 +314,7 @@ func (s *Server) admitApprovalScan(w http.ResponseWriter, r *http.Request, user 
 	}
 	unique := map[string]approval.Target{}
 	for _, target := range request.Targets {
-		if !isSafeGitHubName(target.Owner) || !isSafeGitHubName(target.Repo) || target.Number < 1 || len(target.ExpectedHeadSHA) != 40 || !isSafeSHA(target.ExpectedHeadSHA) {
+		if !isSafeGitHubName(target.Owner) || !isSafeGitHubName(target.Repo) || target.Number < 1 || !isFullSHA(target.ExpectedHeadSHA) {
 			writeV1Error(w, 400, "invalid_request", "Targets require repository coordinates and a full head SHA")
 			return
 		}

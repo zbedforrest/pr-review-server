@@ -317,3 +317,37 @@ func TestCollectorSummaryCoverageCountsRemainEvidence(t *testing.T) {
 	}
 	t.Fatal("summary source missing")
 }
+
+func TestCollectorIgnoresEvidenceRevisionsWithMismatchedLength(t *testing.T) {
+	c, remote := fixtureCollector()
+	sha256 := strings.Repeat("d", 64)
+	sha1 := strings.Repeat("c", 40)
+	remote.Reviews = []*gh.PullRequestReview{fixtureReview(1, 20, "Bot", "COMMENTED", sha256)}
+	remote.InlineComments = []*gh.PullRequestComment{{ID: gh.Int64(1), Path: gh.String("a.go"), OriginalLine: gh.Int(1), OriginalCommitID: gh.String(sha1)}}
+	remote.Threads = []githubclient.ApprovalThread{{ID: "t1", Comments: []int64{1}}}
+	s := collectFixture(t, c)
+	for _, rev := range s.AllowedRevisions {
+		if len(rev) != 40 {
+			t.Fatalf("SHA-1 target allowed mismatched revision %q", rev)
+		}
+	}
+
+	head256, base256 := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	remote.PR.Head.SHA = &head256
+	remote.PR.Base.SHA = &base256
+	remote.MergeBase = base256
+	remote.Checks[0].HeadSHA = &head256
+	s = collectFixture(t, c)
+	hasEvidence256 := false
+	for _, rev := range s.AllowedRevisions {
+		if len(rev) != 64 {
+			t.Fatalf("SHA-256 target allowed mismatched revision %q", rev)
+		}
+		if rev == sha256 {
+			hasEvidence256 = true
+		}
+	}
+	if !hasEvidence256 {
+		t.Fatalf("SHA-256 target dropped matching evidence revision %q from %v", sha256, s.AllowedRevisions)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"html/template"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gomarkdown/markdown"
+	"github.com/gomarkdown/markdown/ast"
 	mdhtml "github.com/gomarkdown/markdown/html"
 	"github.com/gomarkdown/markdown/parser"
 	"github.com/microcosm-cc/bluemonday"
@@ -25,22 +27,133 @@ import (
 //go:embed templates
 var templateFS embed.FS
 
+const headingIDPrefix = "user-content-"
+
 // mdSanitizer strips dangerous HTML (script tags, event handlers, etc.) from
 // rendered Markdown so that untrusted input (PR descriptions, AI review text)
 // cannot inject script into the review page.
-var mdSanitizer = bluemonday.UGCPolicy()
+var mdSanitizer = func() *bluemonday.Policy {
+	p := bluemonday.UGCPolicy()
+	p.AllowAttrs("id").Matching(regexp.MustCompile(`^user-content-[\p{L}\p{N}\p{M}_-]+$`)).OnElements("h1", "h2", "h3", "h4", "h5", "h6")
+	return p
+}()
 
 // MathJax is left out so a dollar sign in prose stays a dollar sign.
-const mdExtensions = (parser.CommonExtensions | parser.AutoHeadingIDs) &^ parser.MathJax
+const mdExtensions = parser.CommonExtensions &^ parser.MathJax
 
 // renderMarkdown converts Markdown to HTML and sanitizes the result. Use this
 // for genuine Markdown fields. Do NOT use it for code or diff text: that is
 // not Markdown and must be passed through html.EscapeString instead.
 func renderMarkdown(s string) template.HTML {
+	doc := parseMarkdown(s)
+	rewriteHeadingLinks(doc, assignGitHubHeadingIDs(doc))
+	return renderMarkdownDoc(doc)
+}
+
+func parseMarkdown(s string) ast.Node {
+	return markdown.Parse([]byte(s), parser.NewWithExtensions(mdExtensions))
+}
+
+func renderMarkdownDoc(doc ast.Node) template.HTML {
 	// Flags 0 keeps Smartypants off, so fractions, dashes and quotes stay as written.
 	renderer := mdhtml.NewRenderer(mdhtml.RendererOptions{Flags: 0})
-	unsafe := markdown.ToHTML([]byte(s), parser.NewWithExtensions(mdExtensions), renderer)
+	unsafe := markdown.Render(doc, renderer)
 	return template.HTML(mdSanitizer.SanitizeBytes(unsafe))
+}
+
+// assignGitHubHeadingIDs gives every heading a prefixed GitHub-style id and
+// returns the map from the bare slug to that id.
+func assignGitHubHeadingIDs(doc ast.Node) map[string]string {
+	taken := map[string]bool{}
+	nextSuffix := map[string]int{}
+	generated := map[string]string{}
+
+	ast.WalkFunc(doc, func(node ast.Node, entering bool) ast.WalkStatus {
+		h, ok := node.(*ast.Heading)
+		if !ok || !entering {
+			return ast.GoToNext
+		}
+		base := h.HeadingID
+		if base == "" {
+			base = githubHeadingSlug(headingText(h))
+		}
+		if base == "" {
+			return ast.GoToNext
+		}
+		id := base
+		if taken[id] {
+			n := nextSuffix[base]
+			for {
+				n++
+				id = fmt.Sprintf("%s-%d", base, n)
+				if !taken[id] {
+					nextSuffix[base] = n
+					break
+				}
+			}
+		}
+		taken[id] = true
+		prefixed := headingIDPrefix + id
+		generated[id] = prefixed
+		h.HeadingID = prefixed
+		return ast.GoToNext
+	})
+	return generated
+}
+
+func rewriteHeadingLinks(doc ast.Node, generated map[string]string) {
+	if len(generated) == 0 {
+		return
+	}
+	ast.WalkFunc(doc, func(node ast.Node, entering bool) ast.WalkStatus {
+		link, ok := node.(*ast.Link)
+		if !ok || !entering || !strings.HasPrefix(string(link.Destination), "#") {
+			return ast.GoToNext
+		}
+		frag := string(link.Destination[1:])
+		if id, ok := generated[frag]; ok {
+			link.Destination = []byte("#" + id)
+		} else if unescaped, err := url.PathUnescape(frag); err == nil {
+			if id, ok := generated[unescaped]; ok {
+				link.Destination = []byte("#" + id)
+			}
+		}
+		return ast.GoToNext
+	})
+}
+
+func headingText(h *ast.Heading) string {
+	var b strings.Builder
+	ast.WalkFunc(h, func(node ast.Node, entering bool) ast.WalkStatus {
+		if !entering {
+			return ast.GoToNext
+		}
+		switch n := node.(type) {
+		case *ast.Image:
+			return ast.SkipChildren
+		case *ast.Text:
+			b.WriteString(html.UnescapeString(string(n.Literal)))
+		case *ast.Code:
+			b.Write(n.Literal)
+		}
+		return ast.GoToNext
+	})
+	return b.String()
+}
+
+func githubHeadingSlug(text string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(text) {
+		switch {
+		case r == '-' || r == '_':
+			b.WriteRune(r)
+		case unicode.IsSpace(r):
+			b.WriteByte('-')
+		case unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r):
+			b.WriteRune(unicode.ToLower(r))
+		}
+	}
+	return b.String()
 }
 
 // renderMarkdownInline renders s for a title or an inline slot: a lone
@@ -650,12 +763,18 @@ type descriptionView struct {
 
 func buildDescription(body string) descriptionView {
 	paragraphs := splitParagraphs(body)
-	full := renderMarkdown(body)
+	fullDoc := parseMarkdown(body)
+	headingIDs := assignGitHubHeadingIDs(fullDoc)
+	rewriteHeadingLinks(fullDoc, headingIDs)
+	full := renderMarkdownDoc(fullDoc)
 	if len(paragraphs) <= 1 && utf8.RuneCountInString(strings.TrimSpace(body)) <= descriptionPreviewRunes {
 		return descriptionView{Full: full}
 	}
 	preview := truncateWords(firstProseParagraph(body), descriptionPreviewRunes)
-	return descriptionView{Folded: true, Preview: renderMarkdown(preview), Full: full}
+	// The preview gets no heading ids of its own: its links point into the full body.
+	previewDoc := parseMarkdown(preview)
+	rewriteHeadingLinks(previewDoc, headingIDs)
+	return descriptionView{Folded: true, Preview: renderMarkdownDoc(previewDoc), Full: full}
 }
 
 var (

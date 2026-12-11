@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { usePRs } from '@/hooks/usePRs';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
+import { useStatus } from '@/hooks/useStatus';
 import { useTelemetry } from '@/hooks/useTelemetry';
 import { useSectionsConfig } from '@/hooks/useSectionsConfig';
 import { PRTable } from './PRTable';
@@ -34,6 +35,7 @@ export function ReviewPRsSection({
 }: ReviewPRsSectionProps) {
   const { data: prs, isLoading, error } = usePRs();
   const { data: currentUser } = useCurrentUser();
+  const { data: status } = useStatus();
   const { track } = useTelemetry();
   const {
     sections,
@@ -140,7 +142,7 @@ export function ReviewPRsSection({
     globallyFiltered.filter((pr) => !matchedKeys.has(prKey(pr)))
   );
 
-  const showSyncBanner = !isLoading && !error && allPRs.length === 0;
+  const showSyncBanner = !isLoading && !error && allPRs.length === 0 && status?.polling_enabled === true;
 
   const handleDrop = (targetIndex: number) => {
     if (dragIndex === null || dragIndex === targetIndex) return;

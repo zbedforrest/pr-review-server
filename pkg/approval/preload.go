@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	githubclient "pr-review-server/github"
 )
 
 // Preload is the first prompt of an investigation: every review artifact,
@@ -54,7 +56,7 @@ func (p Preload) revision(ref string) string {
 	if sha, ok := p.Revisions[strings.ToUpper(ref)]; ok {
 		return sha
 	}
-	if fullSHA.MatchString(ref) {
+	if githubclient.IsFullSHA(ref) {
 		return strings.ToLower(ref)
 	}
 	return ref
