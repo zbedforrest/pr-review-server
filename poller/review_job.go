@@ -1081,7 +1081,7 @@ func (p *Poller) claimPRForReviewRun(job ReviewJob) (*db.PR, error) {
 	current, err := p.db.GetPR(pr.Owner, pr.Repo, pr.Number)
 	if err != nil {
 		log.Printf("[REVIEWER] WARNING: could not read PR %d before claiming it for %s: %v", pr.Number, job.RunID, err)
-	} else if current != nil && current.Status == "completed" && strings.EqualFold(current.LastCommitSHA, pr.CommitSHA) {
+	} else if current != nil && current.Status == "completed" && strings.EqualFold(current.LastCommitSHA, pr.CommitSHA) && p.shownReviewIsForHead(current, pr.CommitSHA) {
 		snapshot := *current
 		if current.MergeConfidence != nil {
 			score := *current.MergeConfidence
@@ -1093,6 +1093,19 @@ func (p *Poller) claimPRForReviewRun(job ReviewJob) (*db.PR, error) {
 		return nil, err
 	}
 	return shown, nil
+}
+
+// shownReviewIsForHead confirms through the run ledger that the review on the
+// row was run on head, since the row's head can move ahead of its review.
+func (p *Poller) shownReviewIsForHead(row *db.PR, head string) bool {
+	if row.ReviewRunID == "" {
+		return false
+	}
+	run, err := p.db.GetReviewRun(row.ReviewRunID)
+	if err != nil || run == nil {
+		return false
+	}
+	return run.Status == db.ReviewRunStatusCompleted && strings.EqualFold(run.CommitSHA, head)
 }
 
 func (p *Poller) projectReviewRunError(job ReviewJob, shownBeforeClaim *db.PR, message string) (bool, error) {

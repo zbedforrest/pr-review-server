@@ -2724,6 +2724,30 @@ func TestFailedReviewOfNewHeadDoesNotRestoreEarlierHeadReview(t *testing.T) {
 	assert.Equal(t, "error", got.Status)
 }
 
+func TestFailedReviewDoesNotRestoreAReviewTheLedgerCannotTieToTheHead(t *testing.T) {
+	database := NewMockDatabase()
+	gen := scoredReviewGenerator()
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), gen)
+
+	job := reviewJobWithoutAgent(t, "run-53000000000000000000000000000011")
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		LastCommitSHA: job.PR.CommitSHA, Status: "completed", Author: job.PR.Author,
+		ReviewHTMLPath: gcs.ReviewFileName(job.PR.Owner, job.PR.Repo, job.PR.Number, "9999999999999999999999999999999999999999"),
+		ReviewRunID:    "run-53000000000000000000000000000010",
+	}))
+	gen.Results[fmt.Sprintf("%s/%s/%d", job.PR.Owner, job.PR.Repo, job.PR.Number)] = struct {
+		Result *ReviewResult
+		Err    error
+	}{Err: errors.New("provider error")}
+	require.NoError(t, p.ProcessReviewJob(context.Background(), job))
+	waitForReviewJob(t, p, job)
+
+	got, err := database.GetPR(job.PR.Owner, job.PR.Repo, job.PR.Number)
+	require.NoError(t, err)
+	assert.Equal(t, "error", got.Status)
+}
+
 func TestFailedReviewRunRecordsSpecificTerminalCodeAndStage(t *testing.T) {
 	cases := []struct {
 		name      string

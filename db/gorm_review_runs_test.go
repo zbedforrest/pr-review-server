@@ -1634,6 +1634,12 @@ func TestRestorePRCompletedSnapshotForReviewRun(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, restored, "a run that does not hold the row restores nothing")
 
+	movedHead := *shown
+	movedHead.LastCommitSHA = "def456def456def456def456def456def456def4"
+	restored, err = database.RestorePRCompletedSnapshotForReviewRun(retryRun, &movedHead)
+	require.NoError(t, err)
+	assert.False(t, restored, "a snapshot of another head restores nothing")
+
 	restored, err = database.RestorePRCompletedSnapshotForReviewRun(retryRun, shown)
 	require.NoError(t, err)
 	require.True(t, restored)
@@ -1643,6 +1649,7 @@ func TestRestorePRCompletedSnapshotForReviewRun(t *testing.T) {
 	assert.Nil(t, got.GeneratingSince)
 	assert.Empty(t, got.ErrorMessage)
 	assert.Equal(t, shownRun, got.ReviewRunID)
+	assert.Equal(t, shown.ProjectionRunID, got.ProjectionRunID)
 	assert.Equal(t, "shown.html", got.ReviewHTMLPath)
 	assert.Equal(t, `{"run_id":"d1"}`, got.ReviewRunJSON)
 	assert.Equal(t, []int{2, 3, 4}, []int{got.CriticalCount, got.MediumCount, got.LowCount})

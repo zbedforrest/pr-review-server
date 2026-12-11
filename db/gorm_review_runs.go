@@ -86,7 +86,7 @@ func (g *GormDB) SetPRErrorForReviewRun(owner, repo string, prNumber int, runID,
 
 // RestorePRCompletedSnapshotForReviewRun writes back the completed review a PR
 // row showed before runID claimed it. It applies only while runID still holds
-// the row in an in-flight state.
+// the row in an in-flight state on the snapshot's head.
 func (g *GormDB) RestorePRCompletedSnapshotForReviewRun(runID string, snapshot *PR) (bool, error) {
 	if runID == "" || snapshot == nil {
 		return false, fmt.Errorf("restore PR completed snapshot: run ID and snapshot are required")
@@ -98,9 +98,11 @@ func (g *GormDB) RestorePRCompletedSnapshotForReviewRun(runID string, snapshot *
 	result := g.db.Model(&PRModel{}).
 		Where("repo_owner = ? AND repo_name = ? AND pr_number = ? AND projection_run_id = ?", snapshot.RepoOwner, snapshot.RepoName, snapshot.PRNumber, runID).
 		Where("status IN ?", []string{"generating", "agent_reviewing"}).
+		Where("LOWER(last_commit_sha) = LOWER(?)", snapshot.LastCommitSHA).
 		Updates(map[string]any{
 			"status": "completed", "review_path": snapshot.ReviewHTMLPath,
-			"last_reviewed_at": snapshot.LastReviewedAt, "generating_since": nil,
+			"projection_run_id": snapshot.ProjectionRunID,
+			"last_reviewed_at":  snapshot.LastReviewedAt, "generating_since": nil,
 			"critical_count": snapshot.CriticalCount, "medium_count": snapshot.MediumCount,
 			"low_count": snapshot.LowCount, "review_verdict": snapshot.ReviewVerdict,
 			"model_fallback": snapshot.ModelFallback, "review_run_id": snapshot.ReviewRunID,

@@ -573,9 +573,10 @@ func (m *MockDatabase) RestorePRCompletedSnapshotForReviewRun(runID string, snap
 	defer m.mu.Unlock()
 	key := prDBKey(snapshot.RepoOwner, snapshot.RepoName, snapshot.PRNumber)
 	pr := m.PRs[key]
-	if pr == nil || m.ProjectionRunIDs[key] != runID || (pr.Status != "generating" && pr.Status != "agent_reviewing") {
+	if pr == nil || m.ProjectionRunIDs[key] != runID || (pr.Status != "generating" && pr.Status != "agent_reviewing") || !strings.EqualFold(pr.LastCommitSHA, snapshot.LastCommitSHA) {
 		return false, nil
 	}
+	m.ProjectionRunIDs[key] = snapshot.ProjectionRunID
 	pr.Status = "completed"
 	pr.ReviewHTMLPath = snapshot.ReviewHTMLPath
 	pr.LastReviewedAt = snapshot.LastReviewedAt
