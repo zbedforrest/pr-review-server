@@ -534,7 +534,7 @@ func pinnedSHAMatches(pin, served string) bool {
 	if isFullSHA(pin) {
 		return pin == served
 	}
-	return strings.HasPrefix(served, pin)
+	return shaPrefixMatch(pin, served)
 }
 
 func runIDFromFilename(filename string) string {

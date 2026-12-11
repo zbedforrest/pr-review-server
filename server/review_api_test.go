@@ -909,3 +909,22 @@ func TestReviewAPI_pin_by_full_sha_and_run_id_rejects_mismatched_sha(t *testing.
 	require.Len(t, respA.Findings, 1)
 	assert.Equal(t, "run A", respA.Findings[0].Comment)
 }
+
+func TestReviewAPI_abbreviated_pin_longer_than_legacy_filename_sha_is_served(t *testing.T) {
+	server, database, user, dir := newReviewAPITestServer(t)
+
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner:     "acme",
+		RepoName:      "example",
+		PRNumber:      39,
+		LastCommitSHA: "fedcba9111111111111111111111111111111111",
+		Status:        "pending",
+	}))
+	writeReviewFile(t, dir, "acme", "example", 39, "7654321", "<html>older commit</html>")
+
+	w := doReviewAPIGet(t, server, user, "/api/review/acme/example/39?sha=7654321aaaaa")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var resp reviewAPIResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, "7654321", resp.CommitSHA)
+}
