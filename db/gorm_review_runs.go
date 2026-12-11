@@ -282,6 +282,7 @@ func (g *GormDB) UpdatePRReviewRunJSONForRun(owner, repo string, prNumber int, r
 	}
 	result := g.db.Model(&PRModel{}).
 		Where("repo_owner = ? AND repo_name = ? AND pr_number = ? AND review_run_id = ?", owner, repo, prNumber, runID).
+		Where("(projection_run_id = ? OR projection_run_id IS NULL OR projection_run_id = '')", runID).
 		Update("review_run_json", reviewRunJSON)
 	if result.Error != nil {
 		return false, fmt.Errorf("update PR review_run_json for run %s: %w", runID, result.Error)

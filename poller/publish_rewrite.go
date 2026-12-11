@@ -153,7 +153,7 @@ func (p *Poller) runRewrite(ctx context.Context, exec *reviewExecution, run func
 		rep.CostUSD = res.CostUSD
 		rewriteSpent(day, res.CostUSD)
 	}
-	p.recordAuxStageAttempt(exec, apply, rewriteAttemptEvent(cfg, res, attemptStart, attemptEnd, err))
+	p.recordAuxStageAttempt(exec, apply, rewriteAttemptEvent(cfg, res, attemptStart, attemptEnd, err, isWallClockTimeout(ctx, err)))
 	rep.DurationMS = time.Since(started).Milliseconds()
 	if err != nil {
 		rep.Status, rep.Error = "error", err.Error()
@@ -192,7 +192,7 @@ func logRewrite(in service.RewriteInput, rep RewriteReport, items []rewriteItem)
 	log.Printf("[REWRITE %s/%s#%d] %s", in.Owner, in.Repo, in.PRNumber, body)
 }
 
-func rewriteAttemptEvent(cfg service.AgentConfig, res *service.RewriteResult, started, completed time.Time, err error) service.ProviderAttemptEvent {
+func rewriteAttemptEvent(cfg service.AgentConfig, res *service.RewriteResult, started, completed time.Time, err error, timedOut bool) service.ProviderAttemptEvent {
 	event := service.ProviderAttemptEvent{
 		Stage: "rewrite", InvocationNumber: 1, AttemptNumber: 1,
 		Provider: providerForBackend(cfg.Backend), Backend: cfg.Backend,
@@ -216,6 +216,10 @@ func rewriteAttemptEvent(cfg service.AgentConfig, res *service.RewriteResult, st
 		event.StopReason = "error"
 		event.ErrorCode = "rewrite_failed"
 		event.ErrorSummary = err.Error()
+		if timedOut {
+			event.StopReason = "wall_clock_timeout"
+			event.ErrorCode = "deadline_exceeded"
+		}
 	}
 	return event
 }

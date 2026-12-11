@@ -423,8 +423,16 @@ func TestEnsembleMergeRecordsStageAttemptsIncludingFallback(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		w.Header().Set("Content-Type", "application/json")
 		if req.Model == "primary-merge" {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":{"message":"bad model"}}`))
+			resp := map[string]any{
+				"model": "served-primary-merge",
+				"choices": []map[string]any{{
+					"message": map[string]any{"content": "not-json"},
+				}},
+				"usage": map[string]any{
+					"prompt_tokens": 50, "completion_tokens": 10, "cost": 0.05,
+				},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
 			return
 		}
 		reply := map[string]any{
@@ -478,9 +486,12 @@ func TestEnsembleMergeRecordsStageAttemptsIncludingFallback(t *testing.T) {
 		{{FilePath: "a.go", LineNumber: 10, Importance: "MEDIUM", CommentBody: "bug"}},
 	}
 
-	res, model := p.mergeEnsemble(context.Background(), execution, ens, runs)
+	res, model, mergeCost := p.mergeEnsemble(context.Background(), execution, ens, runs)
 	if res.Method != "author" || model != ensembleFallbackMergeModel {
 		t.Fatalf("merge method=%q model=%q err=%q", res.Method, model, res.AuthorErr)
+	}
+	if math.Abs(mergeCost-0.25) > 1e-9 {
+		t.Fatalf("mergeCost = %v, want 0.25", mergeCost)
 	}
 
 	attempts, err := mockDB.ListReviewStageAttempts(runID)
@@ -490,7 +501,7 @@ func TestEnsembleMergeRecordsStageAttemptsIncludingFallback(t *testing.T) {
 	if len(attempts) != 2 {
 		t.Fatalf("got %d attempts, want 2: %+v", len(attempts), attempts)
 	}
-	if attempts[0].Stage != "ensemble_merge" || attempts[0].AttemptNumber != 1 || attempts[0].Status != "failed" || attempts[0].RequestedModel != "primary-merge" {
+	if attempts[0].Stage != "ensemble_merge" || attempts[0].AttemptNumber != 1 || attempts[0].Status != "failed" || attempts[0].RequestedModel != "primary-merge" || math.Abs(attempts[0].CostUSD-0.05) > 1e-9 {
 		t.Fatalf("attempt 1 = %+v", attempts[0])
 	}
 	if attempts[1].Stage != "ensemble_merge" || attempts[1].AttemptNumber != 2 || attempts[1].Status != "completed" || math.Abs(attempts[1].CostUSD-0.20) > 1e-9 || attempts[1].InputTokens != 120 || attempts[1].OutputTokens != 45 {
@@ -498,7 +509,7 @@ func TestEnsembleMergeRecordsStageAttemptsIncludingFallback(t *testing.T) {
 	}
 
 	models := execution.providerModelUses()
-	if len(models) != 1 || models[0].Stage != "ensemble_merge" || math.Abs(models[0].CostUSD-0.20) > 1e-9 {
+	if len(models) != 1 || models[0].Stage != "ensemble_merge" || math.Abs(models[0].CostUSD-0.25) > 1e-9 {
 		t.Fatalf("providerModelUses = %+v", models)
 	}
 }

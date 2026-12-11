@@ -91,7 +91,7 @@ func RunRewrite(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rewrit
 	}
 	switch {
 	case runCtx.Err() == context.DeadlineExceeded:
-		return spent, fmt.Errorf("rewrite: wall-clock timeout (%s)", cfg.WallClock)
+		return spent, fmt.Errorf("rewrite: wall-clock timeout (%s): %w", cfg.WallClock, context.DeadlineExceeded)
 	case parseErr != nil:
 		return spent, fmt.Errorf("rewrite: %w (stderr: %s)", parseErr, redact(stderrOutput()))
 	case parsed.streamErr != "":

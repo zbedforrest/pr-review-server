@@ -305,7 +305,7 @@ func TestGateRecordsStageAttemptsIncludingRetryAndProfileStats(t *testing.T) {
 		t.Fatalf("attempt 2 = %+v", attempts[1])
 	}
 	models := f.exec.providerModelUses()
-	if len(models) != 1 || models[0].Stage != "quality_gate" || math.Abs(models[0].CostUSD-0.50) > 1e-9 {
+	if len(models) != 1 || models[0].Stage != "quality_gate" || math.Abs(models[0].CostUSD-0.60) > 1e-9 {
 		t.Fatalf("providerModelUses = %+v", models)
 	}
 }
@@ -383,5 +383,67 @@ func TestGateShadowUpdatesRunModelsAfterCompletion(t *testing.T) {
 	}
 	if len(prInfo.Models) != 2 || prInfo.Models[1].Stage != "quality_gate" || math.Abs(prInfo.Models[0].CostUSD+prInfo.Models[1].CostUSD-0.60) > 1e-9 {
 		t.Fatalf("pr models = %+v", prInfo.Models)
+	}
+}
+
+func TestGateShadowSkipsStaleExecutionAttempt(t *testing.T) {
+	f := newGateFixture(t, gateModeShadow, "alice", map[string]string{"a.go": "BAD"}, nil)
+	f.exec.Job.PR.Owner, f.exec.Job.PR.Repo = "acme", "example"
+	now := time.Now().UTC()
+	completedAt := now
+	mockDB := f.p.db.(*MockDatabase)
+	baseModels := `[{"stage":"agent","provider":"openrouter","requested_model":"m2","cost_usd":0.15},{"stage":"quality_gate","provider":"anthropic","requested_model":"judge-v2","cost_usd":0.40}]`
+	if err := mockDB.CreateReviewRun(&db.ReviewRun{
+		RunID: "run1", RepoOwner: "acme", RepoName: "example", PRNumber: 7, CommitSHA: "abcdef1234567890",
+		TriggerSource: "poller", Profile: runconfig.ProfileLite, Status: db.ReviewRunStatusCompleted,
+		RequestedConfigJSON: "{}", EffectiveConfigJSON: "{}", ConfigSourcesJSON: "{}",
+		ActualModelsJSON: baseModels,
+		ExecutionAttempt: 2, AcceptedAt: now, QueuedAt: now, CompletedAt: &completedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	basePRJSON := `{"run_id":"run1","models":` + baseModels + `}`
+	if err := mockDB.UpsertPR(&db.PR{
+		RepoOwner: "acme", RepoName: "example", PRNumber: 7, Title: "t", Author: "alice", Status: "completed",
+		ReviewRunID: "run1", ReviewRunJSON: basePRJSON,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.exec.ExecutionAttempt = 1
+
+	done := make(chan struct{})
+	grade := gateRunFn
+	gateRunFn = func(ctx context.Context, cfg service.AgentConfig, s service.Spawner, in service.GradeAgentInput) (*service.GradeAgentResult, error) {
+		defer close(done)
+		return grade(ctx, cfg, s, in)
+	}
+
+	rep := f.run()
+	if rep.Status != "pending" {
+		t.Fatalf("report = %+v", rep)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shadow gate did not finish")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(gateBackground) > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	run, err := mockDB.GetReviewRun("run1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.ActualModelsJSON != baseModels {
+		t.Fatalf("stale execution attempt overwrote ActualModelsJSON: got %s, want %s", run.ActualModelsJSON, baseModels)
+	}
+	pr, err := mockDB.GetPR("acme", "example", 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr.ReviewRunJSON != basePRJSON {
+		t.Fatalf("stale execution attempt overwrote PR.ReviewRunJSON: got %s, want %s", pr.ReviewRunJSON, basePRJSON)
 	}
 }

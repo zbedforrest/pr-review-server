@@ -195,7 +195,7 @@ func (p *Poller) runGate(ctx context.Context, exec *reviewExecution, run func(co
 		rep.CostUSD = res.CostUSD
 		gateSpent(day, res.CostUSD)
 	}
-	p.recordAuxStageAttempt(exec, apply, qualityGateAttemptEvent(cfg, 1, res, attemptStart, attemptEnd, err))
+	p.recordAuxStageAttempt(exec, apply, qualityGateAttemptEvent(cfg, 1, res, attemptStart, attemptEnd, err, isWallClockTimeout(ctx, err)))
 	// A failed grader run posts every finding ungated, so one more try is
 	// worth it while the review's deadline still allows.
 	if err != nil && ctx.Err() == nil {
@@ -207,7 +207,7 @@ func (p *Poller) runGate(ctx context.Context, exec *reviewExecution, run func(co
 			rep.CostUSD += res.CostUSD
 			gateSpent(day, res.CostUSD)
 		}
-		p.recordAuxStageAttempt(exec, apply, qualityGateAttemptEvent(cfg, 2, res, retryStart, retryEnd, err))
+		p.recordAuxStageAttempt(exec, apply, qualityGateAttemptEvent(cfg, 2, res, retryStart, retryEnd, err, isWallClockTimeout(ctx, err)))
 	}
 	rep.DurationMS = time.Since(started).Milliseconds()
 	if err != nil {
@@ -326,7 +326,7 @@ func gateLoweredSeverity(g grader.Grade, importance string) string {
 	return ""
 }
 
-func qualityGateAttemptEvent(cfg service.AgentConfig, attemptNumber int, res *service.GradeAgentResult, started, completed time.Time, err error) service.ProviderAttemptEvent {
+func qualityGateAttemptEvent(cfg service.AgentConfig, attemptNumber int, res *service.GradeAgentResult, started, completed time.Time, err error, timedOut bool) service.ProviderAttemptEvent {
 	event := service.ProviderAttemptEvent{
 		Stage: "quality_gate", InvocationNumber: 1, AttemptNumber: attemptNumber,
 		Provider: providerForBackend(cfg.Backend), Backend: cfg.Backend,
@@ -350,6 +350,10 @@ func qualityGateAttemptEvent(cfg service.AgentConfig, attemptNumber int, res *se
 		event.StopReason = "error"
 		event.ErrorCode = "quality_gate_failed"
 		event.ErrorSummary = err.Error()
+		if timedOut {
+			event.StopReason = "wall_clock_timeout"
+			event.ErrorCode = "deadline_exceeded"
+		}
 	}
 	return event
 }

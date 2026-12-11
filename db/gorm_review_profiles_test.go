@@ -160,4 +160,18 @@ func TestUpdatePRReviewRunJSONForRun(t *testing.T) {
 	pr, err := database.GetPR("acme", "example", 7)
 	require.NoError(t, err)
 	assert.Equal(t, `{"run_id":"run-1","models":[{"stage":"verify","cost_usd":0.25}]}`, pr.ReviewRunJSON)
+
+	require.NoError(t, database.SetPRGeneratingForReviewRun("acme", "example", 7, "sha2", "PR 7", "alice", nil, false, "run-2"))
+	updated, err = database.UpdatePRReviewRunJSONForRun("acme", "example", 7, "run-1", `{"run_id":"run-1","models":[{"stage":"verify","cost_usd":0.99}]}`)
+	require.NoError(t, err)
+	assert.False(t, updated)
+
+	pr, err = database.GetPR("acme", "example", 7)
+	require.NoError(t, err)
+	assert.Equal(t, `{"run_id":"run-1","models":[{"stage":"verify","cost_usd":0.25}]}`, pr.ReviewRunJSON)
+
+	require.NoError(t, database.SetPRGeneratingForReviewRun("acme", "example", 7, "sha1", "PR 7", "alice", nil, false, "run-1"))
+	updated, err = database.UpdatePRReviewRunJSONForRun("acme", "example", 7, "run-1", `{"run_id":"run-1","models":[{"stage":"verify","cost_usd":0.35}]}`)
+	require.NoError(t, err)
+	assert.True(t, updated)
 }

@@ -134,7 +134,7 @@ func RunAgentGrade(ctx context.Context, cfg AgentConfig, spawner Spawner, in Gra
 	case parseErr != nil && strings.Contains(parseErr.Error(), "max-turns"):
 		return spent, fmt.Errorf("grade agent: turn budget exhausted: %v", parseErr)
 	case runCtx.Err() == context.DeadlineExceeded:
-		return spent, fmt.Errorf("grade agent: wall-clock timeout (%s)", cfg.WallClock)
+		return spent, fmt.Errorf("grade agent: wall-clock timeout (%s): %w", cfg.WallClock, context.DeadlineExceeded)
 	case parseErr != nil:
 		return spent, fmt.Errorf("grade agent: %w (stderr: %s)", parseErr, redact(stderrBuf))
 	case parsed.streamErr != "":

@@ -21,6 +21,7 @@ import (
 	"pr-review-server/db"
 	"pr-review-server/gcs"
 	"pr-review-server/github"
+	"pr-review-server/pkg/reviewer/ensemble"
 	"pr-review-server/pkg/reviewer/llm"
 	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/runconfig"
@@ -2551,5 +2552,63 @@ func TestLocalReviewAliasPreservesImmutableRunHistory(t *testing.T) {
 	pr.ReviewHTMLPath = "legacy-custom-review.html"
 	if got := localReviewAlias(*pr); got != pr.ReviewHTMLPath {
 		t.Fatalf("localReviewAlias(legacy path) = %q, want %q", got, pr.ReviewHTMLPath)
+	}
+}
+
+func TestProviderModelUsesIncludesFailedSpend(t *testing.T) {
+	exec := &reviewExecution{}
+	exec.recordProviderAttempt(service.ProviderAttemptEvent{
+		Stage: "quality_gate", InvocationNumber: 1, AttemptNumber: 1,
+		Provider: "anthropic", RequestedModel: "judge", Status: "failed", CostUSD: 0.10,
+	})
+	exec.recordProviderAttempt(service.ProviderAttemptEvent{
+		Stage: "quality_gate", InvocationNumber: 1, AttemptNumber: 2,
+		Provider: "anthropic", RequestedModel: "judge", Status: "completed", CostUSD: 0.50,
+	})
+	exec.recordProviderAttempt(service.ProviderAttemptEvent{
+		Stage: "verify", InvocationNumber: 1, AttemptNumber: 1,
+		Provider: "openrouter", RequestedModel: "verifier", Status: "failed", CostUSD: 0.08,
+	})
+	exec.recordProviderAttempt(service.ProviderAttemptEvent{
+		Stage: "rewrite", InvocationNumber: 1, AttemptNumber: 1,
+		Provider: "anthropic", RequestedModel: "rewriter", Status: "failed", CostUSD: 0,
+	})
+
+	models := exec.providerModelUses()
+	require.Len(t, models, 2)
+	assert.Equal(t, "verify", models[0].Stage)
+	assert.InDelta(t, 0.08, models[0].CostUSD, 1e-9)
+	assert.Equal(t, "quality_gate", models[1].Stage)
+	assert.InDelta(t, 0.60, models[1].CostUSD, 1e-9)
+}
+
+func TestAuxAttemptEventClassifiesWallClockTimeout(t *testing.T) {
+	now := time.Now().UTC()
+	cfg := service.AgentConfig{Backend: service.AgentBackendClaude, Model: "m1", Effort: "low"}
+	timeoutErr := fmt.Errorf("stage: wall-clock timeout (5s): %w", context.DeadlineExceeded)
+	genericErr := errors.New("boom")
+
+	expiredCtx, cancel := context.WithDeadline(context.Background(), now.Add(-time.Second))
+	defer cancel()
+	assert.True(t, isWallClockTimeout(context.Background(), timeoutErr))
+	assert.True(t, isWallClockTimeout(expiredCtx, genericErr))
+	assert.False(t, isWallClockTimeout(context.Background(), genericErr))
+
+	cases := []struct {
+		name  string
+		event service.ProviderAttemptEvent
+	}{
+		{"quality_gate", qualityGateAttemptEvent(cfg, 1, nil, now, now, timeoutErr, true)},
+		{"rewrite", rewriteAttemptEvent(cfg, nil, now, now, timeoutErr, true)},
+		{"verify", verifyPacketAttemptEvent("m1", llm.Call{}, now, now, timeoutErr, true)},
+		{"verify_agent", verifyAgentAttemptEvent(cfg, service.EscalationResult{}, now, now, timeoutErr, true)},
+		{"ensemble_merge", ensembleMergeAttemptEvent("m1", 1, ensemble.MergeResult{AuthorErr: "timeout", AuthorTimedOut: true}, now, now, true)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, "failed", tc.event.Status)
+			assert.Equal(t, "wall_clock_timeout", tc.event.StopReason)
+			assert.Equal(t, "deadline_exceeded", tc.event.ErrorCode)
+		})
 	}
 }

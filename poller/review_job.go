@@ -191,16 +191,36 @@ func (e *reviewExecution) providerModelUses() []payload.ModelUse {
 		invocation int
 	}
 	latest := make(map[invocationKey]service.ProviderAttemptEvent, len(e.providerAttempts))
+	failedSpend := make(map[invocationKey]float64)
+	failedLatest := make(map[invocationKey]service.ProviderAttemptEvent)
 	for _, event := range e.providerAttempts {
+		key := invocationKey{stage: event.Stage, invocation: event.InvocationNumber}
 		if event.Status != "completed" {
+			if event.CostUSD > 0 {
+				failedSpend[key] += event.CostUSD
+				if previous, ok := failedLatest[key]; !ok || event.AttemptNumber > previous.AttemptNumber {
+					failedLatest[key] = event
+				}
+			}
 			continue
 		}
-		key := invocationKey{stage: event.Stage, invocation: event.InvocationNumber}
 		if previous, ok := latest[key]; !ok || event.AttemptNumber > previous.AttemptNumber {
 			latest[key] = event
 		}
 	}
 	e.attemptsMu.Unlock()
+	for key, event := range latest {
+		if extra := failedSpend[key]; extra > 0 {
+			event.CostUSD += extra
+			latest[key] = event
+		}
+	}
+	for key, event := range failedLatest {
+		if _, ok := latest[key]; !ok {
+			event.CostUSD = failedSpend[key]
+			latest[key] = event
+		}
+	}
 	events := make([]service.ProviderAttemptEvent, 0, len(latest))
 	for _, event := range latest {
 		events = append(events, event)
@@ -1311,6 +1331,13 @@ func providerForBackend(backend string) string {
 	return "anthropic"
 }
 
+func isWallClockTimeout(ctx context.Context, err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	return ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)
+}
+
 func (p *Poller) recordAuxStageAttempt(exec *reviewExecution, sync bool, event service.ProviderAttemptEvent) {
 	if exec == nil || exec.Job.RunID == "" {
 		return
@@ -1332,7 +1359,7 @@ func (p *Poller) recordAuxStageAttempt(exec *reviewExecution, sync bool, event s
 		attempt := reviewStageAttemptFromEvent(exec.Job.RunID, exec.ExecutionAttempt, event)
 		if err := p.db.UpsertReviewStageAttempt(&attempt); err != nil {
 			log.Printf("[REVIEWER] WARN: record background %s attempt for run %s: %v", event.Stage, exec.Job.RunID, err)
-		} else if event.Status == "completed" {
+		} else if event.Status == "completed" || event.CostUSD > 0 {
 			updatedPR = p.appendShadowModelUse(exec, event)
 		}
 	}
@@ -1344,7 +1371,7 @@ func (p *Poller) recordAuxStageAttempt(exec *reviewExecution, sync bool, event s
 
 func (p *Poller) appendShadowModelUse(exec *reviewExecution, event service.ProviderAttemptEvent) bool {
 	run, err := p.db.GetReviewRun(exec.Job.RunID)
-	if err != nil || run == nil || run.Status != db.ReviewRunStatusCompleted {
+	if err != nil || run == nil || run.Status != db.ReviewRunStatusCompleted || run.ExecutionAttempt != exec.ExecutionAttempt {
 		return false
 	}
 	var models []payload.ModelUse
@@ -1354,7 +1381,14 @@ func (p *Poller) appendShadowModelUse(exec *reviewExecution, event service.Provi
 			return false
 		}
 	}
-	models = mergeModelUse(models, modelUseFromEvent(event))
+	use := modelUseFromEvent(event)
+	for _, observed := range exec.providerModelUses() {
+		if observed.Stage == event.Stage {
+			use = observed
+			break
+		}
+	}
+	models = mergeModelUse(models, use)
 	modelsBytes, err := json.Marshal(models)
 	if err != nil {
 		return false

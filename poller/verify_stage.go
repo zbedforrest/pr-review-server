@@ -252,7 +252,7 @@ func (p *Poller) runVerify(ctx context.Context, t verifyTarget, in verify.Input,
 	callEnd := time.Now().UTC()
 	p.verifySpend.add(callEnd, res.Call.CostUSD)
 	rep.Call = &res.Call
-	p.recordAuxStageAttempt(t.Exec, rep.Sync, verifyPacketAttemptEvent(p.cfg.VerifyModel, res.Call, callStart, callEnd, err))
+	p.recordAuxStageAttempt(t.Exec, rep.Sync, verifyPacketAttemptEvent(p.cfg.VerifyModel, res.Call, callStart, callEnd, err, isWallClockTimeout(ctx, err)))
 	if err != nil {
 		rep.Status, rep.Error = "failed", err.Error()
 		return nil
@@ -301,7 +301,7 @@ func (p *Poller) escalateVerify(ctx context.Context, t verifyTarget, in verify.I
 	p.verifySpend.add(end, res.CostUSD)
 	rep.AgentCostUSD = res.CostUSD
 	if res.Escalated > 0 || res.CostUSD > 0 || err != nil {
-		p.recordAuxStageAttempt(t.Exec, rep.Sync, verifyAgentAttemptEvent(cfg, res, start, end, err))
+		p.recordAuxStageAttempt(t.Exec, rep.Sync, verifyAgentAttemptEvent(cfg, res, start, end, err, isWallClockTimeout(ctx, err)))
 	}
 	if err != nil {
 		rep.AgentError = err.Error()
@@ -425,7 +425,7 @@ func (p *Poller) verifyTimeoutAllowance() time.Duration {
 	return p.verifyWallClock()
 }
 
-func verifyPacketAttemptEvent(verifyModel string, call llm.Call, started, completed time.Time, err error) service.ProviderAttemptEvent {
+func verifyPacketAttemptEvent(verifyModel string, call llm.Call, started, completed time.Time, err error, timedOut bool) service.ProviderAttemptEvent {
 	requested := call.RequestedModel
 	if requested == "" {
 		requested = verifyModel
@@ -450,11 +450,15 @@ func verifyPacketAttemptEvent(verifyModel string, call llm.Call, started, comple
 		event.StopReason = "error"
 		event.ErrorCode = "verify_failed"
 		event.ErrorSummary = err.Error()
+		if timedOut {
+			event.StopReason = "wall_clock_timeout"
+			event.ErrorCode = "deadline_exceeded"
+		}
 	}
 	return event
 }
 
-func verifyAgentAttemptEvent(cfg service.AgentConfig, res service.EscalationResult, started, completed time.Time, err error) service.ProviderAttemptEvent {
+func verifyAgentAttemptEvent(cfg service.AgentConfig, res service.EscalationResult, started, completed time.Time, err error, timedOut bool) service.ProviderAttemptEvent {
 	durationMS := res.DurationMS
 	if durationMS <= 0 {
 		durationMS = completed.Sub(started).Milliseconds()
@@ -476,6 +480,10 @@ func verifyAgentAttemptEvent(cfg service.AgentConfig, res service.EscalationResu
 		event.StopReason = "error"
 		event.ErrorCode = "verify_agent_failed"
 		event.ErrorSummary = err.Error()
+		if timedOut {
+			event.StopReason = "wall_clock_timeout"
+			event.ErrorCode = "deadline_exceeded"
+		}
 	}
 	return event
 }

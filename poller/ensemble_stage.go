@@ -335,23 +335,25 @@ wait:
 	for i, o := range valid {
 		runs[i] = o.review.Comments
 	}
-	merge, model := p.mergeEnsemble(ctx, execution, ens, runs)
+	merge, model, mergeCost := p.mergeEnsemble(ctx, execution, ens, runs)
 	report.Merge, report.MergeModel = merge, model
-	report.TotalCostUSD += merge.Call.CostUSD
+	report.TotalCostUSD += mergeCost
 	return ensembleReview(valid, merge, report, time.Since(start)), report, nil
 }
 
 // mergeEnsemble merges with the configured model, then the fallback model,
-// then deterministically; it returns the result and the model that wrote it.
-func (p *Poller) mergeEnsemble(ctx context.Context, execution *reviewExecution, ens *runconfig.Ensemble, runs [][]types.LineComment) (ensemble.MergeResult, string) {
+// then deterministically; it returns the result, the model that wrote it, and
+// the combined cost of all author calls attempted.
+func (p *Poller) mergeEnsemble(ctx context.Context, execution *reviewExecution, ens *runconfig.Ensemble, runs [][]types.LineComment) (ensemble.MergeResult, string, float64) {
 	opts := ensemble.Options{}
 	if runconfig.LiteHygieneEnabled() {
 		opts.MinSupportCritical = ens.MinSupportCritical
 	}
 	if p.cfg.OpenRouterAPIKey == "" {
-		return ensemble.Merge(ctx, runs, nil, opts), "deterministic"
+		return ensemble.Merge(ctx, runs, nil, opts), "deterministic", 0
 	}
 	var last ensemble.MergeResult
+	totalCost := 0.0
 	attempt := 0
 	for _, m := range []string{ens.MergeModel, ensembleFallbackMergeModel} {
 		if m == "" {
@@ -362,18 +364,19 @@ func (p *Poller) mergeEnsemble(ctx context.Context, execution *reviewExecution, 
 		client := llm.NewOpenRouterClient(p.cfg.OpenRouterAPIKey, p.cfg.OpenRouterBaseURL, m, false)
 		last = ensemble.Merge(ctx, runs, &ensemble.LLMAuthor{Client: client, Model: m}, opts)
 		completed := time.Now().UTC()
+		totalCost += last.Call.CostUSD
 		if last.Method == "author" || last.AuthorErr != "" {
-			p.recordAuxStageAttempt(execution, true, ensembleMergeAttemptEvent(m, attempt, last, started, completed))
+			p.recordAuxStageAttempt(execution, true, ensembleMergeAttemptEvent(m, attempt, last, started, completed, last.AuthorTimedOut || isWallClockTimeout(ctx, nil)))
 		}
 		if last.Method == "author" || last.AuthorErr == "" {
-			return last, m
+			return last, m, totalCost
 		}
 		log.Printf("[ENSEMBLE] merge author %s failed: %s", m, last.AuthorErr)
 	}
-	return last, "deterministic"
+	return last, "deterministic", totalCost
 }
 
-func ensembleMergeAttemptEvent(model string, attemptNumber int, res ensemble.MergeResult, started, completed time.Time) service.ProviderAttemptEvent {
+func ensembleMergeAttemptEvent(model string, attemptNumber int, res ensemble.MergeResult, started, completed time.Time, timedOut bool) service.ProviderAttemptEvent {
 	requested := res.Call.RequestedModel
 	if requested == "" {
 		requested = model
@@ -398,6 +401,10 @@ func ensembleMergeAttemptEvent(model string, attemptNumber int, res ensemble.Mer
 		event.StopReason = "error"
 		event.ErrorCode = "ensemble_merge_failed"
 		event.ErrorSummary = res.AuthorErr
+		if timedOut {
+			event.StopReason = "wall_clock_timeout"
+			event.ErrorCode = "deadline_exceeded"
+		}
 	}
 	return event
 }
