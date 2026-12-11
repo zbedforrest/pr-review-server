@@ -33,7 +33,7 @@ const STAGE_LABELS: Record<string, string> = {
   first_pass: 'first pass',
   classification_summary: 'summary',
   ensemble_merge: 'merge',
-  verify_agent: 'verify',
+  verify_agent: 'verify agent',
 };
 
 const stageLabel = (stage: string, runs: number) =>

@@ -231,14 +231,14 @@ describe('ReviewLinkMenu grouped model line', () => {
       use('quality_gate', 'acme/fable'),
     ]);
     expect(line.textContent).toBe(
-      'Modelsfinders flash\u00a0×4 · merge opus · verify opus · quality gate fable'
+      'Modelsfinders flash\u00a0×4 · merge opus · verify agent opus · quality gate fable'
     );
     expect(line.textContent).not.toContain('→');
     expect(line.querySelectorAll('.review-menu__model')).toHaveLength(4);
     expect(duplicateKeyWarnings()).toEqual([]);
   });
 
-  it('keeps the arrow for a fallback inside one stage', () => {
+  it('keeps the arrow when a stage was retried on another model', () => {
     const line = modelsLine([
       use('ensemble_merge', 'acme/opus'),
       use('ensemble_merge', 'acme/fable'),
@@ -246,6 +246,11 @@ describe('ReviewLinkMenu grouped model line', () => {
     ]);
     expect(line.textContent).toBe('Modelsmerge opus → fable · quality gate flash');
     expect(duplicateKeyWarnings()).toEqual([]);
+  });
+
+  it('keeps the verify and verify agent stages apart', () => {
+    const line = modelsLine([use('verify', 'acme/flash'), use('verify_agent', 'acme/opus')]);
+    expect(line.textContent).toBe('Modelsverify flash · verify agent opus');
   });
 
   it('lists parallel finders on different models without an arrow', () => {
