@@ -509,9 +509,6 @@ func (m *MockDatabase) MarkPRCompleted(owner, repo string, prNumber int, commitS
 		pr.ErrorMessage = ""
 		if len(reviewRun) > 0 {
 			pr.ReviewRunID = reviewRun[0]
-			if reviewRun[0] != "" {
-				m.ProjectionRunIDs[key] = reviewRun[0]
-			}
 		}
 		if len(reviewRun) > 1 {
 			pr.ReviewRunJSON = reviewRun[1]
@@ -530,9 +527,6 @@ func (m *MockDatabase) SetPRGeneratingForReviewRun(owner, repo string, prNumber 
 		pr = &db.PR{RepoOwner: owner, RepoName: repo, PRNumber: prNumber}
 		m.PRs[key] = pr
 	}
-	if pr.LastCommitSHA != commitSHA {
-		pr.MergeConfidence = nil
-	}
 	pr.Status = "generating"
 	pr.GeneratingSince = &now
 	pr.LastCommitSHA = commitSHA
@@ -541,6 +535,7 @@ func (m *MockDatabase) SetPRGeneratingForReviewRun(owner, repo string, prNumber 
 	pr.CreatedAt = createdAt
 	pr.Draft = draft
 	pr.ErrorMessage = ""
+	pr.MergeConfidence = nil
 	m.ProjectionRunIDs[key] = runID
 	return nil
 }
@@ -620,6 +615,39 @@ func (m *MockDatabase) MarkPRCompletedForReviewRun(owner, repo string, prNumber 
 		pr.ReviewRunID = reviewRunID
 		pr.ReviewRunJSON = reviewRunJSON
 	}
+	return true, nil
+}
+
+func (m *MockDatabase) CarryPRReviewForward(owner, repo string, prNumber int, reviewRunID, observedCommitSHA, newCommitSHA, reviewPath string, critical, medium, low int, verdict string, modelFallback bool, reviewRunJSON string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := prDBKey(owner, repo, prNumber)
+	pr := m.PRs[key]
+	if pr == nil || pr.ReviewRunID != reviewRunID || pr.LastCommitSHA != observedCommitSHA ||
+		(pr.Status != "completed" && pr.Status != "pending") {
+		return false, nil
+	}
+	for _, run := range m.ReviewRuns {
+		if run.RepoOwner == owner && run.RepoName == repo && run.PRNumber == prNumber &&
+			(run.Status == db.ReviewRunStatusQueued ||
+				(run.Status == db.ReviewRunStatusRunning && (run.LeaseExpiresAt == nil || run.LeaseExpiresAt.After(time.Now())))) {
+			return false, nil
+		}
+	}
+	now := time.Now()
+	pr.Status = "completed"
+	pr.LastCommitSHA = newCommitSHA
+	pr.ReviewHTMLPath = reviewPath
+	pr.LastReviewedAt = &now
+	pr.GeneratingSince = nil
+	pr.CriticalCount = critical
+	pr.MediumCount = medium
+	pr.LowCount = low
+	pr.ReviewVerdict = verdict
+	pr.ModelFallback = modelFallback
+	pr.ErrorMessage = ""
+	pr.ReviewRunJSON = reviewRunJSON
+	m.ProjectionRunIDs[key] = reviewRunID
 	return true, nil
 }
 

@@ -1118,42 +1118,23 @@ func (p *Poller) restoreCompletedReviewForHead(job ReviewJob) (bool, bool, error
 		}
 		return projected, true, nil
 	}
-	if currentPR != nil && strings.EqualFold(currentPR.LastCommitSHA, pr.CommitSHA) && currentPR.ReviewHTMLPath != "" {
-		sidecarSHA := ""
-		if currentPR.ReviewHTMLPath == gcs.ReviewFileName(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA) {
-			sidecarSHA = pr.CommitSHA
-		} else if carried := carriedFromSHA(currentPR.ReviewRunJSON); carried != "" &&
-			currentPR.ReviewHTMLPath == gcs.ReviewFileName(pr.Owner, pr.Repo, pr.Number, carried) {
-			sidecarSHA = carried
+	// The canonical file name embeds the head, so a path left over from an
+	// earlier head never passes for a review of this one.
+	if currentPR != nil && strings.EqualFold(currentPR.LastCommitSHA, pr.CommitSHA) &&
+		currentPR.ReviewHTMLPath == gcs.ReviewFileName(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA) {
+		projected, err := p.db.MarkPRCompletedForReviewRun(
+			pr.Owner, pr.Repo, pr.Number, job.RunID, currentPR.ReviewRunID, pr.CommitSHA, currentPR.ReviewHTMLPath,
+			currentPR.CriticalCount, currentPR.MediumCount, currentPR.LowCount, currentPR.ReviewVerdict, currentPR.ModelFallback, currentPR.ReviewRunJSON,
+		)
+		if err != nil {
+			return false, true, err
 		}
-		if sidecarSHA != "" {
-			projected, err := p.db.MarkPRCompletedForReviewRun(
-				pr.Owner, pr.Repo, pr.Number, job.RunID, currentPR.ReviewRunID, pr.CommitSHA, currentPR.ReviewHTMLPath,
-				currentPR.CriticalCount, currentPR.MediumCount, currentPR.LowCount, currentPR.ReviewVerdict, currentPR.ModelFallback, currentPR.ReviewRunJSON,
-			)
-			if err != nil {
-				return false, true, err
-			}
-			if projected {
-				p.restoreMergeConfidenceFromSidecar(job.RunID, pr, sidecarSHA)
-			}
-			return projected, true, nil
+		if projected {
+			p.restoreMergeConfidenceFromSidecar(job.RunID, pr, pr.CommitSHA)
 		}
+		return projected, true, nil
 	}
 	return false, false, nil
-}
-
-func carriedFromSHA(reviewRunJSON string) string {
-	if reviewRunJSON == "" {
-		return ""
-	}
-	var info struct {
-		CarriedFromSHA string `json:"carried_from_sha"`
-	}
-	if err := json.Unmarshal([]byte(reviewRunJSON), &info); err != nil {
-		return ""
-	}
-	return info.CarriedFromSHA
 }
 
 func (p *Poller) restoreMergeConfidenceFromSidecar(projectionRunID string, pr github.PullRequest, sidecarSHA string) {

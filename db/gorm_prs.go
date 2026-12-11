@@ -238,27 +238,22 @@ func (g *GormDB) MarkPRCompleted(owner, repo string, prNumber int, commitSHA, re
 	var before PRModel
 	_ = g.db.Where("repo_owner = ? AND repo_name = ? AND pr_number = ?", owner, repo, prNumber).First(&before).Error
 
-	updates := map[string]interface{}{
-		"status":           "completed",
-		"review_path":      reviewPath,
-		"last_commit_sha":  commitSHA,
-		"last_reviewed_at": now,
-		"critical_count":   critical,
-		"medium_count":     medium,
-		"low_count":        low,
-		"review_verdict":   verdict,
-		"model_fallback":   modelFallback,
-		"review_run_id":    reviewRunID,
-		"review_run_json":  reviewRunJSON,
-		"error_message":    "",
-	}
-	if reviewRunID != "" {
-		updates["projection_run_id"] = reviewRunID
-	}
-
 	res := g.db.Model(&PRModel{}).
 		Where("repo_owner = ? AND repo_name = ? AND pr_number = ?", owner, repo, prNumber).
-		Updates(updates)
+		Updates(map[string]interface{}{
+			"status":           "completed",
+			"review_path":      reviewPath,
+			"last_commit_sha":  commitSHA,
+			"last_reviewed_at": now,
+			"critical_count":   critical,
+			"medium_count":     medium,
+			"low_count":        low,
+			"review_verdict":   verdict,
+			"model_fallback":   modelFallback,
+			"review_run_id":    reviewRunID,
+			"review_run_json":  reviewRunJSON,
+			"error_message":    "",
+		})
 	if res.Error != nil {
 		return res.Error
 	}
@@ -433,15 +428,15 @@ func (g *GormDB) SetPRGenerating(owner, repo string, prNumber int, commitSHA, ti
 
 	err := g.db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "repo_owner"}, {Name: "repo_name"}, {Name: "pr_number"}},
-		DoUpdates: clause.Assignments(map[string]interface{}{
-			"last_commit_sha":  commitSHA,
-			"status":           "generating",
-			"generating_since": &now,
-			"merge_confidence": gorm.Expr("CASE WHEN prs.last_commit_sha = ? THEN prs.merge_confidence ELSE NULL END", commitSHA),
-			"title":            title,
-			"author":           author,
-			"created_at":       createdAt,
-			"draft":            draft,
+		DoUpdates: clause.AssignmentColumns([]string{
+			"last_commit_sha",
+			"status",
+			"generating_since",
+			"merge_confidence",
+			"title",
+			"author",
+			"created_at",
+			"draft",
 		}),
 	}).Create(model).Error
 	if err != nil {

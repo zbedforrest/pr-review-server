@@ -969,7 +969,7 @@ func TestUnchangedDiffCarryForwardDoesNotOverwriteDirectReview(t *testing.T) {
 	assert.Equal(t, "run-direct-head-b", got.ReviewRunID)
 	assert.Equal(t, 2, got.CriticalCount)
 	assert.Equal(t, "request_changes", got.ReviewVerdict)
-	assert.Empty(t, carriedFromSHA(got.ReviewRunJSON))
+	assert.NotContains(t, got.ReviewRunJSON, "carried_from_sha")
 }
 
 func TestUnchangedDiffCarryForwardSkipsOnRunLookupError(t *testing.T) {
@@ -1012,4 +1012,86 @@ func TestUnchangedDiffCarryForwardSkipsOnRunLookupError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "pending", got.Status)
 	assert.Empty(t, got.ReviewHTMLPath)
+}
+
+func reviewedUnchangedDiffFixture(t *testing.T) (autoReviewFixture, *string, db.AutoReviewIntent) {
+	t.Helper()
+	f := newAutoReviewFixture(t, true, "*")
+	f.p.cfg.AutoReviewSkipUnchangedDiff = true
+	head := autoReviewOldHead
+	f.p.prDiffFn = stubDiff(map[string]string{
+		autoReviewOldHead: diffOne,
+		autoReviewNewHead: diffOne,
+	}, &head)
+	require.NoError(t, f.db.UpsertPR(&db.PR{
+		RepoOwner: "acme", RepoName: "example", PRNumber: 7,
+		LastCommitSHA: autoReviewOldHead, Status: "pending", Author: "alice",
+	}))
+	require.NoError(t, f.p.HandleWebhookDelivery(context.Background(), readyDelivery("ready_for_review", autoReviewOldHead, false)))
+	waitForDetachedReviews(t, f.p)
+	first := f.intentFor(t, autoReviewOldHead)
+	waitForReviewRunStatus(t, f.db, first.RunID, db.ReviewRunStatusCompleted)
+	require.NoError(t, f.db.SetAutoReviewIntentPublicationByRun(first.RunID, publicationPosted))
+	f.p.settleAutoReviewIntents()
+	return f, &head, first
+}
+
+func TestUnchangedDiffCarryForwardUsesTheReviewShownOnTheRow(t *testing.T) {
+	f, head, first := reviewedUnchangedDiffFixture(t)
+
+	const manualRunID = "run-54000000000000000000000000000002"
+	autoRun, err := f.db.GetReviewRun(first.RunID)
+	require.NoError(t, err)
+	manualRun := *autoRun
+	manualRun.RunID = manualRunID
+	manualRun.CriticalCount, manualRun.Verdict = 3, "request_changes"
+	f.db.mu.Lock()
+	f.db.ReviewRuns[manualRunID] = &manualRun
+	f.db.mu.Unlock()
+	report := gcs.ReviewFileName("acme", "example", 7, autoReviewOldHead)
+	require.NoError(t, f.db.MarkPRCompleted(
+		"acme", "example", 7, autoReviewOldHead, report,
+		3, 0, 0, "request_changes", false, manualRunID, `{"run_id":"`+manualRunID+`"}`,
+	))
+
+	*head = autoReviewNewHead
+	require.NoError(t, f.p.HandleWebhookDelivery(context.Background(), readyDelivery("synchronize", autoReviewNewHead, false)))
+	waitForDetachedReviews(t, f.p)
+	require.Len(t, f.generator.GenerateReviewCalls, 1)
+
+	got, err := f.db.GetPR("acme", "example", 7)
+	require.NoError(t, err)
+	assert.Equal(t, "completed", got.Status)
+	assert.Equal(t, autoReviewNewHead, got.LastCommitSHA)
+	assert.Equal(t, manualRunID, got.ReviewRunID)
+	assert.Equal(t, 3, got.CriticalCount)
+	assert.Equal(t, "request_changes", got.ReviewVerdict)
+	assert.Contains(t, got.ReviewRunJSON, `"carried_from_sha":"`+autoReviewOldHead+`"`)
+}
+
+func TestUnchangedDiffCarryForwardLeavesAConcurrentClaimAlone(t *testing.T) {
+	f, head, _ := reviewedUnchangedDiffFixture(t)
+
+	const claimRunID = "run-54000000000000000000000000000003"
+	claimed := false
+	f.db.GetReviewRunFunc = func(runID string) (*db.ReviewRun, error) {
+		if !claimed {
+			claimed = true
+			require.NoError(t, f.db.SetPRGeneratingForReviewRun("acme", "example", 7, autoReviewNewHead, "Title", "alice", nil, false, claimRunID))
+		}
+		f.db.mu.RLock()
+		defer f.db.mu.RUnlock()
+		run := *f.db.ReviewRuns[runID]
+		return &run, nil
+	}
+
+	*head = autoReviewNewHead
+	require.NoError(t, f.p.HandleWebhookDelivery(context.Background(), readyDelivery("synchronize", autoReviewNewHead, false)))
+	waitForDetachedReviews(t, f.p)
+	require.True(t, claimed)
+
+	got, err := f.db.GetPR("acme", "example", 7)
+	require.NoError(t, err)
+	assert.Equal(t, "generating", got.Status)
+	assert.Equal(t, claimRunID, f.db.ProjectionRunIDs[prDBKey("acme", "example", 7)])
 }

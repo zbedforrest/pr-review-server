@@ -2555,6 +2555,23 @@ func TestLocalReviewAliasPreservesImmutableRunHistory(t *testing.T) {
 	}
 }
 
+// keepCanonicalSidecar mirrors saved JSON sidecars to the per-head file the
+// poller reads a stored review back from.
+func keepCanonicalSidecar(t *testing.T, p *Poller, storage *MockReviewStorage, pr github.PullRequest) {
+	t.Helper()
+	p.reviewDir = t.TempDir()
+	sidecar := filepath.Join(p.reviewDir, gcs.ReviewJSONFileName(gcs.ReviewFileName(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA)))
+	storage.SaveSidecarFunc = func(_ context.Context, filename, _ string, content []byte) error {
+		if filepath.Ext(filename) != ".json" {
+			return nil
+		}
+		if err := os.MkdirAll(filepath.Dir(sidecar), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(sidecar, content, 0o644)
+	}
+}
+
 func TestForcedReReviewFailurePreservesCompletedPR(t *testing.T) {
 	database := NewMockDatabase()
 	storage := NewMockReviewStorage()
@@ -2562,6 +2579,7 @@ func TestForcedReReviewFailurePreservesCompletedPR(t *testing.T) {
 	p := newTestPollerFull(NewMockGitHubClient(), database, storage, gen)
 
 	firstJob := reviewJobWithoutAgent(t, "run-51000000000000000000000000000001")
+	keepCanonicalSidecar(t, p, storage, firstJob.PR)
 	require.NoError(t, database.UpsertPR(&db.PR{
 		RepoOwner: firstJob.PR.Owner, RepoName: firstJob.PR.Repo, PRNumber: firstJob.PR.Number,
 		LastCommitSHA: firstJob.PR.CommitSHA, Status: "pending", Author: firstJob.PR.Author,
@@ -2609,6 +2627,7 @@ func TestForcedReReviewTimeoutPreservesCompletedPR(t *testing.T) {
 	p := newTestPollerFull(NewMockGitHubClient(), database, storage, scoredReviewGenerator())
 
 	firstJob := reviewJobWithoutAgent(t, "run-52000000000000000000000000000001")
+	keepCanonicalSidecar(t, p, storage, firstJob.PR)
 	require.NoError(t, database.UpsertPR(&db.PR{
 		RepoOwner: firstJob.PR.Owner, RepoName: firstJob.PR.Repo, PRNumber: firstJob.PR.Number,
 		LastCommitSHA: firstJob.PR.CommitSHA, Status: "pending", Author: firstJob.PR.Author,
@@ -2651,6 +2670,33 @@ func TestForcedReReviewTimeoutPreservesCompletedPR(t *testing.T) {
 	assert.Equal(t, beforePR.ReviewVerdict, afterPR.ReviewVerdict)
 	require.NotNil(t, afterPR.MergeConfidence)
 	assert.Equal(t, *beforePR.MergeConfidence, *afterPR.MergeConfidence)
+}
+
+func TestFailedReviewOfNewHeadDoesNotRestoreCarriedReview(t *testing.T) {
+	database := NewMockDatabase()
+	gen := scoredReviewGenerator()
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), gen)
+
+	job := reviewJobWithoutAgent(t, "run-53000000000000000000000000000001")
+	earlierHead := "9999999999999999999999999999999999999999"
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		LastCommitSHA: "8888888888888888888888888888888888888888", Status: "completed", Author: job.PR.Author,
+		ReviewHTMLPath: gcs.ReviewFileName(job.PR.Owner, job.PR.Repo, job.PR.Number, earlierHead),
+		ReviewRunID:    "run-53000000000000000000000000000000",
+		ReviewRunJSON:  `{"run_id":"run-53000000000000000000000000000000","carried_from_sha":"` + earlierHead + `"}`,
+	}))
+	gen.Results[fmt.Sprintf("%s/%s/%d", job.PR.Owner, job.PR.Repo, job.PR.Number)] = struct {
+		Result *ReviewResult
+		Err    error
+	}{Err: errors.New("provider error")}
+	require.NoError(t, p.ProcessReviewJob(context.Background(), job))
+	waitForReviewJob(t, p, job)
+
+	got, err := database.GetPR(job.PR.Owner, job.PR.Repo, job.PR.Number)
+	require.NoError(t, err)
+	assert.Equal(t, job.PR.CommitSHA, got.LastCommitSHA)
+	assert.Equal(t, "error", got.Status)
 }
 
 func TestProviderModelUsesIncludesFailedSpend(t *testing.T) {

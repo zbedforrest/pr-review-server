@@ -592,24 +592,100 @@ func TestGormDB_SetPRGeneratingForReviewRun_ClearsMergeConfidence(t *testing.T) 
 	assert.Nil(t, fetched.MergeConfidence)
 }
 
-func TestGormDB_MarkPRCompleted_SetsProjectionRunIDForMergeConfidence(t *testing.T) {
+func TestGormDB_SetPRGenerating_ClearsMergeConfidenceOnSameHead(t *testing.T) {
 	db := newTestDB(t)
 	defer db.Close()
 
-	completedPRWithConfidence(t, db, 1, "abc123", 4)
-	reset, err := db.ResetPRToOutdated("owner", "repo", 1, "abc123", "def456")
-	require.NoError(t, err)
-	require.True(t, reset)
+	completedPRWithConfidence(t, db, 1, "abc123", 5)
+	require.NoError(t, db.SetPRGeneratingForReviewRun("owner", "repo", 1, "abc123", "Title", "alice", nil, false, "run-000000000000000000000000000000c1"))
+	assert.Nil(t, mergeConfidenceOf(t, db, 1))
 
-	require.NoError(t, db.MarkPRCompleted("owner", "repo", 1, "def456", "review.html", 0, 0, 0, "approve", false, confidenceRunID, `{"carried_from_sha":"abc123"}`))
-	stored, err := db.SetPRMergeConfidence("owner", "repo", 1, confidenceRunID, 4)
-	require.NoError(t, err)
-	assert.True(t, stored)
+	completedPRWithConfidence(t, db, 2, "abc123", 5)
+	require.NoError(t, db.SetPRGenerating("owner", "repo", 2, "abc123", "Title", "alice", nil, false))
+	assert.Nil(t, mergeConfidenceOf(t, db, 2))
+}
 
-	fetched, err := db.GetPR("owner", "repo", 1)
-	require.NoError(t, err)
-	require.NotNil(t, fetched.MergeConfidence)
-	assert.Equal(t, 4, *fetched.MergeConfidence)
+func TestGormDB_CarryPRReviewForward(t *testing.T) {
+	carry := func(db *GormDB, observed string) bool {
+		t.Helper()
+		ok, err := db.CarryPRReviewForward("owner", "repo", 1, confidenceRunID, observed, "def456", "review.html", 1, 2, 3, "approve", false, `{"carried_from_sha":"abc123"}`)
+		require.NoError(t, err)
+		return ok
+	}
+
+	t.Run("completed row moves to the new head and can store confidence", func(t *testing.T) {
+		db := newTestDB(t)
+		defer db.Close()
+		completedPRWithConfidence(t, db, 1, "abc123", 4)
+
+		require.True(t, carry(db, "abc123"))
+		fetched, err := db.GetPR("owner", "repo", 1)
+		require.NoError(t, err)
+		assert.Equal(t, "completed", fetched.Status)
+		assert.Equal(t, "def456", fetched.LastCommitSHA)
+		assert.Equal(t, 2, fetched.MediumCount)
+		assert.Contains(t, fetched.ReviewRunJSON, "carried_from_sha")
+	})
+
+	t.Run("pending row after an outdated reset", func(t *testing.T) {
+		db := newTestDB(t)
+		defer db.Close()
+		completedPRWithConfidence(t, db, 1, "abc123", 4)
+		reset, err := db.ResetPRToOutdated("owner", "repo", 1, "abc123", "def456")
+		require.NoError(t, err)
+		require.True(t, reset)
+
+		require.True(t, carry(db, "def456"))
+		stored, err := db.SetPRMergeConfidence("owner", "repo", 1, confidenceRunID, 4)
+		require.NoError(t, err)
+		assert.True(t, stored)
+		fetched, err := db.GetPR("owner", "repo", 1)
+		require.NoError(t, err)
+		assert.Equal(t, "completed", fetched.Status)
+		assert.Equal(t, "review.html", fetched.ReviewHTMLPath)
+	})
+
+	t.Run("claimed row is left alone", func(t *testing.T) {
+		db := newTestDB(t)
+		defer db.Close()
+		completedPRWithConfidence(t, db, 1, "abc123", 4)
+		require.NoError(t, db.SetPRGeneratingForReviewRun("owner", "repo", 1, "abc123", "Title", "alice", nil, false, "run-000000000000000000000000000000c2"))
+
+		require.False(t, carry(db, "abc123"))
+		fetched, err := db.GetPR("owner", "repo", 1)
+		require.NoError(t, err)
+		assert.Equal(t, "generating", fetched.Status)
+		assert.Equal(t, "abc123", fetched.LastCommitSHA)
+	})
+
+	t.Run("row that moved to another head is left alone", func(t *testing.T) {
+		db := newTestDB(t)
+		defer db.Close()
+		completedPRWithConfidence(t, db, 1, "abc123", 4)
+		reset, err := db.ResetPRToOutdated("owner", "repo", 1, "abc123", "fff999")
+		require.NoError(t, err)
+		require.True(t, reset)
+
+		require.False(t, carry(db, "abc123"))
+		fetched, err := db.GetPR("owner", "repo", 1)
+		require.NoError(t, err)
+		assert.Equal(t, "pending", fetched.Status)
+		assert.Equal(t, "fff999", fetched.LastCommitSHA)
+	})
+
+	t.Run("queued run for the PR blocks the carry", func(t *testing.T) {
+		db := newTestDB(t)
+		defer db.Close()
+		completedPRWithConfidence(t, db, 1, "abc123", 4)
+		queued := reviewRunFixture("run-000000000000000000000000000000c3", time.Now().UTC())
+		queued.RepoOwner, queued.RepoName, queued.PRNumber = "owner", "repo", 1
+		require.NoError(t, db.CreateReviewRun(&queued))
+
+		require.False(t, carry(db, "abc123"))
+		fetched, err := db.GetPR("owner", "repo", 1)
+		require.NoError(t, err)
+		assert.Equal(t, "abc123", fetched.LastCommitSHA)
+	})
 }
 
 func TestGormDB_GetPR_MergeConfidenceRoundTrip(t *testing.T) {
