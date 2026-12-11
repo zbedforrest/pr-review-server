@@ -9,9 +9,10 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	githubclient "pr-review-server/github"
 )
 
-var fullSHA = regexp.MustCompile(`^[a-fA-F0-9]{40}$`)
 var testExecutionClaim = regexp.MustCompile(`(?i)\b(?:tests?|test\s+suite)\s+(?:(?:all|have|has|were|was|are|is|successfully)\s+)*(?:pass(?:ed|es|ing)?|succeed(?:ed|s)?|executed|run|green)\b|\b(?:ran|executed|running)\s+(?:the\s+)?(?:tests?|pytest|unittest|go\s+test|npm\s+test)\b`)
 
 func SnapshotDigest(s Snapshot) string {
@@ -110,7 +111,7 @@ func Evaluate(s Snapshot, a Assessment) Assessment {
 	if s.ReviewInProgress {
 		add("review_in_progress")
 	}
-	if !fullSHA.MatchString(s.Revision.Head) || !fullSHA.MatchString(s.Revision.Base) || !fullSHA.MatchString(s.Revision.MergeBase) {
+	if !githubclient.IsFullSHA(s.Revision.Head) || !githubclient.IsFullSHA(s.Revision.Base) || !githubclient.IsFullSHA(s.Revision.MergeBase) {
 		add("source_incomplete")
 	}
 	if s.Target.ExpectedHeadSHA != s.Revision.Head {
@@ -212,7 +213,7 @@ func ValidateAssessment(s Snapshot, a Assessment) error {
 		if c.Disposition == "fixed" {
 			attributed := false
 			for _, id := range c.EvidenceIDs {
-				attributed = attributed || evidence[id].ReviewedSHA == c.OriginalRevision && fullSHA.MatchString(c.OriginalRevision)
+				attributed = attributed || evidence[id].ReviewedSHA == c.OriginalRevision && githubclient.IsFullSHA(c.OriginalRevision)
 			}
 			if !attributed {
 				return fmt.Errorf("fix original revision lacks source attribution")
@@ -251,7 +252,7 @@ func ValidateAssessment(s Snapshot, a Assessment) error {
 				different = true
 			}
 		}
-		if c.Disposition == "fixed" && (!current || !old || !different || !fullSHA.MatchString(c.OriginalRevision)) {
+		if c.Disposition == "fixed" && (!current || !old || !different || !githubclient.IsFullSHA(c.OriginalRevision)) {
 			return fmt.Errorf("fix lacks original and current code")
 		}
 		if c.Disposition == "not_applicable" && !current {
@@ -345,7 +346,7 @@ func validateCitation(evidence map[string]Evidence, c Citation) error {
 		}
 		return nil
 	}
-	if !fullSHA.MatchString(c.Revision) || !safePath(c.Path) || c.Path == "" || c.StartLine < 1 || c.EndLine < c.StartLine || c.EndLine-c.StartLine >= 400 {
+	if !githubclient.IsFullSHA(c.Revision) || !safePath(c.Path) || c.Path == "" || c.StartLine < 1 || c.EndLine < c.StartLine || c.EndLine-c.StartLine >= 400 {
 		return fmt.Errorf("invalid code citation")
 	}
 	return nil

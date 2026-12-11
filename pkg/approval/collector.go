@@ -344,7 +344,7 @@ func (c *Collector) Collect(ctx context.Context, target Target, viewer Viewer) (
 	}
 	allowed := map[string]bool{}
 	for _, sha := range []string{s.Revision.Head, s.Revision.Base, s.Revision.MergeBase} {
-		if fullRevision.MatchString(sha) {
+		if githubclient.IsLowerFullSHA(sha) {
 			allowed[sha] = true
 		} else {
 			s.Manifest.Complete = false
@@ -352,7 +352,7 @@ func (c *Collector) Collect(ctx context.Context, target Target, viewer Viewer) (
 		}
 	}
 	for _, e := range s.Evidence {
-		if fullRevision.MatchString(e.ReviewedSHA) {
+		if githubclient.IsLowerFullSHA(e.ReviewedSHA) && len(e.ReviewedSHA) == len(s.Revision.Head) {
 			allowed[e.ReviewedSHA] = true
 		}
 	}

@@ -586,6 +586,8 @@ func (m *MockDatabase) SetPRErrorIfNoLiveReview(owner, repo string, prNumber int
 		pr.Status = "error"
 		pr.ErrorMessage = message
 		pr.GeneratingSince = nil
+		pr.ProjectionRunID = ""
+		delete(m.ProjectionRunIDs, key)
 		return true, nil
 	}
 	return false, nil
@@ -2153,10 +2155,11 @@ func cloneMockReviewResult(result *ReviewResult) *ReviewResult {
 // testConfig returns a minimal config for testing
 func testConfig() *config.Config {
 	return &config.Config{
-		GitHubUsername:  "testuser",
-		GitHubToken:     "test-token",
-		PollingInterval: time.Minute,
-		ReviewsDir:      "/tmp/test-reviews",
+		GitHubUsername:           "testuser",
+		GitHubToken:              "test-token",
+		PollingInterval:          time.Minute,
+		ReviewsDir:               "/tmp/test-reviews",
+		EnsembleFinderAlertFloor: defaultFinderAlertFloor,
 	}
 }
 

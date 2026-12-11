@@ -54,6 +54,7 @@ func prModelToPR(m *PRModel) *PR {
 		ModelFallback:       m.ModelFallback,
 		ReviewRunID:         m.ReviewRunID,
 		ReviewRunJSON:       m.ReviewRunJSON,
+		ProjectionRunID:     m.ProjectionRunID,
 		CriticalCount:       m.CriticalCount,
 		MediumCount:         m.MediumCount,
 		LowCount:            m.LowCount,
@@ -109,6 +110,7 @@ func prToPRModel(p *PR) *PRModel {
 		ModelFallback:       p.ModelFallback,
 		ReviewRunID:         p.ReviewRunID,
 		ReviewRunJSON:       p.ReviewRunJSON,
+		ProjectionRunID:     p.ProjectionRunID,
 		CriticalCount:       p.CriticalCount,
 		MediumCount:         p.MediumCount,
 		LowCount:            p.LowCount,
@@ -135,6 +137,21 @@ func (g *GormDB) GetPR(owner, repo string, prNumber int) (*PR, error) {
 		return nil, result.Error
 	}
 
+	return prModelToPR(&model), nil
+}
+
+func (g *GormDB) GetPRCaseInsensitive(owner, repo string, prNumber int) (*PR, error) {
+	var model PRModel
+	result := g.db.Where(
+		"LOWER(repo_owner) = LOWER(?) AND LOWER(repo_name) = LOWER(?) AND pr_number = ?",
+		owner, repo, prNumber,
+	).Order("id DESC").First(&model)
+	if result.Error == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	if result.Error != nil {
+		return nil, result.Error
+	}
 	return prModelToPR(&model), nil
 }
 
@@ -402,10 +419,11 @@ func (g *GormDB) SetPRError(owner, repo string, prNumber int, message string) er
 	return g.db.Model(&PRModel{}).
 		Where("repo_owner = ? AND repo_name = ? AND pr_number = ?", owner, repo, prNumber).
 		Updates(map[string]interface{}{
-			"status":           "error",
-			"error_message":    message,
-			"last_reviewed_at": now,
-			"merge_confidence": nil,
+			"status":            "error",
+			"error_message":     message,
+			"last_reviewed_at":  now,
+			"merge_confidence":  nil,
+			"projection_run_id": "",
 		}).Error
 }
 

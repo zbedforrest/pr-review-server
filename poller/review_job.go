@@ -1504,3 +1504,56 @@ func (p *Poller) ReviewLease(profile string, agentWallClockSec int) time.Duratio
 	cfg.Agent.WallClockSeconds = agentWallClockSec
 	return p.reviewTimeout(cfg)
 }
+
+func classifyReviewFailure(err error, stage string) (string, string) {
+	inFallback := errors.Is(err, errEnsembleTooFewValid)
+	switch {
+	case errors.Is(err, service.ErrCloneTimeout):
+		if inFallback {
+			return "clone_timeout", "fallback"
+		}
+		return "clone_timeout", "agent"
+	case errors.Is(err, service.ErrAgentWallClockTimeout):
+		if inFallback {
+			return "fallback_timeout", "fallback"
+		}
+		return "wall_clock_timeout", "agent"
+	case inFallback:
+		if err != nil {
+			msg := err.Error()
+			lower := strings.ToLower(msg)
+			if strings.Contains(msg, "max-turns") {
+				return "max_turns_exceeded", "fallback"
+			}
+			if strings.Contains(lower, "usage limit") || strings.Contains(lower, "spend limit") {
+				return "provider_quota_exhausted", "fallback"
+			}
+		}
+		return "fallback_failed", "fallback"
+	}
+	if err != nil {
+		msg := err.Error()
+		lower := strings.ToLower(msg)
+		if strings.Contains(msg, "max-turns") {
+			return "max_turns_exceeded", "agent"
+		}
+		if strings.Contains(lower, "usage limit") || strings.Contains(lower, "spend limit") {
+			if stage == "" {
+				stage = "agent"
+			}
+			return "provider_quota_exhausted", stage
+		}
+	}
+	switch stage {
+	case "provider_init":
+		return "provider_init_failed", "first_pass"
+	case "first_pass":
+		return "first_pass_failed", "first_pass"
+	case "fetch":
+		return "fetch_failed", "fetch"
+	case "agent":
+		return "agent_error", "agent"
+	default:
+		return "review_failed", "generation"
+	}
+}

@@ -41,6 +41,7 @@ type PR struct {
 	ModelFallback    bool   // latest review ran on a fallback model, not the requested one
 	ReviewRunID      string // opaque ID for the latest review execution
 	ReviewRunJSON    string // structured model/run metadata for the latest review
+	ProjectionRunID  string // run ID that owns the current PR status projection
 	// Review importance counts
 	CriticalCount int // Number of CRITICAL importance comments
 	MediumCount   int // Number of MEDIUM importance comments

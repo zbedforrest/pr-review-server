@@ -14,7 +14,7 @@ vi.mock('@/api/approval', async importOriginal => ({ ...(await importOriginal<ty
 function mount() { const client = new QueryClient({ defaultOptions: { queries: { retry: false } } }); return { ...render(<QueryClientProvider client={client}><ApprovalCandidates filters={{}} /></QueryClientProvider>), client }; }
 beforeEach(() => {
   vi.resetAllMocks();
-  dashboardPRs.items = [{ ...dashboardPRs.items[0], number: 1 }];
+  dashboardPRs.items = [{ ...dashboardPRs.items[0], number: 1, commit_sha: 'a'.repeat(40) }];
   const slot = document.createElement('span'); slot.id = 'approval-action-slot'; document.body.append(slot);
   vi.mocked(api.fetchApprovalCapabilities).mockResolvedValue({ enabled: true, available: true, unavailable_reason: '', max_targets: 50 });
   vi.mocked(api.fetchApprovalScans).mockResolvedValue({ scans: [] });
@@ -289,4 +289,43 @@ it('shows every scored result with its score, highest first', async () => {
   const badges = Array.from(document.querySelectorAll('.approval-table .approval-score')).map(node => node.textContent);
   expect(badges).toEqual(['72', '35']);
   expect(document.querySelector('.approval-table .approval-score--mid')?.textContent).toBe('72');
+});
+
+it('links code citations with 64-character SHA-256 revisions', async () => {
+  const sha256 = 'a'.repeat(64);
+  dashboardPRs.items = [{ ...dashboardPRs.items[0], commit_sha: sha256 }];
+  const target = {
+    target_id: 'target-sha256',
+    scan_id: 'scan',
+    owner: 'acme',
+    repo: 'example',
+    number: 1,
+    revision: sha256,
+    execution_status: 'completed',
+    decision: 'candidate',
+    freshness_state: 'current',
+    valid_until: new Date(Date.now() + 300000).toISOString(),
+    reason_codes: [],
+    summary: 'Supported',
+    assessment: {
+      summary: 'Supported',
+      sources: [],
+      concerns: [{
+        id: 'c1',
+        claim: 'Check return value',
+        disposition: 'fixed',
+        rationale: 'Fixed in head',
+        citations: [{ revision: sha256, path: 'pkg/main.go', start_line: 10, end_line: 12, excerpt: 'return nil', validated: true }],
+      }],
+      coverage_gaps: [],
+      citations: [],
+    },
+  } as unknown as ApprovalTarget;
+  vi.mocked(api.fetchApprovalTargets).mockResolvedValue([target]);
+  vi.mocked(api.approvalRequest).mockResolvedValue(target);
+  mount();
+  fireEvent.click(await screen.findByText('Find approval candidates'));
+  fireEvent.click(await screen.findByRole('button', { name: /Evidence/i }));
+  const link = await screen.findByRole('link', { name: 'pkg/main.go:10' });
+  expect(link.getAttribute('href')).toBe(`https://github.com/acme/example/blob/${sha256}/pkg/main.go#L10-L12`);
 });
