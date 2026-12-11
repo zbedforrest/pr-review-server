@@ -492,7 +492,7 @@ func (p *Poller) executableAvailable(name string) bool {
 
 // loadBugMemory loads the optional pattern library at startup. Fail-open by
 // design: a missing env is feature-off with an info log; a set-but-broken
-// source is an error log and feature-off — never a failed boot or review.
+// source is an error or warning log and feature-off - never a failed boot or review.
 // Benchmark arms that REQUIRE memory verify the startup log line instead.
 func (p *Poller) loadBugMemory() {
 	var data []byte
@@ -506,7 +506,11 @@ func (p *Poller) loadBugMemory() {
 			return
 		}
 		data = b
-	case p.cfg.BugMemoryObject != "" && p.gcsClient != nil:
+	case p.cfg.BugMemoryObject != "":
+		if p.gcsClient == nil || p.gcsClient.BucketName() == "" {
+			log.Printf("[BUGMEM] WARN: BUG_MEMORY_OBJECT=%q configured without GCS bucket - bug memory OFF", p.cfg.BugMemoryObject)
+			return
+		}
 		src = "gs://" + p.gcsClient.BucketName() + "/" + p.cfg.BugMemoryObject
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -1561,6 +1565,9 @@ func (p *Poller) GetPollingInterval() time.Duration {
 
 // GetSecondsUntilNextPoll calculates accurate countdown based on ticker timing
 func (p *Poller) GetSecondsUntilNextPoll() int {
+	if p.cfg.DisablePolling {
+		return 0
+	}
 	p.pollTimeMutex.RLock()
 	tickerStart := p.tickerStartTime
 	p.pollTimeMutex.RUnlock()
@@ -2120,6 +2127,14 @@ func (p *Poller) cleanupAndDetectOutdated(ctx context.Context) (removed int, out
 			if !recheckOK || active {
 				if active {
 					log.Printf("[CLEANUP] PR %s gained an active review during cleanup — retaining its projection", key)
+					prState := strings.ToLower(state.State)
+					if prState != "" && prState != pr.PRState {
+						if err := p.db.SetPRState(pr.RepoOwner, pr.RepoName, pr.PRNumber, prState); err != nil {
+							log.Printf("[CLEANUP] WARN: could not persist state %q for retained PR %s: %v", prState, key, err)
+						} else {
+							p.broadcastPRUpdate(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+						}
+					}
 				}
 				continue
 			}
@@ -2147,15 +2162,23 @@ func (p *Poller) cleanupAndDetectOutdated(ctx context.Context) (removed int, out
 		// empty pr_state are backfilled here so the CI selection, which does
 		// not treat empty as open, stops guessing about them.
 		if !strings.EqualFold(pr.PRState, "open") {
-			if pr.PRState == "" {
-				log.Printf("[STATE-SYNC] PR %s is open on GitHub, backfilling empty pr_state", key)
-			} else {
-				log.Printf("[STATE-SYNC] PR %s re-opened on GitHub, restoring pr_state to open", key)
-			}
-			if err := p.db.SetPRState(pr.RepoOwner, pr.RepoName, pr.PRNumber, "open"); err != nil {
-				log.Printf("[STATE-SYNC] ERROR: failed to restore state for PR %s: %v", key, err)
-			} else {
-				p.broadcastPRUpdate(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+			current, getErr := p.db.GetPR(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+			switch {
+			case getErr != nil:
+				log.Printf("[STATE-SYNC] ERROR: failed to reload state for PR %s: %v", key, getErr)
+			case current == nil || !strings.EqualFold(current.PRState, pr.PRState):
+				log.Printf("[STATE-SYNC] PR %s state changed since the batch snapshot, not restoring it to open", key)
+			default:
+				if pr.PRState == "" {
+					log.Printf("[STATE-SYNC] PR %s is open on GitHub, backfilling empty pr_state", key)
+				} else {
+					log.Printf("[STATE-SYNC] PR %s re-opened on GitHub, restoring pr_state to open", key)
+				}
+				if err := p.db.SetPRState(pr.RepoOwner, pr.RepoName, pr.PRNumber, "open"); err != nil {
+					log.Printf("[STATE-SYNC] ERROR: failed to restore state for PR %s: %v", key, err)
+				} else {
+					p.broadcastPRUpdate(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+				}
 			}
 		}
 
