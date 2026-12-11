@@ -46,3 +46,18 @@ func TestHandleReviewQuality_RejectsPost(t *testing.T) {
 	s.handleReviewQuality(rec, httptest.NewRequest(http.MethodPost, reviewQualityPath, nil))
 	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
 }
+
+func TestReviewQualityWindowStart_SnapsBackToMonday(t *testing.T) {
+	thursday := time.Date(2026, 3, 12, 15, 0, 0, 0, time.UTC)
+	assert.Equal(t, time.Date(2026, 2, 9, 0, 0, 0, 0, time.UTC), reviewQualityWindowStart(thursday, 30))
+	monday := time.Date(2026, 3, 9, 1, 0, 0, 0, time.UTC)
+	assert.Equal(t, time.Date(2026, 3, 9, 0, 0, 0, 0, time.UTC), reviewQualityWindowStart(monday, 1))
+}
+
+func TestHandleReviewQuality_RejectedMethodNamesAllowed(t *testing.T) {
+	s := &Server{}
+	rec := httptest.NewRecorder()
+	s.handleReviewQuality(rec, httptest.NewRequest(http.MethodDelete, reviewQualityPath, nil))
+	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+	assert.Equal(t, "GET, HEAD", rec.Header().Get("Allow"))
+}

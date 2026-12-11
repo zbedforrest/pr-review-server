@@ -59,6 +59,8 @@ export function ReviewQualityPanel() {
   const good = buckets.reduce((n, b) => n + b.good, 0);
   const bad = buckets.reduce((n, b) => n + b.bad, 0);
   const last = buckets[buckets.length - 1];
+  const endLabelNudge =
+    last && Math.abs(y(last.goodPct) - y(last.badPct)) < 14 ? (last.goodPct >= last.badPct ? 8 : -8) : 0;
   const shown = hovered !== null && buckets[hovered] ? buckets[hovered] : last;
   const releases = (data?.releases ?? []).filter((r) => Date.parse(r.first_seen_at) >= start);
 
@@ -158,8 +160,8 @@ export function ReviewQualityPanel() {
                 />
               </g>
             ))}
-            <text className="review-quality__end-label" x={bx(last) + 10} y={y(last.goodPct) + 4}>Good {pct(last.goodPct)}</text>
-            <text className="review-quality__end-label" x={bx(last) + 10} y={y(last.badPct) + 4}>Bad {pct(last.badPct)}</text>
+            <text className="review-quality__end-label" x={bx(last) + 10} y={y(last.goodPct) + 4 - endLabelNudge}>Good {pct(last.goodPct)}</text>
+            <text className="review-quality__end-label" x={bx(last) + 10} y={y(last.badPct) + 4 + endLabelNudge}>Bad {pct(last.badPct)}</text>
             <text className="review-quality__axis" x={PAD.left} y={H - 8}>{new Date(start).toISOString().slice(0, 10)}</text>
             <text className="review-quality__axis" x={W - PAD.right} y={H - 8} textAnchor="end">today</text>
           </svg>
@@ -202,7 +204,7 @@ export function ReviewQualityPanel() {
           )}
 
           <p className="review-quality__note">
-            Each posted comment is graded once a day by a model, so read the trend more than any single week.
+            A model grades each posted comment once, usually the day after it is posted, so read the trend more than any single week.
             Weeks start on Monday (UTC).
           </p>
         </>
