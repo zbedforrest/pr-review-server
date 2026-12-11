@@ -1006,6 +1006,8 @@ func publicFailureMessage(terminalCode string) string {
 		return "the review could not start execution"
 	case "clone_timeout":
 		return "the repository checkout timed out before the review agent started"
+	case "checkout_failed":
+		return "the repository could not be checked out (the base branch may have been deleted)"
 	case "wall_clock_timeout":
 		return "the review agent timed out before finishing"
 	case "fallback_timeout":

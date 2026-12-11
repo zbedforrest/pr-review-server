@@ -708,6 +708,12 @@ func TestFailedReviewRunOmitsReportLinksAndExposesFailureCause(t *testing.T) {
 			failureStage: "agent",
 			wantMessage:  "the review agent failed to produce a review",
 		},
+		{
+			runID:        "run-40000000000000000000000000000005",
+			terminalCode: "checkout_failed",
+			failureStage: "checkout",
+			wantMessage:  "the repository could not be checked out (the base branch may have been deleted)",
+		},
 	}
 
 	for i, tc := range cases {

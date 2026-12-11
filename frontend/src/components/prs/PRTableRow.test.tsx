@@ -169,6 +169,14 @@ describe('PRTableRow review cell', () => {
     cleanup();
     renderRow(makePR({
       status: 'error',
+      failure_code: 'checkout_failed',
+      failure_message: 'the repository could not be checked out (the base branch may have been deleted)',
+    }));
+    expect(screen.getByText('Checkout failed')).toBeTruthy();
+
+    cleanup();
+    renderRow(makePR({
+      status: 'error',
       failure_code: 'lease_abandoned',
       failure_message: 'the review exceeded its execution budget',
     }));
