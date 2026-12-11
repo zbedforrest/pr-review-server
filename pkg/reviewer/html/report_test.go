@@ -672,6 +672,105 @@ func TestRenderMarkdown(t *testing.T) {
 		assert.Contains(t, out, "<code>&lt;div&gt;</code>")
 		assert.NotContains(t, out, "<div>")
 	})
+
+	t.Run("slugs heading ids like GitHub", func(t *testing.T) {
+		md := strings.Join([]string{
+			"## Getting Started",
+			"## What's New? (v1.2.3)",
+			"## Foo & Bar",
+			"## snake_case_name",
+			"## kebab-case-name",
+			"## API: GET /users/:id",
+			"## Inline `code_span` & **bold**",
+			"## स्थापना",
+			"## Cafe\u0301",
+			"## ![icon](icon.png) Overview",
+			"## Setup",
+			"### Setup-1",
+			"### Setup",
+			"#### Setup",
+		}, "\n\n")
+		out := string(renderMarkdown(md))
+		for _, want := range []string{
+			`<h2 id="user-content-getting-started">`,
+			`<h2 id="user-content-whats-new-v123">`,
+			`<h2 id="user-content-foo--bar">`,
+			`<h2 id="user-content-snake_case_name">`,
+			`<h2 id="user-content-kebab-case-name">`,
+			`<h2 id="user-content-api-get-usersid">`,
+			`<h2 id="user-content-inline-code_span--bold">`,
+			`<h2 id="user-content-स्थापना">`,
+			`<h2 id="user-content-cafe` + "\u0301" + `">`,
+			`<h2 id="user-content-overview">`,
+			`<h2 id="user-content-setup">`,
+			`<h3 id="user-content-setup-1">`,
+			`<h3 id="user-content-setup-2">`,
+			`<h4 id="user-content-setup-3">`,
+		} {
+			assert.Contains(t, out, want)
+		}
+	})
+
+	t.Run("handles many duplicate headings", func(t *testing.T) {
+		const n = 2000
+		var b strings.Builder
+		for i := 0; i < n; i++ {
+			b.WriteString("## Repeat\n\n")
+		}
+		out := string(renderMarkdown(b.String()))
+		assert.Contains(t, out, `<h2 id="user-content-repeat">Repeat</h2>`)
+		assert.Contains(t, out, fmt.Sprintf(`<h2 id="user-content-repeat-%d">Repeat</h2>`, n-1))
+	})
+}
+
+func TestGenerateReport_DescriptionHeadingAnchorsMatchGitHubSlugs(t *testing.T) {
+	report, err := GenerateReportFrom(ReportInput{
+		PRBody: "See [Foo & Bar](#foo--bar) and [second](#setup-1).\n\n## Foo & Bar\n\n## Setup\n\n## Setup\n",
+	})
+	assert.NoError(t, err)
+	assert.Contains(t, report, `href="#user-content-foo--bar"`)
+	assert.Contains(t, report, `<h2 id="user-content-foo--bar">Foo &amp; Bar</h2>`)
+	assert.Contains(t, report, `href="#user-content-setup-1"`)
+	assert.Contains(t, report, `<h2 id="user-content-setup">Setup</h2>`)
+	assert.Contains(t, report, `<h2 id="user-content-setup-1">Setup</h2>`)
+}
+
+func TestBuildDescription_FoldedPreviewLinksReachFullBodyHeadings(t *testing.T) {
+	view := buildDescription("See [Setup](#setup) first.\n\n## Setup\n\nInstall it.\n\n## Usage\n\nRun it.\n")
+	assert.True(t, view.Folded)
+	assert.Contains(t, string(view.Preview), `href="#user-content-setup"`)
+	assert.NotContains(t, string(view.Preview), `id="`)
+	assert.Equal(t, 1, strings.Count(string(view.Full), `id="user-content-setup"`))
+}
+
+func TestGenerateReport_DescriptionHeadingsDoNotCollideWithReportIDs(t *testing.T) {
+	report, err := GenerateReportFrom(ReportInput{
+		PRBody: strings.Join([]string{
+			"Jump to [Help](#help-tooltip), [Held](#held-back), [Finding](#finding-1), [Comment](#comment-1).",
+			"## Help Tooltip",
+			"## Held back",
+			"## Finding 1",
+			"## Comment 1",
+		}, "\n\n"),
+		Comments: []types.LineComment{
+			{FilePath: "app.go", LineNumber: 1, Importance: "HIGH", CommentBody: "Real finding."},
+		},
+	})
+	assert.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(report, `id="help-tooltip"`))
+	assert.Equal(t, 1, strings.Count(report, `id="finding-1"`))
+	assert.NotContains(t, report, `<h2 id="held-back">`)
+	assert.NotContains(t, report, `<h2 id="comment-1">`)
+	assert.Contains(t, report, `href="#user-content-help-tooltip"`)
+	assert.Contains(t, report, `<h2 id="user-content-help-tooltip">Help Tooltip</h2>`)
+	assert.Contains(t, report, `href="#user-content-held-back"`)
+	assert.Contains(t, report, `<h2 id="user-content-held-back">Held back</h2>`)
+	assert.Contains(t, report, `href="#user-content-finding-1"`)
+	assert.Contains(t, report, `<h2 id="user-content-finding-1">Finding 1</h2>`)
+	assert.Contains(t, report, `href="#user-content-comment-1"`)
+	assert.Contains(t, report, `<h2 id="user-content-comment-1">Comment 1</h2>`)
+	assert.Contains(t, report, `document.querySelector('body > #help-tooltip')`)
+	assert.Contains(t, report, `document.querySelector('details.held-index#held-back, details.held-back#held-back')`)
 }
 
 func TestRenderMarkdownInline(t *testing.T) {

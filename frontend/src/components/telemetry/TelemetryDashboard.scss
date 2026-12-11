@@ -196,11 +196,14 @@
 
   &__ranked-text {
     flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
     font-size: $font-size-sm;
     color: $color-text-primary;
   }
 
   &__ranked-count {
+    flex-shrink: 0;
     font-size: $font-size-sm;
     color: $color-text-secondary;
     margin-left: $spacing-md;
