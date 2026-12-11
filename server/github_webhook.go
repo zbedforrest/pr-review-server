@@ -31,7 +31,7 @@ type WebhookDeliveryHandler func(ctx context.Context, delivery db.WebhookDeliver
 // handledPullRequestActions are the actions that change automatic-review
 // state; every other pull_request action is acknowledged without a row.
 var handledPullRequestActions = map[string]bool{
-	"opened": true, "ready_for_review": true, "synchronize": true, "converted_to_draft": true, "closed": true,
+	"opened": true, "ready_for_review": true, "synchronize": true, "converted_to_draft": true, "closed": true, "reopened": true,
 }
 
 // SetWebhookDeliveryHandler installs the consumer of accepted deliveries.
@@ -55,6 +55,7 @@ type pullRequestWebhookPayload struct {
 		Title  string `json:"title"`
 		State  string `json:"state"`
 		Draft  bool   `json:"draft"`
+		Merged bool   `json:"merged"`
 		User   struct {
 			Login string `json:"login"`
 			Type  string `json:"type"`
@@ -173,7 +174,7 @@ func (s *Server) acceptPullRequestWebhook(w http.ResponseWriter, deliveryID stri
 		RepoOwner: owner, RepoName: repo, PRNumber: payload.PullRequest.Number,
 		HeadSHA: payload.PullRequest.Head.SHA, BaseSHA: payload.PullRequest.Base.SHA,
 		Author: payload.PullRequest.User.Login, AuthorType: payload.PullRequest.User.Type, Title: payload.PullRequest.Title,
-		Draft: payload.PullRequest.Draft, State: payload.PullRequest.State, ReceivedAt: time.Now().UTC(),
+		Draft: payload.PullRequest.Draft, State: payload.PullRequest.State, Merged: payload.PullRequest.Merged, ReceivedAt: time.Now().UTC(),
 	}
 	inserted, err := s.db.CreateWebhookDelivery(&delivery)
 	if err != nil {
@@ -186,8 +187,8 @@ func (s *Server) acceptPullRequestWebhook(w http.ResponseWriter, deliveryID stri
 		writeWebhookStatus(w, "duplicate")
 		return
 	}
-	log.Printf("[WEBHOOK] delivery=%s %s: pull_request.%s head=%s author=%s draft=%t state=%s",
-		deliveryID, target, delivery.Action, delivery.HeadSHA[:min(7, len(delivery.HeadSHA))], delivery.Author, delivery.Draft, delivery.State)
+	log.Printf("[WEBHOOK] delivery=%s %s: pull_request.%s head=%s author=%s draft=%t state=%s merged=%t",
+		deliveryID, target, delivery.Action, delivery.HeadSHA[:min(7, len(delivery.HeadSHA))], delivery.Author, delivery.Draft, delivery.State, delivery.Merged)
 	if s.webhookDeliveryFunc != nil {
 		// The intent is recorded before the 200 so a redelivery is never needed
 		// to process a delivery the handler saw; a crash between the delivery

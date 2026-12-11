@@ -276,6 +276,20 @@ func (g *GormDB) RestorePRCompletedFromCacheForReviewRun(owner, repo string, prN
 	return result.RowsAffected == 1, nil
 }
 
+func (g *GormDB) UpdatePRReviewRunJSONForRun(owner, repo string, prNumber int, runID, reviewRunJSON string) (bool, error) {
+	if owner == "" || repo == "" || prNumber <= 0 || runID == "" || reviewRunJSON == "" {
+		return false, nil
+	}
+	result := g.db.Model(&PRModel{}).
+		Where("repo_owner = ? AND repo_name = ? AND pr_number = ? AND review_run_id = ?", owner, repo, prNumber, runID).
+		Where("(projection_run_id = ? OR projection_run_id IS NULL OR projection_run_id = '')", runID).
+		Update("review_run_json", reviewRunJSON)
+	if result.Error != nil {
+		return false, fmt.Errorf("update PR review_run_json for run %s: %w", runID, result.Error)
+	}
+	return result.RowsAffected == 1, nil
+}
+
 func (g *GormDB) CreateReviewRun(run *ReviewRun) error {
 	if run == nil {
 		return fmt.Errorf("create review run: run is nil")
@@ -837,6 +851,11 @@ func (g *GormDB) ListReviewStageAttempts(runID string) ([]ReviewStageAttempt, er
 				WHEN 'classification_summary' THEN 20
 				WHEN 'summary' THEN 30
 				WHEN 'agent' THEN 40
+				WHEN 'ensemble_merge' THEN 45
+				WHEN 'verify' THEN 50
+				WHEN 'verify_agent' THEN 55
+				WHEN 'quality_gate' THEN 60
+				WHEN 'rewrite' THEN 70
 				ELSE 90
 			END ASC,
 			invocation_number ASC, attempt_number ASC,
