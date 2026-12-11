@@ -1,6 +1,7 @@
 package replaykit
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -134,5 +135,22 @@ func TestSummaryRound_NewestSummaryWins(t *testing.T) {
 	sha, at, ok := d.summaryRound(map[string]bool{"prism": true})
 	if !ok || sha != "bbbbbbb" || at.Day() != 2 {
 		t.Fatalf("got %q %v %v", sha, at, ok)
+	}
+}
+
+func TestSummaryFooterMatchesSHA256CommitID(t *testing.T) {
+	sha := strings.Repeat("cd", 32)
+	m := summaryFooterRe.FindStringSubmatch("reviewed " + sha)
+	if m == nil || m[1] != sha {
+		t.Fatalf("summaryFooterRe matched %v, want full 64-char sha %q", m, sha)
+	}
+	d := &PRDump{}
+	bot := &Actor{Login: "prism[bot]"}
+	d.Comments.Nodes = []IssueComment{
+		{Author: bot, Body: publisher.SummaryMarker + " reviewed " + sha, CreatedAt: time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC)},
+	}
+	got, at, ok := d.summaryRound(map[string]bool{"prism": true})
+	if !ok || got != sha[:7] || at.Day() != 3 {
+		t.Fatalf("summaryRound = %q %v %v", got, at, ok)
 	}
 }
