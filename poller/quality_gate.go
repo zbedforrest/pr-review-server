@@ -146,7 +146,7 @@ func (p *Poller) qualityGateReview(ctx context.Context, execution *reviewExecuti
 				defer func() { <-gateBackground }()
 				gctx, cancel := context.WithTimeout(context.Background(), cfg.WallClock)
 				defer cancel()
-				p.runGate(gctx, run, cfg, in, comments, index, &r, day, false)
+				p.runGate(gctx, execution, run, cfg, in, comments, index, &r, day, false)
 			}()
 			rep.Status = "pending"
 		default:
@@ -159,7 +159,7 @@ func (p *Poller) qualityGateReview(ctx context.Context, execution *reviewExecuti
 	}
 	gctx, cancel := context.WithTimeout(ctx, cfg.WallClock)
 	defer cancel()
-	p.runGate(gctx, gateRunFn, cfg, in, review.Comments, index, rep, day, true)
+	p.runGate(gctx, execution, gateRunFn, cfg, in, review.Comments, index, rep, day, true)
 	return rep
 }
 
@@ -186,22 +186,28 @@ func gateReason(reason string, items []grader.Item) string {
 // runGate runs the grader and records each grade on its finding; apply
 // changes what posts. Shadow runs pass a copy of the report and never apply,
 // so they only log.
-func (p *Poller) runGate(ctx context.Context, run func(context.Context, service.AgentConfig, service.Spawner, service.GradeAgentInput) (*service.GradeAgentResult, error), cfg service.AgentConfig, in service.GradeAgentInput, comments []types.LineComment, index []int, rep *GateReport, day string, apply bool) {
+func (p *Poller) runGate(ctx context.Context, exec *reviewExecution, run func(context.Context, service.AgentConfig, service.Spawner, service.GradeAgentInput) (*service.GradeAgentResult, error), cfg service.AgentConfig, in service.GradeAgentInput, comments []types.LineComment, index []int, rep *GateReport, day string, apply bool) {
 	started := time.Now()
+	attemptStart := started.UTC()
 	res, err := run(ctx, cfg, p.agentSpawner, in)
+	attemptEnd := time.Now().UTC()
 	if res != nil {
 		rep.CostUSD = res.CostUSD
 		gateSpent(day, res.CostUSD)
 	}
+	p.recordAuxStageAttempt(exec, apply, qualityGateAttemptEvent(cfg, 1, res, attemptStart, attemptEnd, err))
 	// A failed grader run posts every finding ungated, so one more try is
 	// worth it while the review's deadline still allows.
 	if err != nil && ctx.Err() == nil {
 		rep.Retried = true
+		retryStart := time.Now().UTC()
 		res, err = run(ctx, cfg, p.agentSpawner, in)
+		retryEnd := time.Now().UTC()
 		if res != nil {
 			rep.CostUSD += res.CostUSD
 			gateSpent(day, res.CostUSD)
 		}
+		p.recordAuxStageAttempt(exec, apply, qualityGateAttemptEvent(cfg, 2, res, retryStart, retryEnd, err))
 	}
 	rep.DurationMS = time.Since(started).Milliseconds()
 	if err != nil {
@@ -318,4 +324,32 @@ func gateLoweredSeverity(g grader.Grade, importance string) string {
 		return "LOW"
 	}
 	return ""
+}
+
+func qualityGateAttemptEvent(cfg service.AgentConfig, attemptNumber int, res *service.GradeAgentResult, started, completed time.Time, err error) service.ProviderAttemptEvent {
+	event := service.ProviderAttemptEvent{
+		Stage: "quality_gate", InvocationNumber: 1, AttemptNumber: attemptNumber,
+		Provider: providerForBackend(cfg.Backend), Backend: cfg.Backend,
+		RequestedModel: cfg.Model, ResolvedModel: cfg.Model, Effort: cfg.Effort,
+		StartedAt: &started, CompletedAt: &completed, DurationMS: completed.Sub(started).Milliseconds(),
+		Status: "completed", StopReason: "completed", MatcherVersion: "v1",
+	}
+	if res != nil {
+		event.PrimaryServedModel = res.Model
+		event.AssistantTurns = res.AssistantTurns
+		event.InputTokens = res.InputTokens
+		event.OutputTokens = res.OutputTokens
+		event.TotalTokens = res.InputTokens + res.OutputTokens
+		event.CostUSD = res.CostUSD
+		if res.DurationMS > 0 {
+			event.DurationMS = res.DurationMS
+		}
+	}
+	if err != nil {
+		event.Status = "failed"
+		event.StopReason = "error"
+		event.ErrorCode = "quality_gate_failed"
+		event.ErrorSummary = err.Error()
+	}
+	return event
 }

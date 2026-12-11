@@ -25,10 +25,13 @@ type GradeAgentInput struct {
 
 // GradeAgentResult is one grading run's grades and cost.
 type GradeAgentResult struct {
-	Grades     []grader.Grade
-	Model      string
-	CostUSD    float64
-	DurationMS int64
+	Grades         []grader.Grade
+	Model          string
+	AssistantTurns int
+	InputTokens    int64
+	OutputTokens   int64
+	CostUSD        float64
+	DurationMS     int64
 }
 
 const gradeAgentTools = "Read,Grep,Glob"
@@ -122,7 +125,11 @@ func RunAgentGrade(ctx context.Context, cfg AgentConfig, spawner Spawner, in Gra
 	waitErr := proc.Wait()
 	stderrBuf := stderrOutput()
 	redact := func(s string) string { return truncate(redactToken(s, cfg.AnthropicAPIKey), 600) }
-	spent := &GradeAgentResult{Model: runtime.model, CostUSD: parsed.costUSD, DurationMS: time.Since(started).Milliseconds()}
+	spent := &GradeAgentResult{
+		Model: runtime.model, AssistantTurns: parsed.assistantTurns,
+		InputTokens: parsed.inputTokens, OutputTokens: parsed.outputTokens,
+		CostUSD: parsed.costUSD, DurationMS: time.Since(started).Milliseconds(),
+	}
 	switch {
 	case parseErr != nil && strings.Contains(parseErr.Error(), "max-turns"):
 		return spent, fmt.Errorf("grade agent: turn budget exhausted: %v", parseErr)

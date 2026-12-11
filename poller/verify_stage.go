@@ -124,6 +124,7 @@ var verifyBackground = make(chan struct{}, 4)
 type verifyTarget struct {
 	Owner, Repo, BaseRef, CloneRoot string
 	Number                          int
+	Exec                            *reviewExecution
 }
 
 // verifyEnsembleReview runs the repo-evidence verifier on a merged ensemble
@@ -162,7 +163,7 @@ func (p *Poller) verifyEnsembleReview(ctx context.Context, execution *reviewExec
 	if review.Scope != nil {
 		in.Base = review.Scope.MergeBase
 	}
-	target := verifyTarget{Owner: job.PR.Owner, Repo: job.PR.Repo, Number: job.PR.Number, BaseRef: result.BaseRef, CloneRoot: base.CloneRootDir}
+	target := verifyTarget{Owner: job.PR.Owner, Repo: job.PR.Repo, Number: job.PR.Number, BaseRef: result.BaseRef, CloneRoot: base.CloneRootDir, Exec: execution}
 	wall := p.verifyWallClock()
 
 	if !rep.Sync {
@@ -245,10 +246,13 @@ func (p *Poller) runVerify(ctx context.Context, t verifyTarget, in verify.Input,
 		p.escalateVerify(ctx, t, in, pkt, comments, rep)
 		return comments
 	}
+	callStart := time.Now().UTC()
 	v := verify.Verifier{Client: newVerifyCompleter(p.cfg.OpenRouterAPIKey, p.cfg.OpenRouterBaseURL, p.cfg.VerifyModel), Model: p.cfg.VerifyModel}
 	res, err := v.Verify(ctx, pkt, in.Findings)
-	p.verifySpend.add(time.Now(), res.Call.CostUSD)
+	callEnd := time.Now().UTC()
+	p.verifySpend.add(callEnd, res.Call.CostUSD)
 	rep.Call = &res.Call
+	p.recordAuxStageAttempt(t.Exec, rep.Sync, verifyPacketAttemptEvent(p.cfg.VerifyModel, res.Call, callStart, callEnd, err))
 	if err != nil {
 		rep.Status, rep.Error = "failed", err.Error()
 		return nil
@@ -281,19 +285,24 @@ func (p *Poller) verifyBudgetFor(rep *VerifyReport) float64 {
 // escalateVerify runs the escalation agent over the findings the packet
 // could not settle and folds its account into rep.
 func (p *Poller) escalateVerify(ctx context.Context, t verifyTarget, in verify.Input, pkt *verify.Packet, comments []types.LineComment, rep *VerifyReport) {
-	start := time.Now()
+	start := time.Now().UTC()
 	capUSD := p.verifyBudgetFor(rep)
 	if !p.verifySpend.allow(start, capUSD) {
 		rep.AgentError = "over_budget"
 		return
 	}
-	res, err := escalateVerifyFn(ctx, p.verifyAgentConfig(ctx, t.CloneRoot), p.agentSpawner, service.VerifyAgentInput{
+	cfg := p.verifyAgentConfig(ctx, t.CloneRoot)
+	res, err := escalateVerifyFn(ctx, cfg, p.agentSpawner, service.VerifyAgentInput{
 		Owner: t.Owner, Repo: t.Repo, DefaultBranch: t.BaseRef, PRNumber: t.Number,
 		HeadSHA: in.Head, BaseSHA: in.Base, Packet: pkt, Findings: in.Findings, Slots: p.ensembleSlots,
 	}, comments)
+	end := time.Now().UTC()
 	rep.Escalated, rep.AgentMS = res.Escalated, res.DurationMS
-	p.verifySpend.add(time.Now(), res.CostUSD)
+	p.verifySpend.add(end, res.CostUSD)
 	rep.AgentCostUSD = res.CostUSD
+	if res.Escalated > 0 || res.CostUSD > 0 || err != nil {
+		p.recordAuxStageAttempt(t.Exec, rep.Sync, verifyAgentAttemptEvent(cfg, res, start, end, err))
+	}
 	if err != nil {
 		rep.AgentError = err.Error()
 		return
@@ -414,4 +423,59 @@ func (p *Poller) verifyTimeoutAllowance() time.Duration {
 		return 0
 	}
 	return p.verifyWallClock()
+}
+
+func verifyPacketAttemptEvent(verifyModel string, call llm.Call, started, completed time.Time, err error) service.ProviderAttemptEvent {
+	requested := call.RequestedModel
+	if requested == "" {
+		requested = verifyModel
+	}
+	durationMS := call.Latency.Milliseconds()
+	if durationMS <= 0 {
+		durationMS = completed.Sub(started).Milliseconds()
+	}
+	event := service.ProviderAttemptEvent{
+		Stage: "verify", InvocationNumber: 1, AttemptNumber: 1,
+		Provider: "openrouter", Backend: "openrouter_api",
+		RequestedModel: requested, ResolvedModel: requested,
+		PrimaryServedModel: call.ServedModel,
+		InputTokens:        int64(call.PromptTokens), OutputTokens: int64(call.CompletionTokens),
+		TotalTokens: int64(call.PromptTokens + call.CompletionTokens),
+		CostUSD:     call.CostUSD,
+		StartedAt:   &started, CompletedAt: &completed, DurationMS: durationMS,
+		Status: "completed", StopReason: "completed", MatcherVersion: "v1",
+	}
+	if err != nil {
+		event.Status = "failed"
+		event.StopReason = "error"
+		event.ErrorCode = "verify_failed"
+		event.ErrorSummary = err.Error()
+	}
+	return event
+}
+
+func verifyAgentAttemptEvent(cfg service.AgentConfig, res service.EscalationResult, started, completed time.Time, err error) service.ProviderAttemptEvent {
+	durationMS := res.DurationMS
+	if durationMS <= 0 {
+		durationMS = completed.Sub(started).Milliseconds()
+	}
+	event := service.ProviderAttemptEvent{
+		Stage: "verify_agent", InvocationNumber: 1, AttemptNumber: 1,
+		Provider: providerForBackend(cfg.Backend), Backend: cfg.Backend,
+		RequestedModel: cfg.Model, ResolvedModel: cfg.Model, Effort: cfg.Effort,
+		PrimaryServedModel: res.Model,
+		AssistantTurns:     res.AssistantTurns,
+		InputTokens:        res.InputTokens, OutputTokens: res.OutputTokens,
+		TotalTokens: res.InputTokens + res.OutputTokens,
+		CostUSD:     res.CostUSD,
+		StartedAt:   &started, CompletedAt: &completed, DurationMS: durationMS,
+		Status: "completed", StopReason: "completed", MatcherVersion: "v1",
+	}
+	if err != nil {
+		event.Status = "failed"
+		event.StopReason = "error"
+		event.ErrorCode = "verify_agent_failed"
+		event.ErrorSummary = err.Error()
+	}
+	return event
 }

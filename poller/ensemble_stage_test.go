@@ -2,12 +2,17 @@ package poller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"math"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"pr-review-server/db"
 	"pr-review-server/pkg/reviewer/runconfig"
 	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/pkg/reviewer/types"
@@ -313,5 +318,187 @@ func TestEnsembleFallbackRunsUnderTheRequestedWallClock(t *testing.T) {
 	}
 	if fallback.MaxTurns != 3 {
 		t.Errorf("fallback max turns %d, want the requested 3", fallback.MaxTurns)
+	}
+}
+
+func TestEnsembleFallbackWritesItsOwnStageAttemptRow(t *testing.T) {
+	orig := ensembleRelaunchWindow
+	ensembleRelaunchWindow = time.Nanosecond
+	t.Cleanup(func() { ensembleRelaunchWindow = orig })
+
+	origPrepare := prepareEnsembleCheckout
+	prepareEnsembleCheckout = func(context.Context, service.AgentConfig, string, string, string, int, string) (string, func() error, error) {
+		return "/shared/checkout", func() error { return nil }, nil
+	}
+	t.Cleanup(func() { prepareEnsembleCheckout = origPrepare })
+
+	origAgent := runEnsembleAgent
+	runEnsembleAgent = func(_ context.Context, cfg service.AgentConfig, _ service.Spawner, _, _, _ string, _ int, _ string, _ []types.LineComment) (*service.AgentReview, error) {
+		inv := cfg.Invocation
+		if inv <= 0 {
+			inv = 1
+		}
+		now := time.Now().UTC()
+		_ = cfg.AttemptObserver(service.ProviderAttemptEvent{
+			Stage: "agent", InvocationNumber: inv, AttemptNumber: 1,
+			Provider: "openrouter", Backend: cfg.Backend, RequestedModel: cfg.Model,
+			Status: "failed", CostUSD: 0.03, StartedAt: &now, CompletedAt: &now,
+		})
+		return nil, errors.New("wall_clock_timeout")
+	}
+	t.Cleanup(func() { runEnsembleAgent = origAgent })
+
+	var fallbackCfg service.AgentConfig
+	origFallback := runFallbackAgent
+	runFallbackAgent = func(_ context.Context, cfg service.AgentConfig, _ service.Spawner, _, _, _ string, _ int, _ string, _ []types.LineComment) (*service.AgentReview, error) {
+		fallbackCfg = cfg
+		inv := cfg.Invocation
+		if inv <= 0 {
+			inv = 1
+		}
+		now := time.Now().UTC()
+		_ = cfg.AttemptObserver(service.ProviderAttemptEvent{
+			Stage: "agent", InvocationNumber: inv, AttemptNumber: 1,
+			Provider: "anthropic", Backend: cfg.Backend, RequestedModel: cfg.Model,
+			Status: "completed", CostUSD: 0.80, StartedAt: &now, CompletedAt: &now,
+		})
+		return &service.AgentReview{CostUSD: 0.80, RequestedModel: cfg.Model}, nil
+	}
+	t.Cleanup(func() { runFallbackAgent = origFallback })
+
+	mockDB := NewMockDatabase()
+	runID := "run-51000000000000000000000000000099"
+	now := time.Now().UTC()
+	lease := now.Add(time.Hour)
+	if err := mockDB.CreateReviewRun(&db.ReviewRun{
+		RunID: runID, RepoOwner: "acme", RepoName: "example", PRNumber: 7, CommitSHA: "abcdef1234567890",
+		TriggerSource: "poller", Profile: runconfig.ProfileLite, Status: db.ReviewRunStatusRunning,
+		RequestedConfigJSON: "{}", EffectiveConfigJSON: "{}", ConfigSourcesJSON: "{}",
+		ExecutionAttempt: 1, LeaseHolder: "holder-1", LeaseExpiresAt: &lease, AcceptedAt: now, QueuedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p := testPoller()
+	p.db = mockDB
+	execution := &reviewExecution{
+		Job:              requestedLiteJob(t, runID, 60, 10),
+		ExecutionAttempt: 1,
+		Holder:           "holder-1",
+	}
+	base := p.agentConfigForExecution(execution, "tok")
+	if _, err := p.runEnsembleStage(context.Background(), execution, base, &service.ReviewResult{}); err != nil {
+		t.Fatal(err)
+	}
+
+	launched := execution.Ensemble.Launched
+	if fallbackCfg.Invocation != launched+1 {
+		t.Errorf("fallback invocation = %d, want %d", fallbackCfg.Invocation, launched+1)
+	}
+	attempts, err := mockDB.ListReviewStageAttempts(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(attempts) != launched+1 {
+		t.Fatalf("got %d stage attempts, want %d (ensemble run 1 was overwritten): %+v", len(attempts), launched+1, attempts)
+	}
+	if attempts[0].InvocationNumber != 1 || attempts[0].Provider != "openrouter" || math.Abs(attempts[0].CostUSD-0.03) > 1e-9 {
+		t.Fatalf("ensemble run 1 row = %+v", attempts[0])
+	}
+	last := attempts[len(attempts)-1]
+	if last.InvocationNumber != launched+1 || last.Provider != "anthropic" || math.Abs(last.CostUSD-0.80) > 1e-9 {
+		t.Fatalf("fallback row = %+v", last)
+	}
+	totalCost, _, _ := execution.attemptTotals()
+	wantTotal := float64(launched)*0.03 + 0.80
+	if math.Abs(totalCost-wantTotal) > 1e-9 {
+		t.Fatalf("attemptTotals cost = %v, want %v", totalCost, wantTotal)
+	}
+}
+
+func TestEnsembleMergeRecordsStageAttemptsIncludingFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		if req.Model == "primary-merge" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"bad model"}}`))
+			return
+		}
+		reply := map[string]any{
+			"findings": []map[string]any{{
+				"key": "M1", "sources": []string{"S1"}, "file_path": "a.go", "line_number": 10,
+				"importance": "MEDIUM", "comment_body": "merged finding",
+			}},
+			"summary": map[string]any{
+				"verdict": "approve_suggestions", "upshot": "one bug", "priority": []string{"M1"},
+			},
+		}
+		content, _ := json.Marshal(reply)
+		resp := map[string]any{
+			"model": "served-fallback-merge",
+			"choices": []map[string]any{{
+				"message": map[string]any{"content": string(content)},
+			}},
+			"usage": map[string]any{
+				"prompt_tokens": 120, "completion_tokens": 45, "cost": 0.20,
+			},
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	mockDB := NewMockDatabase()
+	runID := "run-51000000000000000000000000000100"
+	now := time.Now().UTC()
+	lease := now.Add(time.Hour)
+	if err := mockDB.CreateReviewRun(&db.ReviewRun{
+		RunID: runID, RepoOwner: "acme", RepoName: "example", PRNumber: 7, CommitSHA: "abcdef1234567890",
+		TriggerSource: "poller", Profile: runconfig.ProfileLite, Status: db.ReviewRunStatusRunning,
+		RequestedConfigJSON: "{}", EffectiveConfigJSON: "{}", ConfigSourcesJSON: "{}",
+		ExecutionAttempt: 1, LeaseHolder: "holder-1", LeaseExpiresAt: &lease, AcceptedAt: now, QueuedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p := testPoller()
+	p.db = mockDB
+	p.cfg.OpenRouterAPIKey = "test-key"
+	p.cfg.OpenRouterBaseURL = srv.URL
+
+	execution := &reviewExecution{
+		Job:              requestedLiteJob(t, runID, 60, 10),
+		ExecutionAttempt: 1,
+		Holder:           "holder-1",
+	}
+	ens := ensembleCfg()
+	ens.MergeModel = "primary-merge"
+	runs := [][]types.LineComment{
+		{{FilePath: "a.go", LineNumber: 10, Importance: "MEDIUM", CommentBody: "bug"}},
+	}
+
+	res, model := p.mergeEnsemble(context.Background(), execution, ens, runs)
+	if res.Method != "author" || model != ensembleFallbackMergeModel {
+		t.Fatalf("merge method=%q model=%q err=%q", res.Method, model, res.AuthorErr)
+	}
+
+	attempts, err := mockDB.ListReviewStageAttempts(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(attempts) != 2 {
+		t.Fatalf("got %d attempts, want 2: %+v", len(attempts), attempts)
+	}
+	if attempts[0].Stage != "ensemble_merge" || attempts[0].AttemptNumber != 1 || attempts[0].Status != "failed" || attempts[0].RequestedModel != "primary-merge" {
+		t.Fatalf("attempt 1 = %+v", attempts[0])
+	}
+	if attempts[1].Stage != "ensemble_merge" || attempts[1].AttemptNumber != 2 || attempts[1].Status != "completed" || math.Abs(attempts[1].CostUSD-0.20) > 1e-9 || attempts[1].InputTokens != 120 || attempts[1].OutputTokens != 45 {
+		t.Fatalf("attempt 2 = %+v", attempts[1])
+	}
+
+	models := execution.providerModelUses()
+	if len(models) != 1 || models[0].Stage != "ensemble_merge" || math.Abs(models[0].CostUSD-0.20) > 1e-9 {
+		t.Fatalf("providerModelUses = %+v", models)
 	}
 }

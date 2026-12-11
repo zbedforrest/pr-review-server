@@ -2,13 +2,17 @@ package poller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
+	"pr-review-server/db"
 	"pr-review-server/github"
 	"pr-review-server/pkg/grader"
 	"pr-review-server/pkg/reviewer/payload"
+	"pr-review-server/pkg/reviewer/runconfig"
 	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/pkg/reviewer/types"
 )
@@ -253,5 +257,131 @@ func TestGateRetriesOnceAfterAGraderError(t *testing.T) {
 	rep := f.run()
 	if calls != 2 || rep.Status != "applied" || !rep.Retried || rep.Dropped != 1 || rep.CostUSD != 0.6 {
 		t.Fatalf("calls = %d, report = %+v", calls, rep)
+	}
+}
+
+func TestGateRecordsStageAttemptsIncludingRetryAndProfileStats(t *testing.T) {
+	f := newGateFixture(t, gateModeOn, "alice", map[string]string{"a.go": "BAD"}, nil)
+	now := time.Now().UTC()
+	lease := now.Add(time.Hour)
+	mockDB := f.p.db.(*MockDatabase)
+	if err := mockDB.CreateReviewRun(&db.ReviewRun{
+		RunID: "run1", RepoOwner: "acme", RepoName: "example", PRNumber: 7, CommitSHA: "abcdef1234567890",
+		TriggerSource: "poller", Profile: runconfig.ProfileLite, Status: db.ReviewRunStatusRunning,
+		RequestedConfigJSON: "{}", EffectiveConfigJSON: "{}", ConfigSourcesJSON: "{}",
+		ExecutionAttempt: 1, LeaseHolder: "holder-1", LeaseExpiresAt: &lease, AcceptedAt: now, QueuedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.exec.ExecutionAttempt = 1
+	f.exec.Holder = "holder-1"
+
+	grade := gateRunFn
+	calls := 0
+	gateRunFn = func(ctx context.Context, cfg service.AgentConfig, s service.Spawner, in service.GradeAgentInput) (*service.GradeAgentResult, error) {
+		calls++
+		if calls == 1 {
+			return &service.GradeAgentResult{Model: "judge", CostUSD: 0.10, DurationMS: 100}, errors.New("stream closed")
+		}
+		return grade(ctx, cfg, s, in)
+	}
+
+	rep := f.run()
+	if rep.Status != "applied" || !rep.Retried {
+		t.Fatalf("report = %+v", rep)
+	}
+
+	attempts, err := mockDB.ListReviewStageAttempts("run1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(attempts) != 2 {
+		t.Fatalf("got %d attempts, want 2: %+v", len(attempts), attempts)
+	}
+	if attempts[0].Stage != "quality_gate" || attempts[0].AttemptNumber != 1 || attempts[0].Status != "failed" || math.Abs(attempts[0].CostUSD-0.10) > 1e-9 {
+		t.Fatalf("attempt 1 = %+v", attempts[0])
+	}
+	if attempts[1].Stage != "quality_gate" || attempts[1].AttemptNumber != 2 || attempts[1].Status != "completed" || math.Abs(attempts[1].CostUSD-0.50) > 1e-9 {
+		t.Fatalf("attempt 2 = %+v", attempts[1])
+	}
+	models := f.exec.providerModelUses()
+	if len(models) != 1 || models[0].Stage != "quality_gate" || math.Abs(models[0].CostUSD-0.50) > 1e-9 {
+		t.Fatalf("providerModelUses = %+v", models)
+	}
+}
+
+func TestGateShadowUpdatesRunModelsAfterCompletion(t *testing.T) {
+	f := newGateFixture(t, gateModeShadow, "alice", map[string]string{"a.go": "BAD"}, nil)
+	f.exec.Job.PR.Owner, f.exec.Job.PR.Repo = "acme", "example"
+	now := time.Now().UTC()
+	completedAt := now
+	mockDB := f.p.db.(*MockDatabase)
+	baseModels := `[{"stage":"agent","provider":"openrouter","requested_model":"m1","cost_usd":0.10}]`
+	if err := mockDB.CreateReviewRun(&db.ReviewRun{
+		RunID: "run1", RepoOwner: "acme", RepoName: "example", PRNumber: 7, CommitSHA: "abcdef1234567890",
+		TriggerSource: "poller", Profile: runconfig.ProfileLite, Status: db.ReviewRunStatusCompleted,
+		RequestedConfigJSON: "{}", EffectiveConfigJSON: "{}", ConfigSourcesJSON: "{}",
+		ActualModelsJSON: baseModels,
+		ExecutionAttempt: 1, AcceptedAt: now, QueuedAt: now, CompletedAt: &completedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mockDB.UpsertPR(&db.PR{
+		RepoOwner: "acme", RepoName: "example", PRNumber: 7, Title: "t", Author: "alice", Status: "completed",
+		ReviewRunID: "run1", ReviewRunJSON: `{"run_id":"run1","models":` + baseModels + `}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.exec.ExecutionAttempt = 1
+
+	done := make(chan struct{})
+	grade := gateRunFn
+	gateRunFn = func(ctx context.Context, cfg service.AgentConfig, s service.Spawner, in service.GradeAgentInput) (*service.GradeAgentResult, error) {
+		defer close(done)
+		return grade(ctx, cfg, s, in)
+	}
+
+	rep := f.run()
+	if rep.Status != "pending" {
+		t.Fatalf("report = %+v", rep)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shadow gate did not finish")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(gateBackground) > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	attempts, err := mockDB.ListReviewStageAttempts("run1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(attempts) != 1 || attempts[0].Stage != "quality_gate" || math.Abs(attempts[0].CostUSD-0.50) > 1e-9 {
+		t.Fatalf("attempts = %+v", attempts)
+	}
+	run, err := mockDB.GetReviewRun("run1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runModels []payload.ModelUse
+	if err := json.Unmarshal([]byte(run.ActualModelsJSON), &runModels); err != nil {
+		t.Fatalf("unmarshal ActualModelsJSON: %v", err)
+	}
+	if len(runModels) != 2 || runModels[0].Stage != "agent" || runModels[1].Stage != "quality_gate" || math.Abs(runModels[0].CostUSD+runModels[1].CostUSD-0.60) > 1e-9 {
+		t.Fatalf("run models = %+v", runModels)
+	}
+	pr, err := mockDB.GetPR("acme", "example", 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prInfo payload.ReviewRunInfo
+	if err := json.Unmarshal([]byte(pr.ReviewRunJSON), &prInfo); err != nil {
+		t.Fatalf("unmarshal ReviewRunJSON: %v", err)
+	}
+	if len(prInfo.Models) != 2 || prInfo.Models[1].Stage != "quality_gate" || math.Abs(prInfo.Models[0].CostUSD+prInfo.Models[1].CostUSD-0.60) > 1e-9 {
+		t.Fatalf("pr models = %+v", prInfo.Models)
 	}
 }

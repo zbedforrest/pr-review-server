@@ -79,6 +79,7 @@ type reviewExecution struct {
 	// Ensemble is the ensemble report when the run used one.
 	Ensemble          *EnsembleReport
 	attemptsMu        sync.Mutex
+	modelsSyncMu      sync.Mutex
 	providerAttempts  map[string]service.ProviderAttemptEvent
 	extraStageTimings []payload.StageTiming
 }
@@ -216,18 +217,41 @@ func (e *reviewExecution) providerModelUses() []payload.ModelUse {
 	})
 	uses := make([]payload.ModelUse, 0, len(events))
 	for _, event := range events {
-		requested := event.RequestedModel
-		if requested == "" {
-			requested = event.ResolvedModel
-		}
-		uses = append(uses, payload.ModelUse{
-			Stage: event.Stage, Provider: event.Provider, Backend: event.Backend,
-			RequestedModel: requested, ServedModel: event.PrimaryServedModel,
-			ServingModelVerified: event.ServingModelVerified, Effort: event.Effort, Fallback: event.Fallback,
-			CostUSD: event.CostUSD,
-		})
+		uses = append(uses, modelUseFromEvent(event))
 	}
 	return uses
+}
+
+func modelUseFromEvent(event service.ProviderAttemptEvent) payload.ModelUse {
+	requested := event.RequestedModel
+	if requested == "" {
+		requested = event.ResolvedModel
+	}
+	return payload.ModelUse{
+		Stage: event.Stage, Provider: event.Provider, Backend: event.Backend,
+		RequestedModel: requested, ServedModel: event.PrimaryServedModel,
+		ServingModelVerified: event.ServingModelVerified, Effort: event.Effort, Fallback: event.Fallback,
+		CostUSD: event.CostUSD,
+	}
+}
+
+func mergeModelUse(existing []payload.ModelUse, use payload.ModelUse) []payload.ModelUse {
+	out := append([]payload.ModelUse(nil), existing...)
+	replaced := false
+	for i := range out {
+		if out[i].Stage == use.Stage {
+			out[i] = use
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		out = append(out, use)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return providerStageOrder(out[i].Stage) < providerStageOrder(out[j].Stage)
+	})
+	return out
 }
 
 func providerStageOrder(stage string) int {
@@ -240,6 +264,16 @@ func providerStageOrder(stage string) int {
 		return 30
 	case "agent":
 		return 40
+	case "ensemble_merge":
+		return 45
+	case "verify":
+		return 50
+	case "verify_agent":
+		return 55
+	case "quality_gate":
+		return 60
+	case "rewrite":
+		return 70
 	default:
 		return 90
 	}
@@ -1043,6 +1077,14 @@ func (p *Poller) finalizeCompletedReviewExecution(exec *reviewExecution, result 
 	if !ok {
 		return db.ReviewRunFinalizationResult{}, fmt.Errorf("finalize review run %s: database does not support worker ledger writes", exec.Job.RunID)
 	}
+	exec.modelsSyncMu.Lock()
+	defer exec.modelsSyncMu.Unlock()
+	if observed := exec.providerModelUses(); len(observed) > 0 {
+		result.ReviewRun.Models = observed
+		if updated, err := json.Marshal(result.ReviewRun); err == nil {
+			reviewRunJSON = string(updated)
+		}
+	}
 	verdict := service.VerdictFromComments(result.Comments)
 	modelsJSON, err := json.Marshal(result.ReviewRun.Models)
 	if err != nil {
@@ -1244,6 +1286,109 @@ func (p *Poller) rejectProviderInitJobs(jobs []ReviewJob, cause error) {
 	}
 }
 
+func reviewStageAttemptFromEvent(runID string, executionAttempt int, event service.ProviderAttemptEvent) db.ReviewStageAttempt {
+	return db.ReviewStageAttempt{
+		RunID: runID, ExecutionAttempt: executionAttempt,
+		Stage: event.Stage, InvocationNumber: event.InvocationNumber, AttemptNumber: event.AttemptNumber,
+		Provider: event.Provider, Backend: event.Backend, RequestedModel: event.RequestedModel, ResolvedModel: event.ResolvedModel,
+		ObservedServedModels: append([]string(nil), event.ObservedServedModels...), PrimaryServedModel: event.PrimaryServedModel,
+		ServedModelSource: event.ServedModelSource, ServingModelVerified: event.ServingModelVerified,
+		Fallback: event.Fallback, FallbackReason: event.FallbackReason, MatcherVersion: event.MatcherVersion,
+		Effort: event.Effort, Status: event.Status, AssistantTurns: event.AssistantTurns,
+		BudgetUnitsUsed: event.BudgetUnitsUsed,
+		TurnBudgetUnit:  event.TurnBudgetUnit, TurnBudgetVersion: event.TurnBudgetVersion,
+		InputTokens: event.InputTokens, OutputTokens: event.OutputTokens, TotalTokens: event.TotalTokens,
+		CostUSD:   event.CostUSD,
+		StartedAt: event.StartedAt, CompletedAt: event.CompletedAt, DurationMS: event.DurationMS,
+		StopReason: event.StopReason, ErrorCode: event.ErrorCode, ErrorSummary: event.ErrorSummary,
+	}
+}
+
+func providerForBackend(backend string) string {
+	if strings.EqualFold(strings.TrimSpace(backend), service.AgentBackendOpenRouter) {
+		return "openrouter"
+	}
+	return "anthropic"
+}
+
+func (p *Poller) recordAuxStageAttempt(exec *reviewExecution, sync bool, event service.ProviderAttemptEvent) {
+	if exec == nil || exec.Job.RunID == "" {
+		return
+	}
+	if sync {
+		if p.db == nil || exec.ExecutionAttempt <= 0 {
+			exec.recordProviderAttempt(event)
+			return
+		}
+		if err := p.providerAttemptObserver(exec)(event); err != nil {
+			log.Printf("[REVIEWER] WARN: record %s attempt for run %s: %v", event.Stage, exec.Job.RunID, err)
+		}
+		return
+	}
+	exec.modelsSyncMu.Lock()
+	exec.recordProviderAttempt(event)
+	updatedPR := false
+	if p.db != nil && exec.ExecutionAttempt > 0 {
+		attempt := reviewStageAttemptFromEvent(exec.Job.RunID, exec.ExecutionAttempt, event)
+		if err := p.db.UpsertReviewStageAttempt(&attempt); err != nil {
+			log.Printf("[REVIEWER] WARN: record background %s attempt for run %s: %v", event.Stage, exec.Job.RunID, err)
+		} else if event.Status == "completed" {
+			updatedPR = p.appendShadowModelUse(exec, event)
+		}
+	}
+	exec.modelsSyncMu.Unlock()
+	if updatedPR {
+		p.broadcastPRUpdate(exec.Job.PR.Owner, exec.Job.PR.Repo, exec.Job.PR.Number)
+	}
+}
+
+func (p *Poller) appendShadowModelUse(exec *reviewExecution, event service.ProviderAttemptEvent) bool {
+	run, err := p.db.GetReviewRun(exec.Job.RunID)
+	if err != nil || run == nil || run.Status != db.ReviewRunStatusCompleted {
+		return false
+	}
+	var models []payload.ModelUse
+	if run.ActualModelsJSON != "" {
+		if err := json.Unmarshal([]byte(run.ActualModelsJSON), &models); err != nil {
+			log.Printf("[REVIEWER] WARN: decode actual models for run %s: %v", run.RunID, err)
+			return false
+		}
+	}
+	models = mergeModelUse(models, modelUseFromEvent(event))
+	modelsBytes, err := json.Marshal(models)
+	if err != nil {
+		return false
+	}
+	modelsJSON := string(modelsBytes)
+	if err := p.db.PatchReviewRun(run.RunID, db.ReviewRunPatch{ActualModelsJSON: &modelsJSON}); err != nil {
+		log.Printf("[REVIEWER] WARN: update actual models for run %s after background %s: %v", run.RunID, event.Stage, err)
+		return false
+	}
+	updater, ok := p.db.(db.ReviewRunProjectionModelsUpdater)
+	if !ok {
+		return false
+	}
+	pr, err := p.db.GetPR(run.RepoOwner, run.RepoName, run.PRNumber)
+	if err != nil || pr == nil || pr.ReviewRunID != run.RunID || pr.ReviewRunJSON == "" {
+		return false
+	}
+	var info payload.ReviewRunInfo
+	if err := json.Unmarshal([]byte(pr.ReviewRunJSON), &info); err != nil {
+		return false
+	}
+	info.Models = models
+	infoBytes, err := json.Marshal(info)
+	if err != nil {
+		return false
+	}
+	updated, err := updater.UpdatePRReviewRunJSONForRun(run.RepoOwner, run.RepoName, run.PRNumber, run.RunID, string(infoBytes))
+	if err != nil {
+		log.Printf("[REVIEWER] WARN: update PR review_run_json for run %s after background %s: %v", run.RunID, event.Stage, err)
+		return false
+	}
+	return updated
+}
+
 func (p *Poller) providerAttemptObserver(exec *reviewExecution) service.ProviderAttemptObserver {
 	ledger, ledgerOK := p.db.(db.ReviewRunLedger)
 	return func(event service.ProviderAttemptEvent) error {
@@ -1251,21 +1396,7 @@ func (p *Poller) providerAttemptObserver(exec *reviewExecution) service.Provider
 		if !ledgerOK {
 			return fmt.Errorf("%w: persist provider attempt for run %s: database does not support worker ledger writes", service.ErrProviderAttemptAborted, exec.Job.RunID)
 		}
-		attempt := db.ReviewStageAttempt{
-			RunID: exec.Job.RunID, ExecutionAttempt: exec.ExecutionAttempt,
-			Stage: event.Stage, InvocationNumber: event.InvocationNumber, AttemptNumber: event.AttemptNumber,
-			Provider: event.Provider, Backend: event.Backend, RequestedModel: event.RequestedModel, ResolvedModel: event.ResolvedModel,
-			ObservedServedModels: append([]string(nil), event.ObservedServedModels...), PrimaryServedModel: event.PrimaryServedModel,
-			ServedModelSource: event.ServedModelSource, ServingModelVerified: event.ServingModelVerified,
-			Fallback: event.Fallback, FallbackReason: event.FallbackReason, MatcherVersion: event.MatcherVersion,
-			Effort: event.Effort, Status: event.Status, AssistantTurns: event.AssistantTurns,
-			BudgetUnitsUsed: event.BudgetUnitsUsed,
-			TurnBudgetUnit:  event.TurnBudgetUnit, TurnBudgetVersion: event.TurnBudgetVersion,
-			InputTokens: event.InputTokens, OutputTokens: event.OutputTokens, TotalTokens: event.TotalTokens,
-			CostUSD:   event.CostUSD,
-			StartedAt: event.StartedAt, CompletedAt: event.CompletedAt, DurationMS: event.DurationMS,
-			StopReason: event.StopReason, ErrorCode: event.ErrorCode, ErrorSummary: event.ErrorSummary,
-		}
+		attempt := reviewStageAttemptFromEvent(exec.Job.RunID, exec.ExecutionAttempt, event)
 		var persistErr error
 		for retry := 1; retry <= reviewLedgerRetryAttempts; retry++ {
 			accepted, err := ledger.UpsertReviewStageAttemptAsHolder(&attempt, exec.Holder, time.Now().UTC())
