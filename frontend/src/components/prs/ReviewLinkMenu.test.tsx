@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PR } from '@/types/pr';
+import type { PR, ReviewModelUse } from '@/types/pr';
 import { ReviewLinkMenu } from './ReviewLinkMenu';
 
 const useTelemetryMock = vi.fn();
@@ -179,6 +179,106 @@ describe('ReviewLinkMenu review-run metadata', () => {
     expect(screen.getByLabelText('Models used').textContent).toContain('gpt-5.6-sol');
     const runLink = screen.getByRole('link', { name: 'Run 01234567 ↗' });
     expect(runLink.getAttribute('href')).toContain('/reviews/runs/test-org/test-repo/1/abc123/');
+  });
+});
+
+describe('ReviewLinkMenu grouped model line', () => {
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    useTelemetryMock.mockReturnValue({ track: vi.fn() });
+    vi.useFakeTimers();
+    errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    errorSpy.mockRestore();
+  });
+
+  const use = (stage: string, model: string, extra: Partial<ReviewModelUse> = {}): ReviewModelUse => ({
+    stage, provider: 'openrouter', requested_model: model, serving_model_verified: false, fallback: false, ...extra,
+  });
+
+  const modelsLine = (models: ReviewModelUse[]) => {
+    renderMenu({
+      pr: makePR({
+        review_run: {
+          run_id: 'run-0123456789abcdef0123456789abcdef',
+          started_at: '2026-12-01T12:00:00Z',
+          completed_at: '2026-12-01T12:02:00Z',
+          duration_ms: 120000,
+          models,
+        },
+      }),
+    });
+    fireEvent.mouseEnter(screen.getByRole('link', { name: /view/i }).parentElement!);
+    act(() => vi.advanceTimersByTime(300));
+    return screen.getByLabelText('Models used');
+  };
+
+  const duplicateKeyWarnings = () =>
+    errorSpy.mock.calls.filter((args: unknown[]) => String(args[0]).includes('same key'));
+
+  it('collapses parallel finder runs and labels each stage without arrows', () => {
+    const line = modelsLine([
+      use('agent', 'acme/flash'),
+      use('agent', 'acme/flash'),
+      use('agent', 'acme/flash'),
+      use('agent', 'acme/flash'),
+      use('ensemble_merge', 'acme/opus'),
+      use('verify_agent', 'acme/opus'),
+      use('quality_gate', 'acme/fable'),
+    ]);
+    expect(line.textContent).toBe(
+      'Modelsfinders flash\u00a0×4 · merge opus · verify agent opus · quality gate fable'
+    );
+    expect(line.textContent).not.toContain('→');
+    expect(line.querySelectorAll('.review-menu__model')).toHaveLength(4);
+    expect(duplicateKeyWarnings()).toEqual([]);
+  });
+
+  it('keeps the arrow when a stage was retried on another model', () => {
+    const line = modelsLine([
+      use('ensemble_merge', 'acme/opus'),
+      use('ensemble_merge', 'acme/fable'),
+      use('quality_gate', 'acme/flash'),
+    ]);
+    expect(line.textContent).toBe('Modelsmerge opus → fable · quality gate flash');
+    expect(duplicateKeyWarnings()).toEqual([]);
+  });
+
+  it('keeps the verify and verify agent stages apart', () => {
+    const line = modelsLine([use('verify', 'acme/flash'), use('verify_agent', 'acme/opus')]);
+    expect(line.textContent).toBe('Modelsverify flash · verify agent opus');
+  });
+
+  it('lists parallel finders on different models without an arrow', () => {
+    const line = modelsLine([
+      use('agent', 'acme/flash'),
+      use('agent', 'acme/flash'),
+      use('agent', 'acme/opus'),
+      use('quality_gate', 'acme/fable'),
+    ]);
+    expect(line.textContent).toBe('Modelsfinders flash\u00a0×2, opus · quality gate fable');
+  });
+
+  it('shows requested and served models for an entry flagged as a fallback', () => {
+    const line = modelsLine([
+      use('first_pass', 'acme/flash'),
+      use('agent', 'acme/fable', { served_model: 'acme/opus', serving_model_verified: true, fallback: true }),
+    ]);
+    expect(line.textContent).toBe('Modelsfirst pass flash · agent fable → opus');
+  });
+
+  it('renders a single entry as the bare model name', () => {
+    const line = modelsLine([use('agent', 'acme/fable')]);
+    expect(line.textContent).toBe('Modelsfable');
+    const models = line.querySelectorAll('.review-menu__model');
+    expect(models).toHaveLength(1);
+    expect(models[0].innerHTML).toBe('fable');
+    expect(models[0].getAttribute('title')).toBe('agent: requested acme/fable; serving model not reported');
+    expect(duplicateKeyWarnings()).toEqual([]);
   });
 });
 
