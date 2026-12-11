@@ -294,9 +294,17 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 	for _, f := range r.activeClaims() {
 		present[f.ID] = f
 	}
+	lastPublished := ""
+	if summaryRow != nil {
+		lastPublished = summaryRow.LastSeenSHA
+	}
+	sameHeadRepublish := r.HeadSHA != "" && strings.EqualFold(lastPublished, r.HeadSHA)
+	isRetryNew := func(row *db.PublishedFinding) bool {
+		return row != nil && r.HeadSHA != "" && strings.EqualFold(row.ReviewedSHA, r.HeadSHA) && !sameHeadRepublish
+	}
 	var d roundDiff
 	for id := range shown {
-		if _, known := rows[id]; !known {
+		if row, known := rows[id]; !known || isRetryNew(row) {
 			d.New++
 		}
 	}
@@ -326,10 +334,6 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 	for _, row := range settledRows {
 		writes = append(writes, pending{row: row})
 	}
-	lastPublished := ""
-	if summaryRow != nil {
-		lastPublished = summaryRow.LastSeenSHA
-	}
 	ids := make([]string, 0, len(rows))
 	for id := range rows {
 		ids = append(ids, id)
@@ -348,6 +352,9 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 			// the summary stops listing it and it is not raised again.
 			log.Printf("[PUBLISH] %s/%s#%d: thread of %s was resolved on GitHub, settled", r.Owner, r.Repo, r.Number, id)
 			r.Findings = withoutID(r.Findings, id)
+			if shown[id] && isRetryNew(row) {
+				d.New--
+			}
 			kept := notes[:0]
 			for _, n := range notes {
 				if n.commentID != row.CommentID {
@@ -362,7 +369,7 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 			rep.SettledOnGitHub++
 		}
 		switch {
-		case row.State == db.PublishedStateOpen && isRefuted:
+		case row.State == db.PublishedStateOpen && isRefuted && !isPresent:
 			// The verifier refuted a posted root: PRism withdraws it in the
 			// thread first, then resolves the thread and dismisses the row,
 			// which is terminal and never counts as fixed. A withdrawal
@@ -390,7 +397,7 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 			if t, found := threads.thread(ctx, row.ThreadNodeID, row.CommentID); found {
 				next.ThreadNodeID = t.NodeID
 			}
-		case row.State == db.PublishedStateOpen && isHeld:
+		case row.State == db.PublishedStateOpen && isHeld && !isPresent:
 			// The gate kept the finding off GitHub; the row stays open and
 			// silent, since absence by the gate is not a fix.
 			next := *row
@@ -400,7 +407,7 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 		case row.State == db.PublishedStateOpen && isPresent && resolvedOnGitHub(ctx, threads, row):
 			settle()
 		case row.State == db.PublishedStateOpen && isPresent:
-			if shown[id] {
+			if shown[id] && !isRetryNew(row) {
 				d.StillOpen++
 			}
 			if written[id] {

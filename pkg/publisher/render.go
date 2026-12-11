@@ -2,6 +2,7 @@ package publisher
 
 import (
 	"fmt"
+	"log"
 	"net/url"
 	"regexp"
 	"sort"
@@ -472,28 +473,71 @@ func (r Round) writeFolded(b *strings.Builder, label string, notes []payload.Fin
 	b.WriteString("</details>\n\n")
 }
 
+func reconcileSummaryDiff(r Round, shown []payload.Finding, d roundDiff) roundDiff {
+	orig := d
+	if d.New < 0 || d.StillOpen < 0 || d.New+d.StillOpen != len(shown) {
+		prior := priorRows(r.Previous)
+		var summaryRow *db.PublishedFinding
+		for i := range r.Previous {
+			if r.Previous[i].Kind == db.PublishedKindSummary {
+				summaryRow = &r.Previous[i]
+				break
+			}
+		}
+		sameHeadRepublish := summaryRow != nil && summaryRow.Rounds < r.RoundNumber && r.HeadSHA != "" && strings.EqualFold(summaryRow.LastSeenSHA, r.HeadSHA)
+		d.New, d.StillOpen = 0, 0
+		for _, f := range shown {
+			row, known := prior[f.ID]
+			if !known || terminalState(row.State) || (r.HeadSHA != "" && strings.EqualFold(row.ReviewedSHA, r.HeadSHA) && !sameHeadRepublish) {
+				d.New++
+			} else {
+				d.StillOpen++
+			}
+		}
+	}
+	if d.Fixed < 0 {
+		d.Fixed = 0
+	}
+	if len(r.fixedRows) > 0 && d.Fixed != len(r.fixedRows) {
+		d.Fixed = len(r.fixedRows)
+	}
+	if d != orig {
+		log.Printf("[PUBLISH] WARN: %s/%s#%d: summary counts disagreed with rendered list (had %d new, %d still open, %d fixed; rendered %d listed, %d fixed; corrected to %d new, %d still open, %d fixed)",
+			r.Owner, r.Repo, r.Number, orig.New, orig.StillOpen, orig.Fixed, len(shown), len(r.fixedRows), d.New, d.StillOpen, d.Fixed)
+	}
+	return d
+}
+
 // RenderSummary is the sticky comment: a confidence line, the round diff, and
 // one bullet per finding above the bar (critical first). Confirmed findings
 // below the bar are listed folded under one line, unverified first-pass claims
 // under another; rejected and merged records never appear.
 func RenderSummary(r Round, sel Selection) string {
+	body, _ := renderSummary(r, sel)
+	return body
+}
+
+func renderSummary(r Round, sel Selection) (string, roundDiff) {
 	shown := r.currentFindings()
 	sortBySeverity(shown)
+	lowerNotes := r.lowerSeverityNotes()
+	unverifiedNotes := r.unverifiedNotes()
 	confidence := r.confidence()
 
 	var b strings.Builder
+	var d roundDiff
 	b.WriteString(SummaryMarker + "\n")
 	fmt.Fprintf(&b, "### PRism review: merge confidence %d/5\n", confidence)
 	b.WriteString(recommendation(confidence) + "\n\n")
 	if r.RoundNumber > 1 {
-		d := r.diff()
+		d = r.diff()
 		if r.transitions != nil {
-			d = *r.transitions
+			d = reconcileSummaryDiff(r, shown, *r.transitions)
 		}
 		fmt.Fprintf(&b, sinceLastReviewFormat, d.New, d.StillOpen, d.Fixed)
 		// Folded notes have no ledger rows, so the three counts never see
 		// them; naming them keeps "0 new" from sitting over a list of six.
-		if n := len(r.lowerSeverityNotes()) + len(r.unverifiedNotes()); n > 0 && RenderHygieneEnabled() {
+		if n := len(lowerNotes) + len(unverifiedNotes); n > 0 && RenderHygieneEnabled() {
 			fmt.Fprintf(&b, " · %d folded note%s", n, plural(n))
 		}
 		b.WriteString("\n\n")
@@ -511,8 +555,8 @@ func RenderSummary(r Round, sel Selection) string {
 	r.writeFixed(&b)
 	r.writeExternal(&b)
 	r.writeSettled(&b)
-	r.writeFolded(&b, "folded note", r.lowerSeverityNotes(), r.bullet)
-	r.writeFolded(&b, "unverified note", r.unverifiedNotes(), r.unverifiedBullet)
+	r.writeFolded(&b, "folded note", lowerNotes, r.bullet)
+	r.writeFolded(&b, "unverified note", unverifiedNotes, r.unverifiedBullet)
 	if r.DashboardURL != "" {
 		fmt.Fprintf(&b, "[Full report](%s)\n\n", r.DashboardURL)
 	}
@@ -530,7 +574,7 @@ func RenderSummary(r Round, sel Selection) string {
 	if r.SettleFooter != "" {
 		b.WriteString(r.SettleFooter + "\n")
 	}
-	return b.String()
+	return b.String(), d
 }
 
 // writeExternal lists the findings another reviewer's thread already

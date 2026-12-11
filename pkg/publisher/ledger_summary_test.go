@@ -1,7 +1,10 @@
 package publisher
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log"
 	"strings"
 	"testing"
 
@@ -183,5 +186,125 @@ func TestRetryDoesNotListAFixTheSameAttemptReopened(t *testing.T) {
 	publishRound(t, gh, ledger, r2)
 	if summary := gh.issueEdits[501]; strings.Contains(summary, "fixed since last review") && strings.Contains(summary[strings.Index(summary, "fixed since last review"):], "Medium thing") {
 		t.Fatalf("a reopened row is listed as fixed:\n%s", summary)
+	}
+}
+
+func TestPublish_RetryCountsNewFindingFromThisHeadAsNew(t *testing.T) {
+	gh, ledger := newFakeGitHub(), newFakeLedger()
+	publishRound(t, gh, ledger, ledgerRoundOne())
+
+	n1ID := fid("c.go", 30, "New medium thing.")
+	r2 := secondRound(ledgerRoundOne(), "sha-2")
+	r2.Changes = changed("b.go")
+	r2.Commentable["c.go"] = map[int]bool{30: true}
+	r2.Findings = []payload.Finding{
+		f("sum", "unknown", "SUMMARY", 0, "Narrative."),
+		f(c1ID, "critical", "a.go", 10, "Critical thing."),
+		f(n1ID, "medium", "c.go", 30, "New medium thing."),
+	}
+
+	gh.editErr = errors.New("temporary 500")
+	p := &Publisher{GH: gh, Ledger: ledger, Policy: testPolicy()}
+	if _, err := p.Publish(context.Background(), r2); err == nil {
+		t.Fatal("expected first attempt to fail on summary edit")
+	}
+
+	gh.editErr = nil
+	rep := publishRound(t, gh, ledger, r2)
+	summary := gh.issueEdits[501]
+	main, _, _ := strings.Cut(summary, "<details>")
+	listed := strings.Count(main, "\n- ")
+	if listed != 2 || !strings.Contains(summary, "**Since last review:** 1 new · 1 still open · 1 fixed") {
+		t.Fatalf("retry header wrong (listed=%d):\n%s", listed, summary)
+	}
+	if !strings.Contains(summary, "<details><summary>1 fixed since last review</summary>") {
+		t.Fatalf("retry summary missing fixed list:\n%s", summary)
+	}
+	if rep.StillOpen != 1 || rep.Fixed != 1 {
+		t.Fatalf("report = %+v, want StillOpen=1 Fixed=1", rep)
+	}
+}
+
+func TestPublish_DuplicateHeldFindingDoesNotZeroStillOpenCount(t *testing.T) {
+	gh, ledger := newFakeGitHub(), newFakeLedger()
+	publishRound(t, gh, ledger, ledgerRoundOne())
+
+	r2 := secondRound(ledgerRoundOne(), "sha-2")
+	r2.Findings = []payload.Finding{
+		f("sum", "unknown", "SUMMARY", 0, "Narrative."),
+		f(m2ID, "medium", "a.go", 99, "Medium outside hunk."),
+		verified(f(m2ID, "medium", "a.go", 99, "Medium outside hunk."), types.VerifyHold, true),
+	}
+
+	rep := publishRound(t, gh, ledger, r2)
+	summary := gh.issueEdits[501]
+	main, _, _ := strings.Cut(summary, "<details>")
+	listed := strings.Count(main, "\n- ")
+	if listed != 1 || !strings.Contains(summary, "**Since last review:** 0 new · 1 still open · 0 fixed") {
+		t.Fatalf("listed = %d, want 1 with 1 still open:\n%s", listed, summary)
+	}
+	if rep.StillOpen != 1 {
+		t.Fatalf("rep.StillOpen = %d, want 1", rep.StillOpen)
+	}
+}
+
+func TestRefreshSummary_KeepsClampedSeverityStillOpen(t *testing.T) {
+	gh, ledger := newFakeGitHub(), newFakeLedger()
+	publishRound(t, gh, ledger, ledgerRoundOne())
+
+	r2 := secondRound(ledgerRoundOne(), "sha-2")
+	r2.Changes = changed("a.go")
+	r2.Findings = []payload.Finding{
+		f("sum", "unknown", "SUMMARY", 0, "Narrative."),
+		f(m1ID, "low", "b.go", 20, "Medium thing."),
+	}
+	publishRound(t, gh, ledger, r2)
+	posted := gh.issueEdits[501]
+	if !strings.Contains(posted, "**Since last review:** 0 new · 1 still open · 2 fixed") {
+		t.Fatalf("round 2 summary:\n%s", posted)
+	}
+	gh.existingIssueComments = []IssueComment{{ID: 501, Body: posted}}
+	delete(gh.issueEdits, 501)
+
+	p := &Publisher{GH: gh, Ledger: ledger, Policy: testPolicy()}
+	refresh := r2
+	refresh.RoundNumber, refresh.HeadSHA, refresh.Previous = 0, "", nil
+	if err := p.RefreshSummary(context.Background(), refresh); err != nil {
+		t.Fatal(err)
+	}
+	if body, edited := gh.issueEdits[501]; edited {
+		t.Fatalf("refresh changed clamped finding counts:\n%s", body)
+	}
+}
+
+func TestReconcileSummaryDiff_LogsWarningOnMismatch(t *testing.T) {
+	var logs bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	gh, ledger := newFakeGitHub(), newFakeLedger()
+	publishRound(t, gh, ledger, ledgerRoundOne())
+	r2 := secondRound(ledgerRoundOne(), "sha-2")
+	publishRound(t, gh, ledger, r2)
+	gh.existingIssueComments = []IssueComment{{ID: 501, Body: gh.issueEdits[501]}}
+	delete(gh.issueEdits, 501)
+
+	delete(ledger.rows, m1ID)
+
+	p := &Publisher{GH: gh, Ledger: ledger, Policy: testPolicy()}
+	refresh := r2
+	refresh.RoundNumber, refresh.Previous = 0, nil
+	if err := p.RefreshSummary(context.Background(), refresh); err != nil {
+		t.Fatal(err)
+	}
+	summary := gh.issueEdits[501]
+	main, _, _ := strings.Cut(summary, "<details>")
+	listed := strings.Count(main, "\n- ")
+	if listed != 3 || !strings.Contains(summary, "**Since last review:** 1 new · 2 still open · 0 fixed") {
+		t.Fatalf("listed = %d, want 3 matching 1 new + 2 still open:\n%s", listed, summary)
+	}
+	if !strings.Contains(logs.String(), "[PUBLISH] WARN:") {
+		t.Fatalf("expected [PUBLISH] WARN log on count correction, got %q", logs.String())
 	}
 }

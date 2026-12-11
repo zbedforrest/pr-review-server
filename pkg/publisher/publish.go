@@ -411,7 +411,10 @@ func (p *Publisher) postInline(ctx context.Context, r Round, sel Selection, prio
 // row for this round. The caller writes that row after every other ledger
 // write: HeadPublished reads it as proof the round completed.
 func (p *Publisher) writeSummary(ctx context.Context, r Round, sel Selection, summaryRow *db.PublishedFinding, now time.Time, rep *Report) (*db.PublishedFinding, error) {
-	summary := RenderSummary(r, sel)
+	summary, d := renderSummary(r, sel)
+	if r.RoundNumber > 1 && rep != nil {
+		rep.StillOpen, rep.Fixed = d.StillOpen, d.Fixed
+	}
 	summaryLedger := &db.PublishedFinding{
 		RepoOwner: r.Owner, RepoName: r.Repo, PRNumber: r.Number,
 		Kind: db.PublishedKindSummary, Fingerprint: summaryFingerprint,
@@ -543,6 +546,11 @@ func (p *Publisher) RefreshSummary(ctx context.Context, r Round) error {
 	// A refresh makes no transition, so a root the verifier refuted stays
 	// listed until a round withdraws it.
 	r.Findings = append(r.Findings, sortedFindings(refuted)...)
+	for i := range r.Findings {
+		if row, ok := rows[r.Findings[i].ID]; ok && row.State == db.PublishedStateOpen && row.Severity != "" {
+			r.Findings[i].Severity = row.Severity
+		}
+	}
 	d := r.ledgerTransitions()
 	r.fixedRows = fixedInRound(r.Previous, r.RoundNumber)
 	d.Fixed = len(r.fixedRows)
