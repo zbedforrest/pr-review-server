@@ -166,7 +166,7 @@ func (a *Auth) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	state := r.URL.Query().Get("state")
-	if state != stateCookie.Value {
+	if state == "" || state != stateCookie.Value {
 		log.Printf("[AUTH] Invalid state: expected %s, got %s", stateCookie.Value, state)
 		http.Error(w, "Invalid state", http.StatusBadRequest)
 		return

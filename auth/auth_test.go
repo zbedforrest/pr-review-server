@@ -519,6 +519,36 @@ func TestHandleCallback_StateMismatch_ReturnsBadRequest(t *testing.T) {
 	}
 }
 
+func TestHandleCallback_EmptyOrMissingState_ReturnsBadRequest(t *testing.T) {
+	for _, target := range []string{
+		"/auth/callback?state=&code=xyz",
+		"/auth/callback?code=xyz",
+	} {
+		mockDB := newMockDatabase()
+		auth := newTestAuth(mockDB)
+		tokenCalled := false
+		tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tokenCalled = true
+			http.Error(w, "unexpected token exchange", http.StatusInternalServerError)
+		}))
+		auth.oauthConfig.Endpoint.TokenURL = tokenServer.URL
+
+		req := httptest.NewRequest("GET", target, nil)
+		req.AddCookie(&http.Cookie{Name: StateCookieName, Value: ""})
+		w := httptest.NewRecorder()
+
+		auth.HandleCallback(w, req)
+		tokenServer.Close()
+
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: expected status %d, got %d", target, http.StatusBadRequest, w.Code)
+		}
+		if tokenCalled {
+			t.Errorf("%s: token endpoint should not be called when state is empty", target)
+		}
+	}
+}
+
 func TestHandleCallback_MissingCode_ReturnsBadRequest(t *testing.T) {
 	mockDB := newMockDatabase()
 	auth := newTestAuth(mockDB)
