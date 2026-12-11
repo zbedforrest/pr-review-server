@@ -29,6 +29,39 @@ const QUICK_ACTION_TOAST: Record<QuickAction, { verb: string; show: typeof toast
   comment: { verb: 'Commented on', show: toast.info },
 };
 
+const FAILURE_CODE_LABELS: Record<string, string> = {
+  wall_clock_timeout: 'Timed out',
+  fallback_timeout: 'Fallback timed out',
+  run_timeout: 'Timed out',
+  lease_abandoned: 'Abandoned',
+  queue_abandoned: 'Abandoned',
+  clone_timeout: 'Clone timed out',
+  fallback_failed: 'Fallback failed',
+  first_pass_failed: 'First pass failed',
+  agent_error: 'Agent error',
+  max_turns_exceeded: 'Turn limit',
+  provider_quota_exhausted: 'Quota limit',
+  provider_init_failed: 'Provider error',
+  fetch_failed: 'Fetch failed',
+  artifact_save_failed: 'Save failed',
+  artifact_metadata_failed: 'Save failed',
+  finalization_failed: 'Save failed',
+};
+
+function failureReasonLabel(pr: PR): string {
+  if (pr.failure_code && FAILURE_CODE_LABELS[pr.failure_code]) {
+    return FAILURE_CODE_LABELS[pr.failure_code];
+  }
+  return '';
+}
+
+function failureTooltip(pr: PR): string {
+  if (pr.failure_message && pr.failure_code) {
+    return `${pr.failure_message} (${pr.failure_code})`;
+  }
+  return pr.failure_message || pr.error_message || 'Review failed';
+}
+
 interface PRTableRowProps {
   pr: PR;
   showViaTeams?: boolean;
@@ -60,6 +93,8 @@ export const PRTableRow = memo(function PRTableRow({
   const liteProfile = reviewUrl && (pr.review_run?.profile === 'lite' || pr.review_run?.profile === 'lite_plus')
     ? pr.review_run.profile
     : null;
+  const errorTitle = pr.status === 'error' ? failureTooltip(pr) : '';
+  const errorReason = pr.status === 'error' ? failureReasonLabel(pr) : '';
 
   const handleDelete = useCallback(() => {
     track('delete_pr', { pr_owner: pr.owner, pr_repo: pr.repo, pr_number: pr.number });
@@ -225,9 +260,16 @@ export const PRTableRow = memo(function PRTableRow({
       </td>
       <td className="pr-table__review-cell">
         {pr.status === 'error' ? (
-          <span className="pr-table__review-error" title={pr.error_message || 'Review failed'}>
-            ERROR
-          </span>
+          <>
+            <span className="pr-table__review-error" title={errorTitle}>
+              ERROR
+            </span>
+            {errorReason && (
+              <span className="pr-table__review-error-reason" title={errorTitle}>
+                {errorReason}
+              </span>
+            )}
+          </>
         ) : pr.status === 'generating' || pr.status === 'agent_reviewing' ? (
           <span
             className={`pr-table__review-generating pr-table__review-generating--${
