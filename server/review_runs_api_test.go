@@ -550,6 +550,27 @@ func insertReviewAPIRun(t *testing.T, database db.Database, apiPoller *reviewAPI
 	}))
 }
 
+func TestInFlightReviewRunKeepsReportLinks(t *testing.T) {
+	for i, status := range []string{db.ReviewRunStatusQueued, db.ReviewRunStatusRunning} {
+		t.Run(status, func(t *testing.T) {
+			s, database, apiPoller, userID := newReviewAPIServer(t, githubPRResponse("0123456789abcdef0123456789abcdef01234567"))
+			runID := fmt.Sprintf("run-5000000000000000000000000000000%d", i+1)
+			insertReviewAPIRun(t, database, apiPoller, runID, time.Date(2026, 8, 19, 12, 0, i, 0, time.UTC))
+			require.NoError(t, database.PatchReviewRun(runID, db.ReviewRunPatch{Status: &status}))
+
+			req := addReviewAPIUser(httptest.NewRequest(http.MethodGet, reviewRunsPathPrefix+runID, nil), *userID)
+			rec := httptest.NewRecorder()
+			s.handleReviewRunByID(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+			var got reviewRunResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+			assert.NotEmpty(t, got.Links.Review)
+			assert.NotEmpty(t, got.Links.Findings)
+		})
+	}
+}
+
 func TestFailedReviewRunOmitsReportLinksAndExposesFailureCause(t *testing.T) {
 	s, database, apiPoller, userID := newReviewAPIServer(t, githubPRResponse("0123456789abcdef0123456789abcdef01234567"))
 	acceptedAt := time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC)

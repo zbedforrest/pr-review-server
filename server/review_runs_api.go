@@ -757,7 +757,8 @@ func (s *Server) buildReviewRunResponse(run *db.ReviewRun, includeAttempts bool)
 	}
 	htmlPath := run.HTMLPath
 	jsonPath := run.JSONPath
-	if run.Status == db.ReviewRunStatusCompleted {
+	switch run.Status {
+	case db.ReviewRunStatusQueued, db.ReviewRunStatusRunning, db.ReviewRunStatusCompleted:
 		if htmlPath == "" {
 			htmlPath = gcs.ReviewRunFileName(run.RepoOwner, run.RepoName, run.PRNumber, run.CommitSHA, run.RunID)
 		}
