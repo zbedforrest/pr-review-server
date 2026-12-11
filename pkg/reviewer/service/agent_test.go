@@ -1258,3 +1258,45 @@ func TestChangedLinesCountsSQLCommentLines(t *testing.T) {
 		t.Fatalf("changedLines = %d, want the two comment lines counted", got)
 	}
 }
+
+type blockingPipeProcess struct {
+	ctx context.Context
+}
+
+func (p *blockingPipeProcess) Stdout() io.Reader { return p }
+func (p *blockingPipeProcess) Read([]byte) (int, error) {
+	<-p.ctx.Done()
+	return 0, errors.New("read |0: file already closed")
+}
+func (p *blockingPipeProcess) Stderr() io.Reader { return bytes.NewReader(nil) }
+func (p *blockingPipeProcess) Wait() error       { return errors.New("signal: killed") }
+func (p *blockingPipeProcess) Kill() error       { return nil }
+
+type ctxPipeKillSpawner struct{}
+
+func (ctxPipeKillSpawner) SpawnWithEnv(ctx context.Context, _ string, _ []string, _ string, _ []string) (SpawnedProcess, error) {
+	return &blockingPipeProcess{ctx: ctx}, nil
+}
+
+func TestRunAgentReview_WallClockKillReportsTimeoutNotPipeError(t *testing.T) {
+	bare, sha := setupLocalBareRepo(t)
+	cloneRoot := t.TempDir()
+	seedAgentCache(t, cloneRoot, "acme", "example", bare)
+
+	cfg := AgentConfig{
+		CloneRootDir: cloneRoot,
+		LogsDir:      t.TempDir(),
+		WallClock:    20 * time.Millisecond,
+		MaxTurns:     10,
+	}
+	_, err := RunAgentReview(context.Background(), cfg, ctxPipeKillSpawner{}, "acme", "example", "main", 1, sha, nil)
+	if err == nil {
+		t.Fatal("expected wall-clock timeout error, got nil")
+	}
+	if !errors.Is(err, ErrAgentWallClockTimeout) || !strings.Contains(err.Error(), "wall-clock timeout") {
+		t.Fatalf("expected wall-clock timeout error, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "file already closed") {
+		t.Fatalf("raw pipe error leaked on wall-clock kill: %v", err)
+	}
+}

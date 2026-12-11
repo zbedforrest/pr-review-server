@@ -88,6 +88,13 @@ describe('RowActionsMenu', () => {
     expect(dashboardItem().textContent).toBe('🔄 Regenerate review HTML only');
   });
 
+  it('does not treat a failed PR with a stale review_url as having a completed review', () => {
+    renderMenu({ pr: makePR({ review_url: '/reviews/x.html', status: 'error' }) });
+    openMenu();
+    expect(postItem().textContent).toBe('🔄 Generate and post PR comment');
+    expect(dashboardItem().textContent).toBe('🔄 Generate review HTML only');
+  });
+
   it('calls onTriggerReview(true) and closes the menu from the post item', () => {
     const { onTriggerReview } = renderMenu();
     openMenu();

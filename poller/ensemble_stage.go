@@ -115,30 +115,31 @@ func (p *Poller) runEnsembleStage(ctx context.Context, execution *reviewExecutio
 		logEnsembleReport(pr.Owner, pr.Repo, pr.Number, report)
 		fallback, ferr := p.ensembleFallbackConfig(execution.Job.Config, base)
 		if ferr != nil {
-			return nil, fmt.Errorf("ensemble fallback: %w", ferr)
+			return nil, fmt.Errorf("%w: fallback config: %w", errEnsembleTooFewValid, ferr)
 		}
 		fallback.Invocation = report.Launched + 1
 		out, runErr := runFallbackAgent(ctx, fallback, p.agentSpawner, pr.Owner, pr.Repo, result.BaseRef, pr.Number, pr.CommitSHA, result.Comments)
-		if runErr == nil {
-			out.CostUSD += report.TotalCostUSD
-			out.DurationMS = time.Since(started).Milliseconds()
-			if runconfig.LiteHygieneEnabled() && ens.MinSupportCritical > 1 {
-				report.Merge.Report.SupportDowngraded += capLoneRunCriticals(out.Comments)
-			}
-			if g := p.qualityGateReview(ctx, execution, base, result, out); g != nil {
-				report.Gate = g
-				if g.Mode == gateModeOn {
-					out.CostUSD += g.CostUSD
-				}
-			}
-			if r := p.rewriteReview(ctx, execution, base, out); r != nil {
-				report.Rewrite = r
-				if r.Mode == gateModeOn {
-					out.CostUSD += r.CostUSD
-				}
+		if runErr != nil {
+			return nil, fmt.Errorf("%w: fallback failed: %w", errEnsembleTooFewValid, runErr)
+		}
+		out.CostUSD += report.TotalCostUSD
+		out.DurationMS = time.Since(started).Milliseconds()
+		if runconfig.LiteHygieneEnabled() && ens.MinSupportCritical > 1 {
+			report.Merge.Report.SupportDowngraded += capLoneRunCriticals(out.Comments)
+		}
+		if g := p.qualityGateReview(ctx, execution, base, result, out); g != nil {
+			report.Gate = g
+			if g.Mode == gateModeOn {
+				out.CostUSD += g.CostUSD
 			}
 		}
-		return out, runErr
+		if r := p.rewriteReview(ctx, execution, base, out); r != nil {
+			report.Rewrite = r
+			if r.Mode == gateModeOn {
+				out.CostUSD += r.CostUSD
+			}
+		}
+		return out, nil
 	}
 	if err != nil {
 		return nil, err
