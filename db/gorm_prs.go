@@ -139,10 +139,6 @@ func (g *GormDB) GetPR(owner, repo string, prNumber int) (*PR, error) {
 }
 
 func (g *GormDB) GetPRCaseInsensitive(owner, repo string, prNumber int) (*PR, error) {
-	pr, err := g.GetPR(owner, repo, prNumber)
-	if err != nil || pr != nil {
-		return pr, err
-	}
 	var model PRModel
 	result := g.db.Where(
 		"LOWER(repo_owner) = LOWER(?) AND LOWER(repo_name) = LOWER(?) AND pr_number = ?",

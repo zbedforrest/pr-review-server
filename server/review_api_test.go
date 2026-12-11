@@ -771,6 +771,10 @@ func TestReviewEndpoints_MethodNotAllowed(t *testing.T) {
 		{"api_review", "/api/review/acme/example/1", server.handleGetReview},
 		{"reviews_file", "/reviews/acme_example_1_abc1234.html", server.handleReviewFromGCS},
 		{"reviewer_health", "/api/reviewer-health", server.handleReviewerHealth},
+		{"api_prs", "/api/prs", server.handleGetPRs},
+		{"api_status", "/api/status", server.handleStatus},
+		{"api_user", "/api/user", server.handleGetUser},
+		{"api_telemetry_stats", "/api/telemetry/stats", server.handleTelemetryStats},
 	}
 	for _, ep := range endpoints {
 		t.Run(ep.name+"_HEAD", func(t *testing.T) {

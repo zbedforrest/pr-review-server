@@ -437,7 +437,19 @@ func (s *Server) Start() error {
 	return http.ListenAndServe(addr, nil)
 }
 
+func allowGetOrHead(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
+	}
+	w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
+	http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	return false
+}
+
 func (s *Server) handleGetPRs(w http.ResponseWriter, r *http.Request) {
+	if !allowGetOrHead(w, r) {
+		return
+	}
 	// Prevent caching of API responses
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
@@ -1251,6 +1263,9 @@ func (s *Server) BroadcastStatusSnapshot(ctx context.Context) {
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if !allowGetOrHead(w, r) {
+		return
+	}
 	// Prevent caching of API responses
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
@@ -1267,9 +1282,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReviewerHealth(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !allowGetOrHead(w, r) {
 		return
 	}
 	// Prevent caching of API responses
@@ -2125,9 +2138,7 @@ func (s *Server) getPRResponseForUser(userID int, owner, repo string, number int
 // handleReviewFromGCS serves review HTML files from GCS or local storage
 // URL format: /reviews/{filename}
 func (s *Server) handleReviewFromGCS(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !allowGetOrHead(w, r) {
 		return
 	}
 	// Extract filename from path (remove /reviews/ prefix)

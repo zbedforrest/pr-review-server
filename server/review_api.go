@@ -91,9 +91,7 @@ type caseInsensitivePRLookup interface {
 // 404 when the PR is unknown / has no review / the pinned sha has no file,
 // 502 when storage is configured but unreachable.
 func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !allowGetOrHead(w, r) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")

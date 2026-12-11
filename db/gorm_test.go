@@ -2326,9 +2326,15 @@ func TestGormDB_GetPRCaseInsensitive(t *testing.T) {
 	assert.Equal(t, "generating", got.Status)
 
 	require.NoError(t, db.UpsertPR(&PR{RepoOwner: "acme", RepoName: "example", PRNumber: 7, Status: "completed"}))
-	newest, err := db.GetPRCaseInsensitive("ACME", "EXAMPLE", 7)
-	require.NoError(t, err)
-	require.NotNil(t, newest)
-	assert.Equal(t, "acme", newest.RepoOwner)
-	assert.Equal(t, "completed", newest.Status)
+	for _, query := range [][2]string{
+		{"ACME", "EXAMPLE"},
+		{"Acme", "Example"},
+		{"acme", "example"},
+	} {
+		newest, err := db.GetPRCaseInsensitive(query[0], query[1], 7)
+		require.NoError(t, err)
+		require.NotNil(t, newest)
+		assert.Equal(t, "acme", newest.RepoOwner, "query %v", query)
+		assert.Equal(t, "completed", newest.Status, "query %v", query)
+	}
 }
