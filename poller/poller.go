@@ -4055,9 +4055,10 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 	}
 
 	// Set status to generating
-	if err := p.db.SetPRGeneratingForReviewRun(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA, pr.Title, pr.Author, pr.CreatedAt, pr.Draft, job.RunID); err != nil {
-		log.Printf("[BATCH] ERROR: Failed to set generating status for %s/%s#%d: %v", pr.Owner, pr.Repo, pr.Number, err)
-		p.rejectQueuedReviewJob(job, db.ReviewRunStatusFailed, "pr_state_failed", "dispatch", err)
+	shownBeforeClaim, claimErr := p.claimPRForReviewRun(job)
+	if claimErr != nil {
+		log.Printf("[BATCH] ERROR: Failed to set generating status for %s/%s#%d: %v", pr.Owner, pr.Repo, pr.Number, claimErr)
+		p.rejectQueuedReviewJob(job, db.ReviewRunStatusFailed, "pr_state_failed", "dispatch", claimErr)
 		return
 	}
 	p.broadcastPRUpdate(pr.Owner, pr.Repo, pr.Number)
@@ -4080,7 +4081,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 			}
 		}
 		if projectBeginError {
-			if _, setErr := p.projectReviewRunError(job, beginErr.Error()); setErr != nil {
+			if _, setErr := p.projectReviewRunError(job, shownBeforeClaim, beginErr.Error()); setErr != nil {
 				log.Printf("[REVIEWER] WARNING: failed to persist begin error for PR %d: %v", pr.Number, setErr)
 			}
 			p.broadcastPRUpdate(pr.Owner, pr.Repo, pr.Number)
@@ -4088,6 +4089,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 		return
 	}
 	execution.AgentSlotReserved = agentSlotReserved
+	execution.ShownBeforeClaim = shownBeforeClaim
 	execution.QueueWait = queueWait
 	execution.Profile = p.describeProfile(job.Config.Effective)
 	execStart := execution.AttemptStartedAt
@@ -4209,7 +4211,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 				terminalCode, failureStage := classifyReviewFailure(err, failedStage)
 				errorSummary := err.Error()
 				if p.finishReviewExecution(execution, db.ReviewRunPatch{Status: &status, TerminalCode: &terminalCode, FailureStage: &failureStage, ErrorSummary: &errorSummary}) {
-					projected, setErr := p.projectReviewRunError(job, err.Error())
+					projected, setErr := p.projectReviewRunError(job, shownBeforeClaim, err.Error())
 					if setErr != nil {
 						log.Printf("[REVIEWER] WARNING: failed to persist error status for PR %d: %v", pr.Number, setErr)
 					} else if !projected {
@@ -4255,7 +4257,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 			errorSummary := cause.Error()
 			finished := p.finishReviewExecution(execution, db.ReviewRunPatch{Status: &status, TerminalCode: &terminalCode, FailureStage: &failureStage, ErrorSummary: &errorSummary})
 			if finished {
-				projected, setErr := p.projectReviewRunError(job, cause.Error())
+				projected, setErr := p.projectReviewRunError(job, shownBeforeClaim, cause.Error())
 				if setErr != nil {
 					log.Printf("[REVIEWER] WARNING: failed to persist error status for PR %d: %v", pr.Number, setErr)
 				} else if !projected {

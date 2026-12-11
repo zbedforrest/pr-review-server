@@ -1610,3 +1610,59 @@ func TestGormDBSetPRErrorIfNoLiveReviewClearsProjectionRunIDAndBatchLookup(t *te
 	assert.Equal(t, "wall_clock_timeout", runs[runA.RunID].TerminalCode)
 	assert.Equal(t, "wall_clock_timeout", runs[runB.RunID].TerminalCode)
 }
+
+func TestRestorePRCompletedSnapshotForReviewRun(t *testing.T) {
+	database := newTestDB(t)
+	defer database.Close()
+	const owner, repo, prNum, sha = "acme", "example", 31, "abc123abc123abc123abc123abc123abc123abc1"
+	const shownRun = "run-000000000000000000000000000000d1"
+	const retryRun = "run-000000000000000000000000000000d2"
+	const laterRun = "run-000000000000000000000000000000d3"
+
+	require.NoError(t, database.SetPRGeneratingForReviewRun(owner, repo, prNum, sha, "Title", "alice", nil, false, shownRun))
+	completed, err := database.MarkPRCompletedForReviewRun(owner, repo, prNum, shownRun, shownRun, sha, "shown.html", 2, 3, 4, "request_changes", true, `{"run_id":"d1"}`)
+	require.NoError(t, err)
+	require.True(t, completed)
+	scored, err := database.SetPRMergeConfidence(owner, repo, prNum, shownRun, 3)
+	require.NoError(t, err)
+	require.True(t, scored)
+	shown, err := database.GetPR(owner, repo, prNum)
+	require.NoError(t, err)
+
+	require.NoError(t, database.SetPRGeneratingForReviewRun(owner, repo, prNum, sha, "Title", "alice", nil, false, retryRun))
+	restored, err := database.RestorePRCompletedSnapshotForReviewRun(shownRun, shown)
+	require.NoError(t, err)
+	assert.False(t, restored, "a run that does not hold the row restores nothing")
+
+	restored, err = database.RestorePRCompletedSnapshotForReviewRun(retryRun, shown)
+	require.NoError(t, err)
+	require.True(t, restored)
+	got, err := database.GetPR(owner, repo, prNum)
+	require.NoError(t, err)
+	assert.Equal(t, "completed", got.Status)
+	assert.Nil(t, got.GeneratingSince)
+	assert.Empty(t, got.ErrorMessage)
+	assert.Equal(t, shownRun, got.ReviewRunID)
+	assert.Equal(t, "shown.html", got.ReviewHTMLPath)
+	assert.Equal(t, `{"run_id":"d1"}`, got.ReviewRunJSON)
+	assert.Equal(t, []int{2, 3, 4}, []int{got.CriticalCount, got.MediumCount, got.LowCount})
+	assert.Equal(t, "request_changes", got.ReviewVerdict)
+	assert.True(t, got.ModelFallback)
+	require.NotNil(t, got.MergeConfidence)
+	assert.Equal(t, 3, *got.MergeConfidence)
+	require.NotNil(t, got.LastReviewedAt)
+	assert.True(t, shown.LastReviewedAt.Equal(*got.LastReviewedAt))
+
+	restored, err = database.RestorePRCompletedSnapshotForReviewRun(retryRun, shown)
+	require.NoError(t, err)
+	assert.False(t, restored, "a row that is no longer in flight is left alone")
+
+	require.NoError(t, database.SetPRGeneratingForReviewRun(owner, repo, prNum, sha, "Title", "alice", nil, false, laterRun))
+	restored, err = database.RestorePRCompletedSnapshotForReviewRun(retryRun, shown)
+	require.NoError(t, err)
+	assert.False(t, restored)
+	got, err = database.GetPR(owner, repo, prNum)
+	require.NoError(t, err)
+	assert.Equal(t, "generating", got.Status)
+	assert.Nil(t, got.MergeConfidence)
+}

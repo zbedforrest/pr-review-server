@@ -198,6 +198,9 @@ func (m *MockDatabase) SetPRAgentReviewingForReviewRun(owner, repo string, prNum
 func (m *MockDatabase) SetPRErrorForReviewRun(owner, repo string, prNumber int, runID, message string) (bool, error) {
 	return true, nil
 }
+func (m *MockDatabase) RestorePRCompletedSnapshotForReviewRun(runID string, snapshot *db.PR) (bool, error) {
+	return true, nil
+}
 func (m *MockDatabase) SetPRErrorIfNoLiveReview(owner, repo string, prNumber int, message string) (bool, error) {
 	return true, nil
 }

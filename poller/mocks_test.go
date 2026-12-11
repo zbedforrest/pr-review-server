@@ -568,6 +568,34 @@ func (m *MockDatabase) SetPRErrorForReviewRun(owner, repo string, prNumber int, 
 	return true, nil
 }
 
+func (m *MockDatabase) RestorePRCompletedSnapshotForReviewRun(runID string, snapshot *db.PR) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := prDBKey(snapshot.RepoOwner, snapshot.RepoName, snapshot.PRNumber)
+	pr := m.PRs[key]
+	if pr == nil || m.ProjectionRunIDs[key] != runID || (pr.Status != "generating" && pr.Status != "agent_reviewing") {
+		return false, nil
+	}
+	pr.Status = "completed"
+	pr.ReviewHTMLPath = snapshot.ReviewHTMLPath
+	pr.LastReviewedAt = snapshot.LastReviewedAt
+	pr.GeneratingSince = nil
+	pr.CriticalCount = snapshot.CriticalCount
+	pr.MediumCount = snapshot.MediumCount
+	pr.LowCount = snapshot.LowCount
+	pr.ReviewVerdict = snapshot.ReviewVerdict
+	pr.ModelFallback = snapshot.ModelFallback
+	pr.ReviewRunID = snapshot.ReviewRunID
+	pr.ReviewRunJSON = snapshot.ReviewRunJSON
+	pr.ErrorMessage = snapshot.ErrorMessage
+	pr.MergeConfidence = nil
+	if snapshot.MergeConfidence != nil {
+		score := *snapshot.MergeConfidence
+		pr.MergeConfidence = &score
+	}
+	return true, nil
+}
+
 func (m *MockDatabase) SetPRErrorIfNoLiveReview(owner, repo string, prNumber int, message string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

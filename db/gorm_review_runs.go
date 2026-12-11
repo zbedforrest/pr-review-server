@@ -84,6 +84,35 @@ func (g *GormDB) SetPRErrorForReviewRun(owner, repo string, prNumber int, runID,
 	return result.RowsAffected == 1, nil
 }
 
+// RestorePRCompletedSnapshotForReviewRun writes back the completed review a PR
+// row showed before runID claimed it. It applies only while runID still holds
+// the row in an in-flight state.
+func (g *GormDB) RestorePRCompletedSnapshotForReviewRun(runID string, snapshot *PR) (bool, error) {
+	if runID == "" || snapshot == nil {
+		return false, fmt.Errorf("restore PR completed snapshot: run ID and snapshot are required")
+	}
+	var mergeConfidence any
+	if snapshot.MergeConfidence != nil {
+		mergeConfidence = *snapshot.MergeConfidence
+	}
+	result := g.db.Model(&PRModel{}).
+		Where("repo_owner = ? AND repo_name = ? AND pr_number = ? AND projection_run_id = ?", snapshot.RepoOwner, snapshot.RepoName, snapshot.PRNumber, runID).
+		Where("status IN ?", []string{"generating", "agent_reviewing"}).
+		Updates(map[string]any{
+			"status": "completed", "review_path": snapshot.ReviewHTMLPath,
+			"last_reviewed_at": snapshot.LastReviewedAt, "generating_since": nil,
+			"critical_count": snapshot.CriticalCount, "medium_count": snapshot.MediumCount,
+			"low_count": snapshot.LowCount, "review_verdict": snapshot.ReviewVerdict,
+			"model_fallback": snapshot.ModelFallback, "review_run_id": snapshot.ReviewRunID,
+			"review_run_json": snapshot.ReviewRunJSON, "merge_confidence": mergeConfidence,
+			"error_message": snapshot.ErrorMessage,
+		})
+	if result.Error != nil {
+		return false, fmt.Errorf("restore PR completed snapshot for run %s: %w", runID, result.Error)
+	}
+	return result.RowsAffected == 1, nil
+}
+
 // SetPRErrorIfNoLiveReview records an admission/dispatch failure only when the
 // target PR has no queued or live-leased run. The target-wide predicate covers
 // newly accepted work before its run ID claims the mutable PR projection.
