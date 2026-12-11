@@ -73,6 +73,10 @@ func NewGormDB(dialector gorm.Dialector) (*GormDB, error) {
 		return nil, fmt.Errorf("failed to ensure review_path index: %w", err)
 	}
 
+	if err := gormDB.ensureCommentGradePostedAtIndex(); err != nil {
+		return nil, fmt.Errorf("failed to ensure comment_grades posted_at index: %w", err)
+	}
+
 	// Initialize default settings
 	if err := gormDB.initDefaultSettings(); err != nil {
 		return nil, fmt.Errorf("failed to initialize settings: %w", err)
@@ -96,6 +100,15 @@ func (g *GormDB) ensureReviewPathIndex() error {
 		return fmt.Errorf("index review_path: %w", err)
 	}
 	return nil
+}
+
+// ensureCommentGradePostedAtIndex keeps the review-quality window query off a
+// full scan when SKIP_DB_MIGRATIONS leaves the model's index tag unapplied.
+func (g *GormDB) ensureCommentGradePostedAtIndex() error {
+	if !g.db.Migrator().HasTable(&CommentGradeModel{}) {
+		return nil
+	}
+	return g.db.Exec("CREATE INDEX IF NOT EXISTS idx_comment_grades_posted_at ON comment_grades(posted_at)").Error
 }
 
 // NewGormSQLite creates a new GormDB with SQLite
@@ -131,6 +144,7 @@ func schemaModels() []any {
 		&AutoReviewIntentModel{},
 		&FeedbackItemModel{},
 		&CommentGradeModel{},
+		&ServiceRevisionModel{},
 	}
 }
 
@@ -272,6 +286,11 @@ func (g *GormDB) ensureIdempotentColumns() error {
 	if !g.db.Migrator().HasTable(&PublishedFindingModel{}) {
 		if err := g.db.Migrator().CreateTable(&PublishedFindingModel{}); err != nil {
 			return fmt.Errorf("create published_findings: %w", err)
+		}
+	}
+	if !g.db.Migrator().HasTable(&ServiceRevisionModel{}) {
+		if err := g.db.Migrator().CreateTable(&ServiceRevisionModel{}); err != nil {
+			return fmt.Errorf("create service_revisions: %w", err)
 		}
 	}
 	if !g.db.Migrator().HasTable(&CommentGradeModel{}) {

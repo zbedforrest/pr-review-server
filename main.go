@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"pr-review-server/auth"
 	"pr-review-server/config"
@@ -260,6 +261,8 @@ func start(cfg *config.Config) {
 		os.Exit(0)
 	}()
 
+	recordServiceRevision(database, os.Getenv("K_REVISION"), time.Now())
+
 	// Start server (blocking)
 	if err := srv.Start(); err != nil {
 		log.Fatalf("Server failed: %v", err)
@@ -286,5 +289,22 @@ func startOpenRouterPin(cfg *config.Config) {
 	log.Printf("[CONFIG] OpenRouter provider preferences for %s*: only=%v order=%v ignore=%v (via %s)", prefs.Match, prefs.Only, prefs.Order, prefs.Ignore, local)
 	if len(prefs.Only) == 1 {
 		log.Printf("[CONFIG] WARNING: OPENROUTER_PROVIDER_ONLY pins a single provider (%s) with no fallback: rate limits or outages on that provider will fail matching requests", prefs.Only[0])
+	}
+}
+
+type serviceRevisionRecorder interface {
+	RecordServiceRevision(revision string, at time.Time) error
+}
+
+// recordServiceRevision notes when a deployed revision first reached the point
+// of serving, so a boot that dies during setup leaves no release marker. Local
+// runs carry no revision name and record nothing.
+func recordServiceRevision(database db.Database, revision string, at time.Time) {
+	rec, ok := database.(serviceRevisionRecorder)
+	if !ok || revision == "" {
+		return
+	}
+	if err := rec.RecordServiceRevision(revision, at); err != nil {
+		log.Printf("[BOOT] Could not record revision %s: %v", revision, err)
 	}
 }

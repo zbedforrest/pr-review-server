@@ -28,3 +28,20 @@ export async function trackEvents(events: TelemetryEventPayload[]): Promise<void
 export async function fetchTelemetryStats(days: number): Promise<TelemetryStats> {
   return apiGet<TelemetryStats>(`/api/telemetry/stats?days=${days}`);
 }
+
+export interface ReviewQualityDay {
+  date: string;
+  kind: string;
+  good: number;
+  ok: number;
+  bad: number;
+}
+
+export interface ReviewQuality {
+  days: ReviewQualityDay[];
+  releases: { revision: string; first_seen_at: string }[];
+}
+
+export async function fetchReviewQuality(days: number): Promise<ReviewQuality> {
+  return apiGet<ReviewQuality>(`/api/telemetry/review-quality?days=${days}`);
+}

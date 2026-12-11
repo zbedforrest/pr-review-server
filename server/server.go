@@ -404,6 +404,7 @@ func (s *Server) Start() error {
 	http.Handle(publishOptOutPath, withAuth(s.handlePublishOptOut))
 	http.Handle("/api/telemetry/track", withAuth(s.handleTrackTelemetry))
 	http.Handle("/api/telemetry/stats", withAuth(s.handleTelemetryStats))
+	http.Handle(reviewQualityPath, withAuth(s.handleReviewQuality))
 	http.Handle("/api/review/", withAuth(s.handleGetReview))
 	http.Handle("/api/v1/review-runs", withV1Auth(authMiddleware, s.handleReviewRuns))
 	http.Handle("/api/v1/review-runs/", withV1Auth(authMiddleware, s.handleReviewRunByID))

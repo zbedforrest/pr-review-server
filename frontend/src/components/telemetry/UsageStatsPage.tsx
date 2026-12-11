@@ -1,4 +1,5 @@
 import { ThemeSelector } from '@/components/layout/ThemeSelector';
+import { ReviewQualityPanel } from './ReviewQualityPanel';
 import { TelemetryDashboard } from './TelemetryDashboard';
 import '@/styles/main.scss';
 
@@ -16,6 +17,7 @@ export function UsageStatsPage() {
           <ThemeSelector />
         </div>
       </header>
+      <ReviewQualityPanel />
       <TelemetryDashboard />
     </div>
   );
