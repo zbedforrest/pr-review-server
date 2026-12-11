@@ -19,6 +19,15 @@ vi.mock('@/hooks/useReviewQuality', () => ({
 }));
 
 describe('ReviewQualityPanel', () => {
+  it('keeps a release from the Monday-snapped start of the window and marks the active filters', () => {
+    data.releases.unshift({ revision: 'svc-00000-old', first_seen_at: '2025-12-15T10:00:00Z' });
+    render(<ReviewQualityPanel />);
+    data.releases.shift();
+    expect(screen.getByText('Releases (3)')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '90d' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: '30d' }).getAttribute('aria-pressed')).toBe('false');
+  });
+
   it('lists every release in text, newest first', () => {
     render(<ReviewQualityPanel />);
     const list = screen.getByText('Releases (2)').closest('details') as HTMLElement;

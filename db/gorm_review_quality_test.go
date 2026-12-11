@@ -74,3 +74,18 @@ func TestEnsureCommentGradePostedAtIndex_RestoresMissingIndex(t *testing.T) {
 	require.NoError(t, db.ensureCommentGradePostedAtIndex())
 	assert.True(t, db.db.Migrator().HasIndex(&CommentGradeModel{}, "idx_comment_grades_posted_at"))
 }
+
+func TestEnsureIdempotentColumns_NewRevisionTableKeepsUniqueIndex(t *testing.T) {
+	db := newTestDB(t)
+	defer db.Close()
+	require.NoError(t, db.db.Migrator().DropTable(&ServiceRevisionModel{}))
+
+	require.NoError(t, db.ensureIdempotentColumns())
+	at := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, db.RecordServiceRevision("svc-00001", at))
+	require.NoError(t, db.RecordServiceRevision("svc-00001", at.Add(time.Hour)))
+	got, err := db.ReviewQualitySince(at.Add(-time.Hour))
+	require.NoError(t, err)
+	require.Len(t, got.Releases, 1)
+	assert.True(t, got.Releases[0].FirstSeenAt.Equal(at))
+}

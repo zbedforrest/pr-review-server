@@ -46,7 +46,8 @@ export function ReviewQualityPanel() {
 
   const buckets = data ? weeklyBuckets(data.days, kind) : [];
   const end = dataUpdatedAt;
-  const start = Math.min(end - days * DAY_MS, buckets.length ? dayToMs(buckets[0].start) : end);
+  const firstDay = Math.floor(end / DAY_MS) * DAY_MS - (days - 1) * DAY_MS;
+  const start = firstDay - ((new Date(firstDay).getUTCDay() + 6) % 7) * DAY_MS;
   const x = (ms: number) =>
     PAD.left + ((Math.max(ms, start) - start) / (end - start)) * (W - PAD.left - PAD.right);
   const y = (v: number) => PAD.top + (1 - v / 100) * (H - PAD.top - PAD.bottom);
@@ -71,14 +72,14 @@ export function ReviewQualityPanel() {
         <div className="review-quality__controls">
           <div className="review-quality__selector" role="group" aria-label="Comment kind">
             {KINDS.map((k) => (
-              <button key={k.kind} className={kind === k.kind ? 'active' : ''} onClick={() => setKind(k.kind)}>
+              <button key={k.kind} className={kind === k.kind ? 'active' : ''} aria-pressed={kind === k.kind} onClick={() => setKind(k.kind)}>
                 {k.label}
               </button>
             ))}
           </div>
           <div className="review-quality__selector" role="group" aria-label="Time range">
             {RANGES.map((r) => (
-              <button key={r.days} className={days === r.days ? 'active' : ''} onClick={() => setDays(r.days)}>
+              <button key={r.days} className={days === r.days ? 'active' : ''} aria-pressed={days === r.days} onClick={() => setDays(r.days)}>
                 {r.label}
               </button>
             ))}
