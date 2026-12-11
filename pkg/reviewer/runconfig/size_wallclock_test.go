@@ -7,12 +7,15 @@ func TestSizeWallClockSecondsRaisesTheLiteBudgetForLargeDiffs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for lines, want := range map[int]int{0: 0, 1499: 0, 1500: 600, 2999: 600, 3000: 900, 20000: 900} {
+	for lines, want := range map[int]int{0: 0, 799: 0, 800: 480, 1000: 480, 1499: 480, 1500: 600, 2999: 600, 3000: 900, 20000: 900} {
 		if got := SizeWallClockSeconds(lite, lines); got != want {
 			t.Errorf("SizeWallClockSeconds(lite, %d) = %d, want %d", lines, got, want)
 		}
 	}
 	classic, _ := Expand(ProfileLiteClassic, Effective{})
+	if got := SizeWallClockSeconds(classic, 1000); got != 480 {
+		t.Errorf("the lite_classic fallback scales at 1000 lines: %d", got)
+	}
 	if got := SizeWallClockSeconds(classic, 3000); got != 900 {
 		t.Errorf("the lite_classic fallback scales too: %d", got)
 	}

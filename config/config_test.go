@@ -579,3 +579,30 @@ func TestLoadReviewMaxWallClockDefaultCoversSizeTiers(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadEnsembleFinderAlertConfig(t *testing.T) {
+	t.Setenv("ENSEMBLE_FINDER_ALERT_FLOOR", "")
+	t.Setenv("ENSEMBLE_FINDER_ALERT_MIN_SAMPLES", "")
+	t.Setenv("ENSEMBLE_FINDER_ALERT_WINDOW_MINUTES", "")
+	t.Setenv("ENSEMBLE_FINDER_ALERT_COOLDOWN_MINUTES", "")
+	cfg := Load()
+	if cfg.EnsembleFinderAlertFloor != 0.5 || cfg.EnsembleFinderAlertMinSamples != 10 || cfg.EnsembleFinderAlertWindowMinutes != 60 || cfg.EnsembleFinderAlertCooldownMinutes != 60 {
+		t.Fatalf("unexpected defaults: floor=%g min=%d window=%d cooldown=%d",
+			cfg.EnsembleFinderAlertFloor, cfg.EnsembleFinderAlertMinSamples, cfg.EnsembleFinderAlertWindowMinutes, cfg.EnsembleFinderAlertCooldownMinutes)
+	}
+
+	t.Setenv("ENSEMBLE_FINDER_ALERT_FLOOR", "0.25")
+	t.Setenv("ENSEMBLE_FINDER_ALERT_MIN_SAMPLES", "12")
+	t.Setenv("ENSEMBLE_FINDER_ALERT_WINDOW_MINUTES", "30")
+	t.Setenv("ENSEMBLE_FINDER_ALERT_COOLDOWN_MINUTES", "45")
+	cfg = Load()
+	if cfg.EnsembleFinderAlertFloor != 0.25 || cfg.EnsembleFinderAlertMinSamples != 12 || cfg.EnsembleFinderAlertWindowMinutes != 30 || cfg.EnsembleFinderAlertCooldownMinutes != 45 {
+		t.Fatalf("unexpected custom values: floor=%g min=%d window=%d cooldown=%d",
+			cfg.EnsembleFinderAlertFloor, cfg.EnsembleFinderAlertMinSamples, cfg.EnsembleFinderAlertWindowMinutes, cfg.EnsembleFinderAlertCooldownMinutes)
+	}
+
+	t.Setenv("ENSEMBLE_FINDER_ALERT_FLOOR", "1.5")
+	if got := Load().EnsembleFinderAlertFloor; got != 0.5 {
+		t.Fatalf("out-of-range floor=%g, want default 0.5", got)
+	}
+}
