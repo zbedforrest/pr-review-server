@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -2553,6 +2554,198 @@ func TestLocalReviewAliasPreservesImmutableRunHistory(t *testing.T) {
 	if got := localReviewAlias(*pr); got != pr.ReviewHTMLPath {
 		t.Fatalf("localReviewAlias(legacy path) = %q, want %q", got, pr.ReviewHTMLPath)
 	}
+}
+
+type shownReview struct {
+	pr         db.PR
+	confidence int
+}
+
+// completedReviewWithNewerSupersededRun leaves the PR row showing a completed,
+// scored review by runID, plus a newer superseded completed run for the same
+// head that the row never showed.
+func completedReviewWithNewerSupersededRun(t *testing.T, p *Poller, database *MockDatabase, runID string) shownReview {
+	t.Helper()
+	job := reviewJobWithoutAgent(t, runID)
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		LastCommitSHA: job.PR.CommitSHA, Status: "pending", Author: job.PR.Author,
+	}))
+	require.NoError(t, p.ProcessReviewJob(context.Background(), job))
+	waitForReviewJob(t, p, job)
+
+	row, err := database.GetPR(job.PR.Owner, job.PR.Repo, job.PR.Number)
+	require.NoError(t, err)
+	require.Equal(t, "completed", row.Status)
+	require.Equal(t, runID, row.ReviewRunID)
+	require.NotEmpty(t, row.ReviewHTMLPath)
+	require.NotEmpty(t, row.ReviewRunJSON)
+	require.Equal(t, 1, row.CriticalCount)
+	require.NotNil(t, row.MergeConfidence)
+
+	database.mu.Lock()
+	superseded := *database.ReviewRuns[runID]
+	superseded.RunID = runID[:len(runID)-1] + "f"
+	superseded.AcceptedAt = superseded.AcceptedAt.Add(time.Minute)
+	superseded.PublicationStatus = "superseded"
+	superseded.CriticalCount, superseded.MediumCount, superseded.LowCount = 0, 4, 6
+	superseded.Verdict = "approve"
+	database.ReviewRuns[superseded.RunID] = &superseded
+	database.mu.Unlock()
+
+	return shownReview{pr: *row, confidence: *row.MergeConfidence}
+}
+
+func assertRowShows(t *testing.T, database *MockDatabase, want shownReview) {
+	t.Helper()
+	got, err := database.GetPR(want.pr.RepoOwner, want.pr.RepoName, want.pr.PRNumber)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "completed", got.Status)
+	assert.Empty(t, got.ErrorMessage)
+	assert.Nil(t, got.GeneratingSince)
+	assert.Equal(t, want.pr.ReviewRunID, got.ReviewRunID)
+	assert.Equal(t, want.pr.ReviewHTMLPath, got.ReviewHTMLPath)
+	assert.Equal(t, want.pr.ReviewRunJSON, got.ReviewRunJSON)
+	assert.Equal(t, want.pr.CriticalCount, got.CriticalCount)
+	assert.Equal(t, want.pr.MediumCount, got.MediumCount)
+	assert.Equal(t, want.pr.LowCount, got.LowCount)
+	assert.Equal(t, want.pr.ReviewVerdict, got.ReviewVerdict)
+	assert.Equal(t, want.pr.ModelFallback, got.ModelFallback)
+	assert.Equal(t, want.pr.LastReviewedAt, got.LastReviewedAt)
+	require.NotNil(t, got.MergeConfidence)
+	assert.Equal(t, want.confidence, *got.MergeConfidence)
+}
+
+func TestForcedReReviewFailurePreservesCompletedPR(t *testing.T) {
+	database := NewMockDatabase()
+	gen := scoredReviewGenerator()
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), gen)
+	shown := completedReviewWithNewerSupersededRun(t, p, database, "run-51000000000000000000000000000001")
+
+	retryJob := reviewJobWithoutAgent(t, "run-51000000000000000000000000000002")
+	gen.Results[fmt.Sprintf("%s/%s/%d", retryJob.PR.Owner, retryJob.PR.Repo, retryJob.PR.Number)] = struct {
+		Result *ReviewResult
+		Err    error
+	}{Err: errors.New("provider error on forced re-review")}
+	require.NoError(t, p.ProcessReviewJob(context.Background(), retryJob))
+	waitForReviewJob(t, p, retryJob)
+
+	failedRun, err := database.GetReviewRun(retryJob.RunID)
+	require.NoError(t, err)
+	require.NotNil(t, failedRun)
+	assert.Equal(t, db.ReviewRunStatusFailed, failedRun.Status)
+	assert.Contains(t, failedRun.ErrorSummary, "provider error on forced re-review")
+	assertRowShows(t, database, shown)
+}
+
+func TestForcedReReviewTimeoutPreservesCompletedPR(t *testing.T) {
+	database := NewMockDatabase()
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), scoredReviewGenerator())
+	shown := completedReviewWithNewerSupersededRun(t, p, database, "run-52000000000000000000000000000001")
+
+	retryJob := reviewJobWithoutAgent(t, "run-52000000000000000000000000000002")
+	shownBeforeClaim, err := p.claimPRForReviewRun(retryJob)
+	require.NoError(t, err)
+	execution, err := p.beginReviewExecution(retryJob)
+	require.NoError(t, err)
+	execution.ShownBeforeClaim = shownBeforeClaim
+
+	timedOutCtx, cancel := context.WithCancelCause(context.Background())
+	cancel(errReviewRunBudgetExceeded)
+	assert.True(t, p.finishInterruptedReviewExecution(execution, timedOutCtx, "execution", context.DeadlineExceeded))
+
+	timedOutRun, err := database.GetReviewRun(retryJob.RunID)
+	require.NoError(t, err)
+	require.NotNil(t, timedOutRun)
+	assert.Equal(t, db.ReviewRunStatusTimedOut, timedOutRun.Status)
+	assert.Equal(t, "run_timeout", timedOutRun.TerminalCode)
+	assertRowShows(t, database, shown)
+}
+
+func TestForcedReReviewFailureLeavesRowReclaimedByAnotherRun(t *testing.T) {
+	database := NewMockDatabase()
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), scoredReviewGenerator())
+	completedReviewWithNewerSupersededRun(t, p, database, "run-54000000000000000000000000000001")
+
+	retryJob := reviewJobWithoutAgent(t, "run-54000000000000000000000000000002")
+	retryJob.PR.CommitSHA = strings.ToUpper(retryJob.PR.CommitSHA)
+	shownBeforeClaim, err := p.claimPRForReviewRun(retryJob)
+	require.NoError(t, err)
+	require.NotNil(t, shownBeforeClaim)
+	execution, err := p.beginReviewExecution(retryJob)
+	require.NoError(t, err)
+	execution.ShownBeforeClaim = shownBeforeClaim
+
+	laterRunID := "run-54000000000000000000000000000003"
+	require.NoError(t, database.SetPRGeneratingForReviewRun(
+		retryJob.PR.Owner, retryJob.PR.Repo, retryJob.PR.Number, retryJob.PR.CommitSHA,
+		retryJob.PR.Title, retryJob.PR.Author, nil, false, laterRunID,
+	))
+
+	timedOutCtx, cancel := context.WithCancelCause(context.Background())
+	cancel(errReviewRunBudgetExceeded)
+	assert.True(t, p.finishInterruptedReviewExecution(execution, timedOutCtx, "execution", context.DeadlineExceeded))
+
+	got, err := database.GetPR(retryJob.PR.Owner, retryJob.PR.Repo, retryJob.PR.Number)
+	require.NoError(t, err)
+	assert.Equal(t, "generating", got.Status)
+	assert.NotNil(t, got.GeneratingSince)
+	assert.Nil(t, got.MergeConfidence)
+	database.mu.RLock()
+	assert.Equal(t, laterRunID, database.ProjectionRunIDs[prDBKey(retryJob.PR.Owner, retryJob.PR.Repo, retryJob.PR.Number)])
+	database.mu.RUnlock()
+}
+
+func TestFailedReviewOfNewHeadDoesNotRestoreEarlierHeadReview(t *testing.T) {
+	database := NewMockDatabase()
+	gen := scoredReviewGenerator()
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), gen)
+
+	job := reviewJobWithoutAgent(t, "run-53000000000000000000000000000001")
+	earlierHead := "9999999999999999999999999999999999999999"
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		LastCommitSHA: "8888888888888888888888888888888888888888", Status: "completed", Author: job.PR.Author,
+		ReviewHTMLPath: gcs.ReviewFileName(job.PR.Owner, job.PR.Repo, job.PR.Number, earlierHead),
+		ReviewRunID:    "run-53000000000000000000000000000000",
+		ReviewRunJSON:  `{"run_id":"run-53000000000000000000000000000000"}`,
+	}))
+	gen.Results[fmt.Sprintf("%s/%s/%d", job.PR.Owner, job.PR.Repo, job.PR.Number)] = struct {
+		Result *ReviewResult
+		Err    error
+	}{Err: errors.New("provider error")}
+	require.NoError(t, p.ProcessReviewJob(context.Background(), job))
+	waitForReviewJob(t, p, job)
+
+	got, err := database.GetPR(job.PR.Owner, job.PR.Repo, job.PR.Number)
+	require.NoError(t, err)
+	assert.Equal(t, job.PR.CommitSHA, got.LastCommitSHA)
+	assert.Equal(t, "error", got.Status)
+}
+
+func TestFailedReviewDoesNotRestoreAReviewTheLedgerCannotTieToTheHead(t *testing.T) {
+	database := NewMockDatabase()
+	gen := scoredReviewGenerator()
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), gen)
+
+	job := reviewJobWithoutAgent(t, "run-53000000000000000000000000000011")
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		LastCommitSHA: job.PR.CommitSHA, Status: "completed", Author: job.PR.Author,
+		ReviewHTMLPath: gcs.ReviewFileName(job.PR.Owner, job.PR.Repo, job.PR.Number, "9999999999999999999999999999999999999999"),
+		ReviewRunID:    "run-53000000000000000000000000000010",
+	}))
+	gen.Results[fmt.Sprintf("%s/%s/%d", job.PR.Owner, job.PR.Repo, job.PR.Number)] = struct {
+		Result *ReviewResult
+		Err    error
+	}{Err: errors.New("provider error")}
+	require.NoError(t, p.ProcessReviewJob(context.Background(), job))
+	waitForReviewJob(t, p, job)
+
+	got, err := database.GetPR(job.PR.Owner, job.PR.Repo, job.PR.Number)
+	require.NoError(t, err)
+	assert.Equal(t, "error", got.Status)
 }
 
 func TestFailedReviewRunRecordsSpecificTerminalCodeAndStage(t *testing.T) {

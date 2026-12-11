@@ -65,6 +65,9 @@ type reviewExecution struct {
 	RunStartedAt      time.Time
 	Timeout           time.Duration
 	AgentSlotReserved bool
+	// ShownBeforeClaim is the PR row's completed review of this same head as
+	// it stood before the run claimed the row, nil when there was none.
+	ShownBeforeClaim *db.PR
 	// QueueWait is the time between tracking the job and starting its
 	// execution budget (dispatch, cache checks, concurrency-slot waits).
 	QueueWait time.Duration
@@ -1057,7 +1060,7 @@ func (p *Poller) finishInterruptedReviewExecution(exec *reviewExecution, ctx con
 		log.Printf("[REVIEWER] STALE WORKER: run %s no longer owns its lease; skipping timeout error projection", exec.Job.RunID)
 		return false
 	}
-	projected, err := p.db.SetPRErrorForReviewRun(exec.Job.PR.Owner, exec.Job.PR.Repo, exec.Job.PR.Number, exec.Job.RunID, reviewBudgetExceededMessage)
+	projected, err := p.projectReviewRunError(exec.Job, exec.ShownBeforeClaim, reviewBudgetExceededMessage)
 	if err != nil {
 		log.Printf("[REVIEWER] WARNING: failed to persist timeout status for PR %d: %v", exec.Job.PR.Number, err)
 	}
@@ -1067,6 +1070,49 @@ func (p *Poller) finishInterruptedReviewExecution(exec *reviewExecution, ctx con
 	}
 	p.broadcastPRUpdate(exec.Job.PR.Owner, exec.Job.PR.Repo, exec.Job.PR.Number)
 	return true
+}
+
+// claimPRForReviewRun moves the PR row to generating for the job's run. It
+// returns the row as it stood when it already showed a completed review of the
+// same head, so a failed re-review can put that review back.
+func (p *Poller) claimPRForReviewRun(job ReviewJob) (*db.PR, error) {
+	pr := job.PR
+	var shown *db.PR
+	current, err := p.db.GetPR(pr.Owner, pr.Repo, pr.Number)
+	if err != nil {
+		log.Printf("[REVIEWER] WARNING: could not read PR %d before claiming it for %s: %v", pr.Number, job.RunID, err)
+	} else if current != nil && current.Status == "completed" && strings.EqualFold(current.LastCommitSHA, pr.CommitSHA) && p.shownReviewIsForHead(current, pr.CommitSHA) {
+		snapshot := *current
+		if current.MergeConfidence != nil {
+			score := *current.MergeConfidence
+			snapshot.MergeConfidence = &score
+		}
+		shown = &snapshot
+	}
+	if err := p.db.SetPRGeneratingForReviewRun(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA, pr.Title, pr.Author, pr.CreatedAt, pr.Draft, job.RunID); err != nil {
+		return nil, err
+	}
+	return shown, nil
+}
+
+// shownReviewIsForHead confirms through the run ledger that the review on the
+// row was run on head, since the row's head can move ahead of its review.
+func (p *Poller) shownReviewIsForHead(row *db.PR, head string) bool {
+	if row.ReviewRunID == "" {
+		return false
+	}
+	run, err := p.db.GetReviewRun(row.ReviewRunID)
+	if err != nil || run == nil {
+		return false
+	}
+	return run.Status == db.ReviewRunStatusCompleted && strings.EqualFold(run.CommitSHA, head)
+}
+
+func (p *Poller) projectReviewRunError(job ReviewJob, shownBeforeClaim *db.PR, message string) (bool, error) {
+	if shownBeforeClaim != nil {
+		return p.db.RestorePRCompletedSnapshotForReviewRun(job.RunID, shownBeforeClaim)
+	}
+	return p.db.SetPRErrorForReviewRun(job.PR.Owner, job.PR.Repo, job.PR.Number, job.RunID, message)
 }
 
 func (p *Poller) renewReviewExecutionForPublication(exec *reviewExecution) bool {

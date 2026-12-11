@@ -53,6 +53,17 @@ func TestLoad_PriorFindingsFlags(t *testing.T) {
 	}
 }
 
+func TestLoad_SkipUnchangedDiffDefaultsOff(t *testing.T) {
+	t.Setenv("AUTO_REVIEW_SKIP_UNCHANGED_DIFF", "")
+	if Load().AutoReviewSkipUnchangedDiff {
+		t.Fatal("default: every push is reviewed")
+	}
+	t.Setenv("AUTO_REVIEW_SKIP_UNCHANGED_DIFF", "true")
+	if !Load().AutoReviewSkipUnchangedDiff {
+		t.Fatal("true opts in to the unchanged-diff skip")
+	}
+}
+
 func TestLoadAgentBackendDefaultsToClaude(t *testing.T) {
 	t.Setenv("AGENT_BACKEND", "")
 	t.Setenv("OPENROUTER_BASE_URL", "")
