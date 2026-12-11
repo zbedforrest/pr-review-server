@@ -138,9 +138,10 @@ $panel-width: 240px;
     overflow-wrap: anywhere;
   }
 
+  &__model-stage,
+  &__model-sep,
   &__model-arrow {
     color: $color-text-muted;
-    margin-right: 3px;
   }
 
   &__run-id {

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { PR } from '@/types/pr';
+import type { PR, ReviewModelUse } from '@/types/pr';
 import { useTelemetry } from '@/hooks/useTelemetry';
 import { useDropdown } from '@/hooks/useDropdown';
 import { formatRelativeTime } from '@/utils/formatDate';
@@ -28,6 +28,57 @@ const OPEN_DELAY_MS = 250;
 const CLOSE_DELAY_MS = 200;
 
 const compactModelName = (model: string) => model.split('/').pop() || model;
+
+const STAGE_LABELS: Record<string, string> = {
+  first_pass: 'first pass',
+  classification_summary: 'summary',
+  ensemble_merge: 'merge',
+  verify_agent: 'verify',
+};
+
+const stageLabel = (stage: string, runs: number) =>
+  stage === 'agent' && runs > 1 ? 'finders' : STAGE_LABELS[stage] ?? stage.replace(/_/g, ' ');
+
+const modelUseTitle = (model: ReviewModelUse) =>
+  `${model.stage}: requested ${model.requested_model}${
+    model.serving_model_verified
+      ? `; served ${model.served_model || model.requested_model}`
+      : '; serving model not reported'
+  }`;
+
+interface ModelStep {
+  names: string[];
+  count: number;
+}
+
+interface ModelStageGroup {
+  stage: string;
+  runs: number;
+  steps: ModelStep[];
+  titles: string[];
+}
+
+/** One group per stage; repeated runs of a model collapse into a counted step. */
+function groupModelUses(uses: ReviewModelUse[]): ModelStageGroup[] {
+  const groups: ModelStageGroup[] = [];
+  for (const use of uses) {
+    const served = compactModelName(use.served_model || use.requested_model);
+    const requested = compactModelName(use.requested_model);
+    const names = use.fallback && uses.length > 1 && requested !== served ? [requested, served] : [served];
+    let group = groups.find(g => g.stage === use.stage);
+    if (!group) {
+      group = { stage: use.stage, runs: 0, steps: [], titles: [] };
+      groups.push(group);
+    }
+    group.runs += 1;
+    const step = group.steps.find(s => s.names.join('\n') === names.join('\n'));
+    if (step) step.count += 1;
+    else group.steps.push({ names, count: 1 });
+    const title = modelUseTitle(use);
+    if (!group.titles.includes(title)) group.titles.push(title);
+  }
+  return groups;
+}
 
 export function ReviewLinkMenu({ pr, reviewUrl, onTriggerReview, reviewPending, publishAllowed, publishBlockedTitle = PILOT_BLOCKED_TITLE }: ReviewLinkMenuProps) {
   const { track } = useTelemetry();
@@ -134,6 +185,7 @@ export function ReviewLinkMenu({ pr, reviewUrl, onTriggerReview, reviewPending, 
   // a different model than requested.
   const showFallbackBadge = !!reviewUrl && !!pr.model_fallback;
   const modelUses = pr.review_run?.models ?? [];
+  const modelGroups = groupModelUses(modelUses);
   const profile = pr.review_run?.profile;
   const profileLabel = pr.review_run?.profile_label || (profile ? PROFILE_LABELS[profile] : '');
   const totalCost = modelUses.reduce((sum, model) => sum + (model.cost_usd ?? 0), 0);
@@ -228,18 +280,26 @@ export function ReviewLinkMenu({ pr, reviewUrl, onTriggerReview, reviewPending, 
             {modelUses.length > 0 && (
               <div className="review-menu__models" aria-label="Models used">
                 <span className="review-menu__models-label">Models</span>
-                {modelUses.map((model, index) => (
-                  <span
-                    key={`${model.stage}-${model.requested_model}`}
-                    className="review-menu__model"
-                    title={`${model.stage}: requested ${model.requested_model}${
-                      model.serving_model_verified
-                        ? `; served ${model.served_model || model.requested_model}`
-                        : '; serving model not reported'
-                    }`}
-                  >
-                    {index > 0 && <span className="review-menu__model-arrow">→</span>}
-                    {compactModelName(model.served_model || model.requested_model)}
+                {modelGroups.map((group, groupIndex) => (
+                  <span key={group.stage} className="review-menu__model" title={group.titles.join('\n')}>
+                    {groupIndex > 0 && <span className="review-menu__model-sep"> · </span>}
+                    {modelGroups.length > 1 && (
+                      <span className="review-menu__model-stage">{stageLabel(group.stage, group.runs)} </span>
+                    )}
+                    {group.steps.map((step, stepIndex) => (
+                      <Fragment key={step.names.join(' → ')}>
+                        {stepIndex > 0 && (
+                          <span className="review-menu__model-arrow">{group.stage === 'agent' ? ', ' : ' → '}</span>
+                        )}
+                        {step.names.map((name, nameIndex) => (
+                          <Fragment key={name}>
+                            {nameIndex > 0 && <span className="review-menu__model-arrow"> → </span>}
+                            {name}
+                          </Fragment>
+                        ))}
+                        {step.count > 1 && `\u00a0×${step.count}`}
+                      </Fragment>
+                    ))}
                   </span>
                 ))}
               </div>
