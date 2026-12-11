@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"html/template"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -26,12 +27,14 @@ import (
 //go:embed templates
 var templateFS embed.FS
 
+const headingIDPrefix = "user-content-"
+
 // mdSanitizer strips dangerous HTML (script tags, event handlers, etc.) from
 // rendered Markdown so that untrusted input (PR descriptions, AI review text)
 // cannot inject script into the review page.
 var mdSanitizer = func() *bluemonday.Policy {
 	p := bluemonday.UGCPolicy()
-	p.AllowAttrs("id").Matching(regexp.MustCompile(`^[\p{L}\p{N}\p{M}_-]+$`)).OnElements("h1", "h2", "h3", "h4", "h5", "h6")
+	p.AllowAttrs("id").Matching(regexp.MustCompile(`^user-content-[\p{L}\p{N}\p{M}_-]+$`)).OnElements("h1", "h2", "h3", "h4", "h5", "h6")
 	return p
 }()
 
@@ -52,6 +55,9 @@ func renderMarkdown(s string) template.HTML {
 
 func assignGitHubHeadingIDs(doc ast.Node) {
 	taken := map[string]bool{}
+	nextSuffix := map[string]int{}
+	generated := map[string]string{}
+
 	ast.WalkFunc(doc, func(node ast.Node, entering bool) ast.WalkStatus {
 		h, ok := node.(*ast.Heading)
 		if !ok || !entering {
@@ -65,11 +71,41 @@ func assignGitHubHeadingIDs(doc ast.Node) {
 			return ast.GoToNext
 		}
 		id := base
-		for n := 1; taken[id]; n++ {
-			id = fmt.Sprintf("%s-%d", base, n)
+		if taken[id] {
+			n := nextSuffix[base]
+			for {
+				n++
+				id = fmt.Sprintf("%s-%d", base, n)
+				if !taken[id] {
+					nextSuffix[base] = n
+					break
+				}
+			}
 		}
 		taken[id] = true
-		h.HeadingID = id
+		prefixed := headingIDPrefix + id
+		generated[id] = prefixed
+		h.HeadingID = prefixed
+		return ast.GoToNext
+	})
+
+	if len(generated) == 0 {
+		return
+	}
+
+	ast.WalkFunc(doc, func(node ast.Node, entering bool) ast.WalkStatus {
+		link, ok := node.(*ast.Link)
+		if !ok || !entering || !strings.HasPrefix(string(link.Destination), "#") {
+			return ast.GoToNext
+		}
+		frag := string(link.Destination[1:])
+		if id, ok := generated[frag]; ok {
+			link.Destination = []byte("#" + id)
+		} else if unescaped, err := url.PathUnescape(frag); err == nil {
+			if id, ok := generated[unescaped]; ok {
+				link.Destination = []byte("#" + id)
+			}
+		}
 		return ast.GoToNext
 	})
 }

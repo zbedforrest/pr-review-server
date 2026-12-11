@@ -401,7 +401,7 @@
         }
 
         function openHeldIndex(behavior) {
-            const group = document.getElementById('held-back');
+            const group = document.querySelector('details.held-index#held-back, details.held-back#held-back');
             if (!group) return;
             if (group.tagName === 'DETAILS') group.open = true;
             group.scrollIntoView({ behavior: behavior, block: 'start' });
@@ -467,7 +467,7 @@
             }
         });
 
-        const help = document.getElementById('help-tooltip');
+        const help = document.querySelector('body > #help-tooltip');
         const helpDismissedKey = 'prism-report-help-dismissed';
         let helpDismissed = false;
         try { helpDismissed = localStorage.getItem(helpDismissedKey) === '1'; } catch (e) { /* storage blocked: show the box */ }
