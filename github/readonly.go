@@ -104,8 +104,9 @@ func graphQLObjectWrites(dec *json.Decoder) bool {
 }
 
 // hasMutationOperation reports whether any top-level definition in a GraphQL
-// document is a mutation. Strings, block strings and comments are skipped, so
-// a repository, argument or operation named "mutation" reads as a query.
+// document is a mutation, or is anything else that is not a query,
+// subscription or fragment. Strings, block strings and comments are skipped,
+// so a repository, argument or operation named "mutation" reads as a query.
 func hasMutationOperation(doc string) bool {
 	depth, defStart := 0, true
 	for i := 0; i < len(doc); {
@@ -166,10 +167,12 @@ func hasMutationOperation(doc string) bool {
 				j++
 			}
 			if depth == 0 && defStart {
-				if doc[i:j] == "mutation" {
+				switch doc[i:j] {
+				case "query", "subscription", "fragment":
+					defStart = false
+				default:
 					return true
 				}
-				defStart = false
 			}
 			i = j
 		default:

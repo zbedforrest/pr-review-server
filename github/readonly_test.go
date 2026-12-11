@@ -117,6 +117,21 @@ func TestGraphQLWrites(t *testing.T) {
 			writes: true,
 		},
 		{
+			name:   "brace-less type definition before mutation",
+			body:   `{"query":"scalar Date mutation{addReaction(input:{}){clientMutationId}}"}`,
+			writes: true,
+		},
+		{
+			name:   "brace-less directive definition before mutation",
+			body:   `{"query":"query{a} directive @x on FIELD mutation{b}"}`,
+			writes: true,
+		},
+		{
+			name:   "query, fragment and shorthand definitions together",
+			body:   `{"query":"query Q($o:String!){repository(owner:$o){...F}} fragment F on Repository{id} {viewer{login}}"}`,
+			writes: false,
+		},
+		{
 			name:   "case-variant query key only",
 			body:   `{"Query":"query{viewer{login}}"}`,
 			writes: true,
