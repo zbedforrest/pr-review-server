@@ -22,7 +22,7 @@ var (
 	agentLinkSafeName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 	// A finding id is <path>:<line bucket>:<12 hex>; the path may not contain
 	// whitespace. Only that grammar and plain repository paths reach the prompt.
-	agentLinkFindingID = regexp.MustCompile(`^[^\s:]{1,300}:\d{1,7}:[0-9a-f]{12}$`)
+	agentLinkFindingID = regexp.MustCompile(`^[^\s:\p{Z}\p{C}]{1,300}:\d{1,7}:[0-9a-f]{12}$`)
 	agentLinkRepoPath  = regexp.MustCompile(`^[A-Za-z0-9._/@+-]{1,300}$`)
 )
 
