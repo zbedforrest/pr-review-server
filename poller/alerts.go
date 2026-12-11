@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"pr-review-server/db"
@@ -152,4 +153,162 @@ func (p *Poller) alertReviewFailure(owner, repo string, number int, author, head
 	if _, postErr := p.alerts.Post(ctx, key, text); postErr != nil {
 		log.Printf("[ALERT] %s/%s#%d: %v", owner, repo, number, postErr)
 	}
+}
+
+const (
+	defaultFinderAlertFloor      = 0.5
+	defaultFinderAlertMinSamples = 10
+	defaultFinderAlertWindow     = time.Hour
+	defaultFinderAlertCooldown   = time.Hour
+)
+
+type finderSample struct {
+	at      time.Time
+	success bool
+}
+
+type finderHealthTracker struct {
+	mu         sync.Mutex
+	floor      float64
+	minSamples int
+	window     time.Duration
+	cooldown   time.Duration
+	now        func() time.Time
+	samples    []finderSample
+	lastAlert  time.Time
+}
+
+const finderAlertRetryAfter = time.Minute
+
+func newFinderHealthTracker(floor float64, minSamples int, window, cooldown time.Duration) *finderHealthTracker {
+	if minSamples <= 0 {
+		minSamples = defaultFinderAlertMinSamples
+	}
+	if window <= 0 {
+		window = defaultFinderAlertWindow
+	}
+	if cooldown <= 0 {
+		cooldown = defaultFinderAlertCooldown
+	}
+	return &finderHealthTracker{
+		floor:      floor,
+		minSamples: minSamples,
+		window:     window,
+		cooldown:   cooldown,
+		now:        time.Now,
+	}
+}
+
+func (t *finderHealthTracker) record(runs []EnsembleRun) (alert bool, okCount, total int, rate float64, at time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	nowFn := t.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
+	added := 0
+	for _, r := range runs {
+		switch r.Status {
+		case "valid", "valid_unmerged":
+			t.samples = append(t.samples, finderSample{at: now, success: true})
+			added++
+		case "failed", "parse_fallback":
+			t.samples = append(t.samples, finderSample{at: now, success: false})
+			added++
+		}
+	}
+	if added == 0 {
+		return false, 0, 0, 0, now
+	}
+	cutoff := now.Add(-t.window)
+	keep := 0
+	for keep < len(t.samples) && !t.samples[keep].at.After(cutoff) {
+		keep++
+	}
+	if keep > 0 {
+		t.samples = append([]finderSample(nil), t.samples[keep:]...)
+	}
+	total = len(t.samples)
+	for _, s := range t.samples {
+		if s.success {
+			okCount++
+		}
+	}
+	if total == 0 {
+		return false, 0, 0, 0, now
+	}
+	rate = float64(okCount) / float64(total)
+	if t.floor <= 0 || total < t.minSamples || rate >= t.floor {
+		return false, okCount, total, rate, now
+	}
+	if !t.lastAlert.IsZero() && now.Sub(t.lastAlert) < t.cooldown {
+		return false, okCount, total, rate, now
+	}
+	t.lastAlert = now
+	return true, okCount, total, rate, now
+}
+
+// deferRetry lets a failed alert post be retried after finderAlertRetryAfter instead of the full cooldown.
+func (t *finderHealthTracker) deferRetry(at time.Time) {
+	t.mu.Lock()
+	if t.lastAlert.Equal(at) && t.cooldown > finderAlertRetryAfter {
+		t.lastAlert = at.Add(finderAlertRetryAfter - t.cooldown)
+	}
+	t.mu.Unlock()
+}
+
+func (p *Poller) finderTracker() *finderHealthTracker {
+	p.finderHealthOnce.Do(func() {
+		if p.finderHealth != nil {
+			return
+		}
+		floor := defaultFinderAlertFloor
+		minSamples := defaultFinderAlertMinSamples
+		window := defaultFinderAlertWindow
+		cooldown := defaultFinderAlertCooldown
+		if p.cfg != nil {
+			floor = p.cfg.EnsembleFinderAlertFloor
+			if p.cfg.EnsembleFinderAlertMinSamples > 0 {
+				minSamples = p.cfg.EnsembleFinderAlertMinSamples
+			}
+			if p.cfg.EnsembleFinderAlertWindowMinutes > 0 {
+				window = time.Duration(p.cfg.EnsembleFinderAlertWindowMinutes) * time.Minute
+			}
+			if p.cfg.EnsembleFinderAlertCooldownMinutes > 0 {
+				cooldown = time.Duration(p.cfg.EnsembleFinderAlertCooldownMinutes) * time.Minute
+			}
+		}
+		p.finderHealth = newFinderHealthTracker(floor, minSamples, window, cooldown)
+	})
+	return p.finderHealth
+}
+
+func (p *Poller) recordEnsembleFinderOutcomes(runs []EnsembleRun, model string) {
+	tracker := p.finderTracker()
+	fire, okCount, total, rate, at := tracker.record(runs)
+	if !fire {
+		return
+	}
+	text := fmt.Sprintf(
+		":rotating_light: PRism ensemble finder success rate dropped to %.0f%% (%d/%d in the last %s, floor %.0f%%)",
+		rate*100, okCount, total, tracker.window, tracker.floor*100,
+	)
+	if model != "" {
+		text += "\n*Model:* " + model
+	}
+	if p.alerts == nil {
+		log.Printf("[ALERT] %s", text)
+		return
+	}
+	alertsClient := p.alerts
+	key := fmt.Sprintf("finder_success:%d", at.UnixNano())
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if _, postErr := alertsClient.Post(ctx, key, text); postErr != nil {
+			tracker.deferRetry(at)
+			log.Printf("[ALERT] finder success rate: %v", postErr)
+		}
+	}()
 }

@@ -113,8 +113,8 @@ type reviewRunFailureResponse struct {
 
 type reviewRunLinksResponse struct {
 	Self     string `json:"self"`
-	Review   string `json:"review"`
-	Findings string `json:"findings"`
+	Review   string `json:"review,omitempty"`
+	Findings string `json:"findings,omitempty"`
 }
 
 type reviewRunAttemptResponse struct {
@@ -342,7 +342,7 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if existing != nil {
-			s.writeIdempotentReviewRun(w, existing, requestHash)
+			s.writeIdempotentReviewRun(w, existing, request, requestHash)
 			return
 		}
 	}
@@ -424,7 +424,7 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if existing != nil {
-				s.writeIdempotentReviewRun(w, existing, requestHash)
+				s.writeIdempotentReviewRun(w, existing, request, requestHash)
 				return
 			}
 		}
@@ -490,10 +490,13 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 	writeV1JSON(w, http.StatusAccepted, response)
 }
 
-func (s *Server) writeIdempotentReviewRun(w http.ResponseWriter, run *db.ReviewRun, requestHash string) {
+func (s *Server) writeIdempotentReviewRun(w http.ResponseWriter, run *db.ReviewRun, request createReviewRunRequest, requestHash string) {
 	if run.RequestHash != requestHash {
-		writeV1Error(w, http.StatusConflict, "idempotency_key_reused", "Idempotency-Key was already used for a different request")
-		return
+		legacyHash, err := hashCreateReviewRunRequestLegacyV1(request)
+		if !request.publish() || err != nil || run.RequestHash != legacyHash {
+			writeV1Error(w, http.StatusConflict, "idempotency_key_reused", "Idempotency-Key was already used for a different request")
+			return
+		}
 	}
 	response, err := s.buildReviewRunResponse(run, false)
 	if err != nil {
@@ -756,12 +759,15 @@ func (s *Server) buildReviewRunResponse(run *db.ReviewRun, includeAttempts bool)
 		}
 	}
 	htmlPath := run.HTMLPath
-	if htmlPath == "" {
-		htmlPath = gcs.ReviewRunFileName(run.RepoOwner, run.RepoName, run.PRNumber, run.CommitSHA, run.RunID)
-	}
 	jsonPath := run.JSONPath
-	if jsonPath == "" {
-		jsonPath = gcs.ReviewRunJSONFileName(run.RepoOwner, run.RepoName, run.PRNumber, run.CommitSHA, run.RunID)
+	switch run.Status {
+	case db.ReviewRunStatusQueued, db.ReviewRunStatusRunning, db.ReviewRunStatusCompleted:
+		if htmlPath == "" {
+			htmlPath = gcs.ReviewRunFileName(run.RepoOwner, run.RepoName, run.PRNumber, run.CommitSHA, run.RunID)
+		}
+		if jsonPath == "" {
+			jsonPath = gcs.ReviewRunJSONFileName(run.RepoOwner, run.RepoName, run.PRNumber, run.CommitSHA, run.RunID)
+		}
 	}
 	profile := run.Profile
 	if profile == "" {
@@ -792,7 +798,7 @@ func (s *Server) buildReviewRunResponse(run *db.ReviewRun, includeAttempts bool)
 			Findings: reviewURL(jsonPath),
 		},
 	}
-	if run.ErrorSummary != "" {
+	if run.ErrorSummary != "" || run.Status == db.ReviewRunStatusFailed || run.Status == db.ReviewRunStatusTimedOut {
 		response.Failure = &reviewRunFailureResponse{
 			Code: run.TerminalCode, Stage: run.FailureStage, Message: publicFailureMessage(run.TerminalCode),
 		}
@@ -872,6 +878,19 @@ func requireJSONEOF(decoder *json.Decoder) error {
 }
 
 func hashCreateReviewRunRequest(request createReviewRunRequest) (string, error) {
+	body, err := json.Marshal(struct {
+		Version int                   `json:"version"`
+		Target  createReviewRunTarget `json:"target"`
+		Config  runconfig.Overrides   `json:"config"`
+		Publish bool                  `json:"publish"`
+	}{Version: 2, Target: request.Target, Config: request.Config, Publish: request.publish()})
+	if err != nil {
+		return "", err
+	}
+	return sha256Hex(string(body)), nil
+}
+
+func hashCreateReviewRunRequestLegacyV1(request createReviewRunRequest) (string, error) {
 	body, err := json.Marshal(struct {
 		Version int                   `json:"version"`
 		Target  createReviewRunTarget `json:"target"`
@@ -983,7 +1002,31 @@ func publicFailureMessage(terminalCode string) string {
 		return "the configured review provider could not be initialized"
 	case "dispatch_failed", "dispatch_lost":
 		return "the accepted review could not be dispatched"
-	case "review_failed", "artifact_save_failed":
+	case "admission_failed", "pr_state_failed", "claim_failed":
+		return "the review could not start execution"
+	case "clone_timeout":
+		return "the repository checkout timed out before the review agent started"
+	case "wall_clock_timeout":
+		return "the review agent timed out before finishing"
+	case "fallback_timeout":
+		return "first-pass finders failed and the backup review agent timed out"
+	case "max_turns_exceeded":
+		return "the review agent reached its turn limit before finishing"
+	case "provider_quota_exhausted":
+		return "the review provider quota or spend limit was reached"
+	case "fallback_failed":
+		return "first-pass finders failed and the backup review agent failed"
+	case "first_pass_failed":
+		return "the first-pass review stage failed"
+	case "fetch_failed":
+		return "pull request inputs could not be fetched from GitHub"
+	case "agent_error":
+		return "the review agent failed to produce a review"
+	case "artifact_save_failed", "artifact_metadata_failed":
+		return "review artifacts could not be saved"
+	case "finalization_failed":
+		return "the completed review could not be finalized"
+	case "review_failed":
 		return "review generation failed"
 	case "run_timeout", "lease_abandoned", "queue_abandoned":
 		return "the review exceeded its execution budget"

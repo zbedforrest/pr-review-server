@@ -170,7 +170,7 @@ spec:
         - name: LITE_ENSEMBLE_EFFORT
           value: xhigh
         - name: OPENROUTER_PROVIDER_ONLY
-          value: digitalocean
+          value: digitalocean,fireworks
         - name: DATABASE_URL
           valueFrom:
             secretKeyRef:
