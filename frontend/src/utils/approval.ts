@@ -2,6 +2,7 @@ import type { PR } from '@/types/pr';
 import type { ApprovalTarget } from '@/types/approval';
 import { filterAndSortPRs, type PRFilterCriteria } from './sectionFilters';
 
+export const isFullSHA = (value: string) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value);
 export const approvalKey = (pr: { owner: string; repo: string; number: number }) => `${pr.owner}/${pr.repo}/${pr.number}`.toLowerCase();
 export function approvalScope(prs: PR[], filters: PRFilterCriteria, username?: string): PR[] {
   const seen = new Set<string>();
@@ -10,7 +11,7 @@ export function approvalScope(prs: PR[], filters: PRFilterCriteria, username?: s
     if (seen.has(key)) return false;
     seen.add(key);
     return !pr.is_mine && !pr.hidden && (!pr.pr_state || pr.pr_state === 'open') &&
-      !(pr.my_review_status === 'APPROVED' && pr.my_review_commit_sha === pr.commit_sha) && /^[0-9a-f]{40}$/i.test(pr.commit_sha);
+      !(pr.my_review_status === 'APPROVED' && pr.my_review_commit_sha === pr.commit_sha) && isFullSHA(pr.commit_sha);
   });
 }
 export function isApprovalCandidate(target: ApprovalTarget, now = Date.now()): boolean {

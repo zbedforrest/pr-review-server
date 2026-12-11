@@ -198,3 +198,41 @@ func TestApprovalEvidenceFullDatabaseIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovalEvidenceAcceptsSHA256Revisions(t *testing.T) {
+	head, base := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/repos/acme/example/pulls/1":
+			fmt.Fprintf(w, `{"state":"open","head":{"sha":%q},"base":{"sha":%q}}`, head, base)
+		case strings.Contains(r.URL.Path, "/compare/"):
+			fmt.Fprintf(w, `{"merge_base_commit":{"sha":%q}}`, base)
+		case strings.HasSuffix(r.URL.Path, "/check-suites"):
+			fmt.Fprint(w, `{"check_suites":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/check-runs"):
+			fmt.Fprint(w, `{"check_runs":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/requested_reviewers"):
+			fmt.Fprint(w, `{"users":[],"teams":[]}`)
+		case r.URL.Path == "/graphql":
+			fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}`)
+		default:
+			fmt.Fprint(w, `[]`)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := NewClient("fixture-token", "fixture")
+	client.gh.BaseURL, _ = url.Parse(server.URL + "/")
+	result, err := client.CollectApprovalEvidence(context.Background(), "acme", "example", 1, ApprovalReadLimits{})
+	if err != nil {
+		t.Fatalf("CollectApprovalEvidence rejected 64-char SHA: %v", err)
+	}
+	if result.MergeBase != base {
+		t.Fatalf("MergeBase = %q, want %q", result.MergeBase, base)
+	}
+	for _, ep := range result.Endpoints {
+		if !ep.Complete {
+			t.Fatalf("incomplete %s: %s", ep.Name, ep.Error)
+		}
+	}
+}

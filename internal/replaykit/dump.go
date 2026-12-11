@@ -255,7 +255,7 @@ func (d *PRDump) Rounds(bots map[string]bool) []Round {
 }
 
 // summaryFooterRe reads the head out of the sticky summary's footer.
-var summaryFooterRe = regexp.MustCompile(`reviewed ([0-9a-f]{7,40})`)
+var summaryFooterRe = regexp.MustCompile(`reviewed ([0-9a-f]{7,64})`)
 
 // summaryRound is the head the bot's sticky summary says it reviewed and
 // when that summary was last written.
