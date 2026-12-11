@@ -360,6 +360,18 @@ func TestCreateReviewRunIdempotencyReplaysLegacyV1Hash(t *testing.T) {
 	s.handleReviewRuns(diffRec, diffReq)
 	assert.Equal(t, http.StatusConflict, diffRec.Code, diffRec.Body.String())
 	assert.Contains(t, diffRec.Body.String(), "idempotency_key_reused")
+
+	for _, body := range []string{
+		`{"target":{"owner":"acme","repo":"example","pull_request":42},"publish":false}`,
+		`{"target":{"owner":"acme","repo":"example","pull_request":42},"publish":true}`,
+	} {
+		pubReq := addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(body)), *userID)
+		pubReq.Header.Set("Idempotency-Key", "legacy-v1-key")
+		pubRec := httptest.NewRecorder()
+		s.handleReviewRuns(pubRec, pubReq)
+		assert.Equal(t, http.StatusConflict, pubRec.Code, pubRec.Body.String())
+		assert.Contains(t, pubRec.Body.String(), "idempotency_key_reused")
+	}
 }
 
 func TestCreateReviewRunStrictInputAndRejectedRequestsHaveNoPRSideEffects(t *testing.T) {

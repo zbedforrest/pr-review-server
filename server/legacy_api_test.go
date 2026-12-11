@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"pr-review-server/config"
 	"pr-review-server/db"
+	"pr-review-server/gcs"
 	gh "pr-review-server/github"
 	"pr-review-server/poller"
 
@@ -164,16 +168,43 @@ func TestHandleGenerateReview_FlagsAlreadyReviewedHead(t *testing.T) {
 		assert.Equal(t, "/reviews/acme_example_12_"+headSHA[:7]+".json", resp.FindingsURL)
 	})
 
-	t.Run("already reviewed head in prs table reports existing_review true and keeps URLs", func(t *testing.T) {
+	t.Run("completed prs row without run or artifact reports existing_review false", func(t *testing.T) {
 		server, database := newTestServerWithGH(t, "testuser", gh.NewTestClient(mockGH.URL, "testuser"))
 		defer database.Close()
 		require.NoError(t, database.UpsertPR(&db.PR{
 			RepoOwner: "acme", RepoName: "example", PRNumber: 12,
 			LastCommitSHA:  headSHA,
 			Status:         "completed",
-			ReviewHTMLPath: "acme_example_12_" + headSHA[:7] + ".html",
+			ReviewHTMLPath: "acme_example_12_0000000.html",
 			Title:          "Already reviewed", Author: "alice",
 		}))
+
+		req := httptest.NewRequest(http.MethodPost, "/api/prs/generate-review", strings.NewReader(`{"owner":"acme","repo":"example","number":12}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		server.handleGenerateReview(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var resp struct {
+			Status         string `json:"status"`
+			ExistingReview *bool  `json:"existing_review"`
+			ReviewURL      string `json:"review_url"`
+			FindingsURL    string `json:"findings_url"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		require.NotNil(t, resp.ExistingReview)
+		assert.False(t, *resp.ExistingReview)
+		assert.Equal(t, "/reviews/acme_example_12_"+headSHA[:7]+".html", resp.ReviewURL)
+		assert.Equal(t, "/reviews/acme_example_12_"+headSHA[:7]+".json", resp.FindingsURL)
+	})
+
+	t.Run("already reviewed head on disk reports existing_review true and keeps URLs", func(t *testing.T) {
+		server, database := newTestServerWithGH(t, "testuser", gh.NewTestClient(mockGH.URL, "testuser"))
+		defer database.Close()
+		reviewsDir := t.TempDir()
+		server.cfg = &config.Config{ReviewsDir: reviewsDir}
+		htmlFile := gcs.ReviewFileName("acme", "example", 12, headSHA)
+		require.NoError(t, os.WriteFile(filepath.Join(reviewsDir, htmlFile), []byte("<html>ok</html>"), 0o644))
 
 		req := httptest.NewRequest(http.MethodPost, "/api/prs/generate-review", strings.NewReader(`{"owner":"acme","repo":"example","number":12}`))
 		req.Header.Set("Content-Type", "application/json")
@@ -287,4 +318,38 @@ func TestLegacyTriggerEndpoints_DoNotClobberFastWorkerErrorStatus(t *testing.T) 
 			assert.Equal(t, "claim failed", pr.ErrorMessage)
 		})
 	}
+}
+
+func TestHandleGenerateReview_PreservesCompletedSHAWhileQueued(t *testing.T) {
+	oldSHA := "1111111111111111111111111111111111111111"
+	newSHA := "2222222222222222222222222222222222222222"
+	mockGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"number":15,"title":"Updated title","state":"open","merged":false,"draft":false,"user":{"login":"alice"},"head":{"sha":"%s"}}`, newSHA)
+	}))
+	defer mockGH.Close()
+
+	server, database := newTestServerWithGH(t, "testuser", gh.NewTestClient(mockGH.URL, "testuser"))
+	defer database.Close()
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: "acme", RepoName: "example", PRNumber: 15,
+		LastCommitSHA:  oldSHA,
+		Status:         "completed",
+		ReviewHTMLPath: "acme_example_15_" + oldSHA[:7] + ".html",
+		Title:          "Old title", Author: "alice",
+	}))
+	server.SetPoller(newReviewAPITestPoller(database))
+
+	req := httptest.NewRequest(http.MethodPost, "/api/prs/generate-review", strings.NewReader(`{"owner":"acme","repo":"example","number":15}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	server.handleGenerateReview(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	pr, err := database.GetPR("acme", "example", 15)
+	require.NoError(t, err)
+	require.NotNil(t, pr)
+	assert.Equal(t, "completed", pr.Status)
+	assert.Equal(t, oldSHA, pr.LastCommitSHA)
+	assert.Equal(t, "Updated title", pr.Title)
 }

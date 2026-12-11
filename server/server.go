@@ -769,11 +769,6 @@ func isAdmissionConflict(err error) bool {
 }
 
 func (s *Server) hasExistingReviewForHead(ctx context.Context, owner, repo string, number int, headSHA string) bool {
-	if pr, err := s.db.GetPR(owner, repo, number); err == nil && pr != nil {
-		if strings.EqualFold(pr.LastCommitSHA, headSHA) && pr.Status == "completed" {
-			return true
-		}
-	}
 	if runs, err := s.db.ListReviewRuns(db.ReviewRunFilter{
 		RepoOwner: owner, RepoName: repo, PRNumber: number,
 		CommitSHA: strings.ToLower(headSHA), Status: db.ReviewRunStatusCompleted, Limit: 1,
@@ -1031,10 +1026,11 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 			log.Printf("[API] generate-review: accepted run %s but failed to load PR metadata: %v", admittedRunID, getPRErr)
 		} else {
 			if prRow == nil {
-				prRow = &db.PR{Status: "pending"}
+				prRow = &db.PR{Status: "pending", LastCommitSHA: headSHA}
+			} else if prRow.Status != "completed" {
+				prRow.LastCommitSHA = headSHA
 			}
 			prRow.RepoOwner, prRow.RepoName, prRow.PRNumber = req.Owner, req.Repo, req.Number
-			prRow.LastCommitSHA = headSHA
 			prRow.Title, prRow.Author, prRow.Draft = title, author, draft
 			if createdAtPtr != nil {
 				prRow.CreatedAt = createdAtPtr

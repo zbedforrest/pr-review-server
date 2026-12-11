@@ -493,7 +493,7 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 func (s *Server) writeIdempotentReviewRun(w http.ResponseWriter, run *db.ReviewRun, request createReviewRunRequest, requestHash string) {
 	if run.RequestHash != requestHash {
 		legacyHash, err := hashCreateReviewRunRequestLegacyV1(request)
-		if err != nil || run.RequestHash != legacyHash {
+		if request.Publish != nil || err != nil || run.RequestHash != legacyHash {
 			writeV1Error(w, http.StatusConflict, "idempotency_key_reused", "Idempotency-Key was already used for a different request")
 			return
 		}
