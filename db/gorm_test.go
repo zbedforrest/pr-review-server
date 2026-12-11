@@ -592,6 +592,19 @@ func TestGormDB_SetPRGeneratingForReviewRun_ClearsMergeConfidence(t *testing.T) 
 	assert.Nil(t, fetched.MergeConfidence)
 }
 
+func TestGormDB_SetPRGenerating_ClearsMergeConfidenceOnSameHead(t *testing.T) {
+	db := newTestDB(t)
+	defer db.Close()
+
+	completedPRWithConfidence(t, db, 1, "abc123", 5)
+	require.NoError(t, db.SetPRGeneratingForReviewRun("owner", "repo", 1, "abc123", "Title", "alice", nil, false, "run-000000000000000000000000000000c1"))
+	assert.Nil(t, mergeConfidenceOf(t, db, 1))
+
+	completedPRWithConfidence(t, db, 2, "abc123", 5)
+	require.NoError(t, db.SetPRGenerating("owner", "repo", 2, "abc123", "Title", "alice", nil, false))
+	assert.Nil(t, mergeConfidenceOf(t, db, 2))
+}
+
 func TestGormDB_GetPR_MergeConfidenceRoundTrip(t *testing.T) {
 	db := newTestDB(t)
 	defer db.Close()

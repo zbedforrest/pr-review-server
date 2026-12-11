@@ -527,7 +527,7 @@ type Options struct {
 	// show how much the subject clause contributes.
 	TextOnlyAlias bool
 	// ReplayUnchangedDiff replays a round whose push left the PR diff
-	// unchanged, as the poller did before the unchanged-diff skip.
+	// unchanged, as the poller does unless the unchanged-diff skip is on.
 	ReplayUnchangedDiff bool
 	// DailyRoundCap skips a PR's rounds past this many on one UTC day, as
 	// auto_review_daily_round_cap does; 0 replays them all.
