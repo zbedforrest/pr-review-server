@@ -30,8 +30,7 @@ type replyLedgerReader interface {
 // mode, totals by action and class, roots still waiting for a comment id, and
 // the newest handled replies with links back to GitHub.
 func (s *Server) handlePublishReplies(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !allowGetOrHead(w, r) {
 		return
 	}
 	user := auth.GetCurrentUser(r)

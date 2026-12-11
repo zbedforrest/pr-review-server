@@ -255,3 +255,53 @@ func TestRepositoryCachesBlobAndDiffReads(t *testing.T) {
 		t.Fatalf("another range of a cached blob ran git: %v", err)
 	}
 }
+
+func TestRepositoryAcceptsSHA256Revisions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "objects.git")
+	fixtureGit(t, dir, "", "init", "--bare", "--template=", "--object-format=sha256", dir)
+	blob := fixtureGit(t, dir, "one\ntwo\nthree\n", "hash-object", "-w", "--stdin")
+	tree := fixtureGit(t, dir, "100644 blob "+blob+"\tfile.txt\n", "mktree")
+	base := fixtureGit(t, dir, "first\n", "commit-tree", tree)
+	blob = fixtureGit(t, dir, "one\nchanged\nthree\n", "hash-object", "-w", "--stdin")
+	tree = fixtureGit(t, dir, "100644 blob "+blob+"\tfile.txt\n", "mktree")
+	head := fixtureGit(t, dir, "second\n", "commit-tree", tree, "-p", base)
+	if len(base) != 64 || len(head) != 64 {
+		t.Fatalf("expected 64-char SHAs, got %d and %d", len(base), len(head))
+	}
+
+	offline := func(context.Context, string, string) (string, error) {
+		t.Fatal("fetched a revision the reference already holds")
+		return "", nil
+	}
+	ctx := context.Background()
+	r, err := NewGitRepository(ctx, t.TempDir(), Target{Owner: "acme", Repo: "example"}, []string{base, head}, offline, filepath.Join(dir, "objects"))
+	if err != nil {
+		t.Fatalf("NewGitRepository rejected 64-char revisions: %v", err)
+	}
+	defer r.Close()
+
+	read, err := r.Read(ctx, "read_file", ReadRequest{Revision: head, Path: "file.txt", StartLine: 2, EndLine: 2})
+	if err != nil || read.Text != "changed" {
+		t.Fatalf("read_file: %+v %v", read, err)
+	}
+	diff, err := r.Read(ctx, "read_diff", ReadRequest{Revision: head, OtherRevision: base, Path: "file.txt"})
+	if err != nil || !strings.Contains(diff.Text, "+changed") {
+		t.Fatalf("read_diff: %+v %v", diff, err)
+	}
+	merge, err := r.MergeBase(ctx, base, head)
+	if err != nil || merge != base {
+		t.Fatalf("MergeBase: %s %v", merge, err)
+	}
+	if err := r.ValidateDiff(ctx, base, head); err != nil {
+		t.Fatalf("ValidateDiff: %v", err)
+	}
+
+	many := make([]string, 12)
+	for i := range many {
+		many[i] = strings.Repeat("d", 62) + string([]byte{'0' + byte(i/10), '0' + byte(i%10)})
+	}
+	missing, err := r.missingCommits(ctx, append([]string{base, head}, many...))
+	if err != nil || !reflect.DeepEqual(missing, many) {
+		t.Fatalf("missingCommits with 14 64-char revisions = %v, %v", missing, err)
+	}
+}

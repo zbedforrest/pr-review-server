@@ -4,7 +4,7 @@ import { isCancelledError, useQuery, useQueryClient, type Query } from '@tanstac
 import { ApprovalAPIError, approvalRequest, fetchApprovalCapabilities, fetchApprovalProgress, fetchApprovalScan, fetchApprovalScans, fetchApprovalTargets, targetPath } from '@/api/approval';
 import { usePRs } from '@/hooks/usePRs';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
-import { approvalBucket, approvalKey, approvalScope, isApprovalCandidate, reconcileApprovalTarget, safeEvidenceURL } from '@/utils/approval';
+import { approvalBucket, approvalKey, approvalScope, isApprovalCandidate, isFullSHA, reconcileApprovalTarget, safeEvidenceURL } from '@/utils/approval';
 import { subscribeToWebSocketMessages } from '@/utils/websocket';
 import type { PR } from '@/types/pr';
 import { filterAndSortPRs, type PRFilterCriteria } from '@/utils/sectionFilters';
@@ -19,7 +19,7 @@ const time = (value?: string | null) => value ? new Date(value).toLocaleString()
 
 function Citation({ citation, target }: { citation: ApprovalCitation; target: ApprovalTarget }) {
   const evidence = target.snapshot?.evidence?.find(item => item.id === citation.evidence_id);
-  const codeURL = citation.path && citation.revision && /^[a-f0-9]{40}$/i.test(citation.revision)
+  const codeURL = citation.path && citation.revision && isFullSHA(citation.revision)
     ? `https://github.com/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/blob/${citation.revision}/${citation.path.split('/').map(encodeURIComponent).join('/')}#L${citation.start_line}-L${citation.end_line}` : undefined;
   const href = safeEvidenceURL(evidence?.url || codeURL || '');
   return <div className="approval-citation">{href ? <a href={href} target="_blank" rel="noreferrer">{citation.path ? `${citation.path}:${citation.start_line}` : 'Review evidence'}</a> : <span>Evidence reference</span>}<blockquote>{citation.excerpt}</blockquote></div>;

@@ -1152,3 +1152,44 @@ func TestHandleGenerateReview_UpstreamFailureDoesNotEchoTheUpstreamURL(t *testin
 		})
 	}
 }
+
+func TestHandleReactApp_UnknownAPIPathsReturnJSON404(t *testing.T) {
+	server, database := newTestServer(t, "testuser")
+	defer database.Close()
+
+	cases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api"},
+		{http.MethodPost, "/api"},
+		{http.MethodGet, "/api/unknown"},
+		{http.MethodPost, "/api/unknown"},
+		{http.MethodGet, "/api/v1"},
+		{http.MethodGet, "/api/v1/unknown"},
+		{http.MethodPost, "/api/v1/unknown"},
+		{http.MethodDelete, "/api/v1/unknown"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			server.handleReactApp(w, req)
+
+			assert.Equal(t, http.StatusNotFound, w.Code)
+			assert.Contains(t, w.Header().Get("Content-Type"), "application/json")
+			var body v1ErrorEnvelope
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			assert.Equal(t, "not_found", body.Error.Code)
+		})
+	}
+
+	t.Run("SPA route still serves HTML", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api-docs", nil)
+		server.handleReactApp(w, req)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		assert.Contains(t, w.Header().Get("Content-Type"), "text/html")
+	})
+}

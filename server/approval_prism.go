@@ -13,12 +13,12 @@ import (
 
 	"pr-review-server/db"
 	"pr-review-server/gcs"
+	"pr-review-server/github"
 	"pr-review-server/pkg/approval"
 	"pr-review-server/pkg/reviewer/payload"
 )
 
 var approvalArtifactID = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-var approvalArtifactSHA = regexp.MustCompile(`^[a-f0-9]{40}$`)
 
 func approvalBodyDigest(body string) string {
 	digest := sha256.Sum256([]byte(body))
@@ -171,7 +171,7 @@ func (s *Server) collectApprovalPRism(ctx context.Context, target approval.Targe
 }
 
 func approvalRunIdentity(run db.ReviewRun, target approval.Target) bool {
-	return approvalArtifactID.MatchString(run.RunID) && approvalArtifactSHA.MatchString(run.CommitSHA) && strings.EqualFold(run.RepoOwner, target.Owner) && strings.EqualFold(run.RepoName, target.Repo) && run.PRNumber == target.Number
+	return approvalArtifactID.MatchString(run.RunID) && github.IsLowerFullSHA(run.CommitSHA) && strings.EqualFold(run.RepoOwner, target.Owner) && strings.EqualFold(run.RepoName, target.Repo) && run.PRNumber == target.Number
 }
 
 type approvalSidecarRead struct {

@@ -532,7 +532,7 @@ func (b *caseBuilder) replies() {
 	sort.SliceStable(b.c.Expect.Replies, func(i, j int) bool { return b.c.Expect.Replies[i].At.Before(b.c.Expect.Replies[j].At) })
 }
 
-var shaRe = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
+var shaRe = regexp.MustCompile(`\b[0-9a-f]{7,64}\b`)
 
 // fixTime is when the fix a reply claims landed: the commit it names when
 // the dump has it, else the reply itself.
