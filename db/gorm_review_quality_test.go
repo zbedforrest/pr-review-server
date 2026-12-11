@@ -49,3 +49,28 @@ func TestRecordServiceRevision_KeepsFirstBoot(t *testing.T) {
 	require.Len(t, got.Releases, 1)
 	assert.Equal(t, "svc-00002", got.Releases[0].Revision)
 }
+
+func TestReviewQualitySince_BucketsByUTCDay(t *testing.T) {
+	db := newTestDB(t)
+	defer db.Close()
+	west := time.FixedZone("west", -8*3600)
+	late := time.Date(2026, 3, 2, 20, 0, 0, 0, west)
+	require.NoError(t, db.SaveCommentGrades([]CommentGradeModel{
+		{Ref: "f:1", RepoOwner: "acme", RepoName: "example", PRNumber: 1, Kind: "inline", Grade: "GOOD", PostedAt: late, GradedAt: late},
+	}))
+
+	got, err := db.ReviewQualitySince(late.Add(-time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, []ReviewQualityDay{{Date: "2026-03-03", Kind: "inline", Good: 1}}, got.Days)
+}
+
+func TestEnsureCommentGradePostedAtIndex_RestoresMissingIndex(t *testing.T) {
+	db := newTestDB(t)
+	defer db.Close()
+	require.NoError(t, db.db.Exec("DROP INDEX idx_comment_grades_posted_at").Error)
+	require.False(t, db.db.Migrator().HasIndex(&CommentGradeModel{}, "idx_comment_grades_posted_at"))
+
+	require.NoError(t, db.ensureCommentGradePostedAtIndex())
+	require.NoError(t, db.ensureCommentGradePostedAtIndex())
+	assert.True(t, db.db.Migrator().HasIndex(&CommentGradeModel{}, "idx_comment_grades_posted_at"))
+}

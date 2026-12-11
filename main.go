@@ -161,7 +161,6 @@ func start(cfg *config.Config) {
 		log.Printf("SQLite database initialized at %s", cfg.DBPath)
 	}
 	defer database.Close()
-	recordServiceRevision(database, os.Getenv("K_REVISION"), time.Now())
 
 	// Initialize GitHub client
 	var ghClient *github.Client
@@ -262,6 +261,8 @@ func start(cfg *config.Config) {
 		os.Exit(0)
 	}()
 
+	recordServiceRevision(database, os.Getenv("K_REVISION"), time.Now())
+
 	// Start server (blocking)
 	if err := srv.Start(); err != nil {
 		log.Fatalf("Server failed: %v", err)
@@ -295,7 +296,8 @@ type serviceRevisionRecorder interface {
 	RecordServiceRevision(revision string, at time.Time) error
 }
 
-// recordServiceRevision notes the first boot of a deployed revision. Local
+// recordServiceRevision notes when a deployed revision first reached the point
+// of serving, so a boot that dies during setup leaves no release marker. Local
 // runs carry no revision name and record nothing.
 func recordServiceRevision(database db.Database, revision string, at time.Time) {
 	rec, ok := database.(serviceRevisionRecorder)

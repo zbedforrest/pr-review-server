@@ -1,13 +1,12 @@
 package db
 
 import (
-	"sort"
 	"time"
 
 	"gorm.io/gorm/clause"
 )
 
-// ServiceRevisionModel records when a deployed revision first booted, so
+// ServiceRevisionModel records when a deployed revision first started serving, so
 // charts over time can mark releases.
 type ServiceRevisionModel struct {
 	ID          uint      `gorm:"primaryKey;autoIncrement"`
@@ -21,7 +20,7 @@ type ReviewQualityDay struct {
 	Date string `json:"date"`
 	Kind string `json:"kind"`
 	Good int    `json:"good"`
-	OK   int    `json:"ok"`
+	OK   int    `json:"ok" gorm:"column:ok"`
 	Bad  int    `json:"bad"`
 }
 
@@ -36,7 +35,7 @@ type ReviewQuality struct {
 	Releases []ReviewQualityRelease `json:"releases"`
 }
 
-// RecordServiceRevision keeps the first boot time of a revision.
+// RecordServiceRevision keeps the first time a revision started serving.
 func (g *GormDB) RecordServiceRevision(revision string, at time.Time) error {
 	row := ServiceRevisionModel{Revision: revision, FirstSeenAt: at.UTC()}
 	return g.db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "revision"}}, DoNothing: true}).Create(&row).Error
@@ -46,37 +45,20 @@ func (g *GormDB) RecordServiceRevision(revision string, at time.Time) error {
 // kind, plus the revisions first seen in the same window.
 func (g *GormDB) ReviewQualitySince(since time.Time) (*ReviewQuality, error) {
 	out := &ReviewQuality{Days: []ReviewQualityDay{}, Releases: []ReviewQualityRelease{}}
-	var grades []CommentGradeModel
-	if err := g.db.Select("posted_at", "kind", "grade").Where("posted_at >= ?", since).Find(&grades).Error; err != nil {
+	day := "date(posted_at)"
+	if g.db.Dialector.Name() == "postgres" {
+		day = "to_char(posted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')"
+	}
+	if err := g.db.Model(&CommentGradeModel{}).
+		Select(day+" AS date, kind, "+
+			"SUM(CASE WHEN grade = 'GOOD' THEN 1 ELSE 0 END) AS good, "+
+			"SUM(CASE WHEN grade = 'OK' THEN 1 ELSE 0 END) AS ok, "+
+			"SUM(CASE WHEN grade = 'BAD' THEN 1 ELSE 0 END) AS bad").
+		Where("posted_at >= ?", since).
+		Group(day + ", kind").Order(day + ", kind").
+		Scan(&out.Days).Error; err != nil {
 		return nil, err
 	}
-	type key struct{ date, kind string }
-	byKey := map[key]*ReviewQualityDay{}
-	for _, r := range grades {
-		k := key{r.PostedAt.UTC().Format("2006-01-02"), r.Kind}
-		d := byKey[k]
-		if d == nil {
-			d = &ReviewQualityDay{Date: k.date, Kind: k.kind}
-			byKey[k] = d
-		}
-		switch r.Grade {
-		case "GOOD":
-			d.Good++
-		case "OK":
-			d.OK++
-		case "BAD":
-			d.Bad++
-		}
-	}
-	for _, d := range byKey {
-		out.Days = append(out.Days, *d)
-	}
-	sort.Slice(out.Days, func(i, j int) bool {
-		if out.Days[i].Date != out.Days[j].Date {
-			return out.Days[i].Date < out.Days[j].Date
-		}
-		return out.Days[i].Kind < out.Days[j].Kind
-	})
 	var revs []ServiceRevisionModel
 	if err := g.db.Where("first_seen_at >= ?", since).Order("first_seen_at").Find(&revs).Error; err != nil {
 		return nil, err

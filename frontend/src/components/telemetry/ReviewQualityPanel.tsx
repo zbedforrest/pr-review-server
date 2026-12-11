@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useReviewQuality } from '@/hooks/useReviewQuality';
 import { dayToMs, weeklyBuckets, type QualityBucket } from './reviewQualityBuckets';
 import './ReviewQualityPanel.scss';
@@ -14,7 +14,8 @@ const KINDS = [
   { label: 'Summary', kind: 'summary_note' },
   { label: 'Replies', kind: 'reply' },
 ];
-const W = 720;
+const DEFAULT_W = 720;
+const MIN_W = 480;
 const H = 260;
 const PAD = { left: 40, right: 64, top: 22, bottom: 28 };
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -30,6 +31,16 @@ export function ReviewQualityPanel() {
   const [kind, setKind] = useState('all');
   const [hovered, setHovered] = useState<number | null>(null);
   const { data, isLoading, isError, dataUpdatedAt } = useReviewQuality(days);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [W, setW] = useState(DEFAULT_W);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => setW(Math.max(MIN_W, Math.floor(entry.contentRect.width))));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isError]);
 
   if (isError) return null;
 
@@ -52,7 +63,7 @@ export function ReviewQualityPanel() {
   const releases = (data?.releases ?? []).filter((r) => Date.parse(r.first_seen_at) >= start);
 
   return (
-    <div className="review-quality">
+    <div className="review-quality" ref={rootRef}>
       <div className="review-quality__header">
         <h3>Comment quality</h3>
         <div className="review-quality__controls">
@@ -171,6 +182,24 @@ export function ReviewQualityPanel() {
               </tbody>
             </table>
           </details>
+
+          {releases.length > 0 && (
+            <details className="review-quality__table">
+              <summary>Releases ({releases.length})</summary>
+              <table>
+                <thead>
+                  <tr><th>Revision</th><th>First live (UTC)</th></tr>
+                </thead>
+                <tbody>
+                  {[...releases].reverse().map((r) => (
+                    <tr key={r.revision}>
+                      <td>{r.revision}</td><td>{r.first_seen_at.slice(0, 16).replace('T', ' ')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
+          )}
 
           <p className="review-quality__note">
             Each posted comment is graded once a day by a model, so read the trend more than any single week.
