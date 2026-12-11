@@ -1949,6 +1949,18 @@ func (m *MockDatabase) ListReviewStageAttempts(runID string) ([]db.ReviewStageAt
 	return attempts, nil
 }
 
+func (m *MockDatabase) UpdatePRReviewRunJSONForRun(owner, repo string, prNumber int, runID, reviewRunJSON string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := prDBKey(owner, repo, prNumber)
+	pr, ok := m.PRs[key]
+	if !ok || pr == nil || pr.ReviewRunID != runID {
+		return false, nil
+	}
+	pr.ReviewRunJSON = reviewRunJSON
+	return true, nil
+}
+
 func (m *MockDatabase) Close() error {
 	return nil
 }
