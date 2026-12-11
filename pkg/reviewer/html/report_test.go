@@ -672,6 +672,54 @@ func TestRenderMarkdown(t *testing.T) {
 		assert.Contains(t, out, "<code>&lt;div&gt;</code>")
 		assert.NotContains(t, out, "<div>")
 	})
+
+	t.Run("slugs heading ids like GitHub", func(t *testing.T) {
+		md := strings.Join([]string{
+			"## Getting Started",
+			"## What's New? (v1.2.3)",
+			"## Foo & Bar",
+			"## snake_case_name",
+			"## kebab-case-name",
+			"## API: GET /users/:id",
+			"## Inline `code_span` & **bold**",
+			"## स्थापना",
+			"## Cafe\u0301",
+			"## ![icon](icon.png) Overview",
+			"## Setup",
+			"### Setup",
+			"#### Setup",
+		}, "\n\n")
+		out := string(renderMarkdown(md))
+		for _, want := range []string{
+			`<h2 id="getting-started">`,
+			`<h2 id="whats-new-v123">`,
+			`<h2 id="foo--bar">`,
+			`<h2 id="snake_case_name">`,
+			`<h2 id="kebab-case-name">`,
+			`<h2 id="api-get-usersid">`,
+			`<h2 id="inline-code_span--bold">`,
+			`<h2 id="स्थापना">`,
+			`<h2 id="cafe` + "\u0301" + `">`,
+			`<h2 id="overview">`,
+			`<h2 id="setup">`,
+			`<h3 id="setup-1">`,
+			`<h4 id="setup-2">`,
+		} {
+			assert.Contains(t, out, want)
+		}
+	})
+}
+
+func TestGenerateReport_DescriptionHeadingAnchorsMatchGitHubSlugs(t *testing.T) {
+	report, err := GenerateReportFrom(ReportInput{
+		PRBody: "See [Foo & Bar](#foo--bar) and [second](#setup-1).\n\n## Foo & Bar\n\n## Setup\n\n## Setup\n",
+	})
+	assert.NoError(t, err)
+	assert.Contains(t, report, `href="#foo--bar"`)
+	assert.Contains(t, report, `<h2 id="foo--bar">Foo &amp; Bar</h2>`)
+	assert.Contains(t, report, `href="#setup-1"`)
+	assert.Contains(t, report, `<h2 id="setup">Setup</h2>`)
+	assert.Contains(t, report, `<h2 id="setup-1">Setup</h2>`)
 }
 
 func TestRenderMarkdownInline(t *testing.T) {

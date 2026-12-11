@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gomarkdown/markdown"
+	"github.com/gomarkdown/markdown/ast"
 	mdhtml "github.com/gomarkdown/markdown/html"
 	"github.com/gomarkdown/markdown/parser"
 	"github.com/microcosm-cc/bluemonday"
@@ -28,19 +29,83 @@ var templateFS embed.FS
 // mdSanitizer strips dangerous HTML (script tags, event handlers, etc.) from
 // rendered Markdown so that untrusted input (PR descriptions, AI review text)
 // cannot inject script into the review page.
-var mdSanitizer = bluemonday.UGCPolicy()
+var mdSanitizer = func() *bluemonday.Policy {
+	p := bluemonday.UGCPolicy()
+	p.AllowAttrs("id").Matching(regexp.MustCompile(`^[\p{L}\p{N}\p{M}_-]+$`)).OnElements("h1", "h2", "h3", "h4", "h5", "h6")
+	return p
+}()
 
 // MathJax is left out so a dollar sign in prose stays a dollar sign.
-const mdExtensions = (parser.CommonExtensions | parser.AutoHeadingIDs) &^ parser.MathJax
+const mdExtensions = parser.CommonExtensions &^ parser.MathJax
 
 // renderMarkdown converts Markdown to HTML and sanitizes the result. Use this
 // for genuine Markdown fields. Do NOT use it for code or diff text: that is
 // not Markdown and must be passed through html.EscapeString instead.
 func renderMarkdown(s string) template.HTML {
 	// Flags 0 keeps Smartypants off, so fractions, dashes and quotes stay as written.
+	doc := markdown.Parse([]byte(s), parser.NewWithExtensions(mdExtensions))
+	assignGitHubHeadingIDs(doc)
 	renderer := mdhtml.NewRenderer(mdhtml.RendererOptions{Flags: 0})
-	unsafe := markdown.ToHTML([]byte(s), parser.NewWithExtensions(mdExtensions), renderer)
+	unsafe := markdown.Render(doc, renderer)
 	return template.HTML(mdSanitizer.SanitizeBytes(unsafe))
+}
+
+func assignGitHubHeadingIDs(doc ast.Node) {
+	taken := map[string]bool{}
+	ast.WalkFunc(doc, func(node ast.Node, entering bool) ast.WalkStatus {
+		h, ok := node.(*ast.Heading)
+		if !ok || !entering {
+			return ast.GoToNext
+		}
+		base := h.HeadingID
+		if base == "" {
+			base = githubHeadingSlug(headingText(h))
+		}
+		if base == "" {
+			return ast.GoToNext
+		}
+		id := base
+		for n := 1; taken[id]; n++ {
+			id = fmt.Sprintf("%s-%d", base, n)
+		}
+		taken[id] = true
+		h.HeadingID = id
+		return ast.GoToNext
+	})
+}
+
+func headingText(h *ast.Heading) string {
+	var b strings.Builder
+	ast.WalkFunc(h, func(node ast.Node, entering bool) ast.WalkStatus {
+		if !entering {
+			return ast.GoToNext
+		}
+		switch n := node.(type) {
+		case *ast.Image:
+			return ast.SkipChildren
+		case *ast.Text:
+			b.WriteString(html.UnescapeString(string(n.Literal)))
+		case *ast.Code:
+			b.Write(n.Literal)
+		}
+		return ast.GoToNext
+	})
+	return b.String()
+}
+
+func githubHeadingSlug(text string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(text) {
+		switch {
+		case r == '-' || r == '_':
+			b.WriteRune(r)
+		case unicode.IsSpace(r):
+			b.WriteByte('-')
+		case unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r):
+			b.WriteRune(unicode.ToLower(r))
+		}
+	}
+	return b.String()
 }
 
 // renderMarkdownInline renders s for a title or an inline slot: a lone
