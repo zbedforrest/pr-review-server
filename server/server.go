@@ -242,6 +242,7 @@ type StatusSnapshot struct {
 	RecentCompletions       []RecentCompletion `json:"recent_completions"`
 	MissingMetadataCount    int                `json:"missing_metadata_count"`
 	Timestamp               int64              `json:"timestamp"`
+	PollingEnabled          bool               `json:"polling_enabled"`
 	SecondsUntilNextPoll    *int               `json:"seconds_until_next_poll"`
 	NextPollAtUnix          *int64             `json:"next_poll_at_unix"`
 	RateLimit               StatusRateLimit    `json:"rate_limit"`
@@ -1287,6 +1288,7 @@ func (s *Server) buildStatusSnapshot(ctx context.Context) (*StatusSnapshot, erro
 		RecentCompletions:       recentCompletions,
 		MissingMetadataCount:    missingMetadataCount,
 		Timestamp:               now.Unix(),
+		PollingEnabled:          s.cfg == nil || !s.cfg.DisablePolling,
 		SecondsUntilNextPoll:    secondsUntilNextPoll,
 		NextPollAtUnix:          nextPollAtUnix,
 		RateLimit:               rateLimit,
