@@ -300,7 +300,10 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 	}
 	sameHeadRepublish := r.HeadSHA != "" && strings.EqualFold(lastPublished, r.HeadSHA)
 	isRetryNew := func(row *db.PublishedFinding) bool {
-		return row != nil && r.HeadSHA != "" && strings.EqualFold(row.ReviewedSHA, r.HeadSHA) && !sameHeadRepublish
+		return row != nil && row.State == db.PublishedStateOpen && r.HeadSHA != "" &&
+			strings.EqualFold(row.ReviewedSHA, r.HeadSHA) &&
+			strings.EqualFold(row.LastSeenSHA, r.HeadSHA) &&
+			!sameHeadRepublish
 	}
 	var d roundDiff
 	for id := range shown {

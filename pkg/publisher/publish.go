@@ -527,13 +527,13 @@ func (p *Publisher) RefreshSummary(ctx context.Context, r Round) error {
 	if err != nil {
 		return fmt.Errorf("read summary comment: %w", err)
 	}
-	found, current, shownFixed := false, "", 0
+	found, current := false, ""
+	var priorDiff roundDiff
+	hasPriorDiff := false
 	for _, c := range existing {
 		if c.ID == summaryRow.CommentID {
 			found, current = true, c.Body
-			if d, ok := parseSinceLastReview(c.Body); ok {
-				shownFixed = d.Fixed
-			}
+			priorDiff, hasPriorDiff = parseSinceLastReview(c.Body)
 		}
 	}
 	if !found {
@@ -552,12 +552,15 @@ func (p *Publisher) RefreshSummary(ctx context.Context, r Round) error {
 		}
 	}
 	d := r.ledgerTransitions()
+	if hasPriorDiff && d.New+d.StillOpen == len(r.currentFindings()) && priorDiff.New+priorDiff.StillOpen == d.New+d.StillOpen {
+		d.New, d.StillOpen = priorDiff.New, priorDiff.StillOpen
+	}
 	r.fixedRows = fixedInRound(r.Previous, r.RoundNumber)
 	d.Fixed = len(r.fixedRows)
 	if d.Fixed == 0 {
 		// Rows fixed before fixed rows recorded their round (and legacy
 		// resolved rows) cannot be named; keep the count the summary showed.
-		d.Fixed = shownFixed
+		d.Fixed = priorDiff.Fixed
 	}
 	r.transitions = &d
 	body := RenderSummary(r, Selection{})

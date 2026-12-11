@@ -308,3 +308,86 @@ func TestReconcileSummaryDiff_LogsWarningOnMismatch(t *testing.T) {
 		t.Fatalf("expected [PUBLISH] WARN log on count correction, got %q", logs.String())
 	}
 }
+
+func TestPublish_ForcePushBackToEarlierHeadCountsOpenAsStillOpen(t *testing.T) {
+	gh, ledger := newFakeGitHub(), newFakeLedger()
+	publishRound(t, gh, ledger, ledgerRoundOne())
+	publishRound(t, gh, ledger, secondRound(ledgerRoundOne(), "sha-2"))
+
+	rep := publishRound(t, gh, ledger, secondRound(ledgerRoundOne(), "sha-round-1"))
+	summary := gh.issueEdits[501]
+	if !strings.Contains(summary, "**Since last review:** 0 new · 3 still open · 0 fixed") {
+		t.Fatalf("force-push back to prior head mislabeled open findings as new:\n%s", summary)
+	}
+	if rep.StillOpen != 3 {
+		t.Fatalf("rep.StillOpen = %d, want 3", rep.StillOpen)
+	}
+}
+
+func TestPublishLegacy_KeepsFoldedStillOpenCountWithoutWarn(t *testing.T) {
+	var logs bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	gh, ledger := newFakeGitHub(), newFakeLedger()
+	pol := testPolicy()
+	pol.LegacyLedger = true
+	p := &Publisher{GH: gh, Ledger: ledger, Policy: pol}
+
+	if _, err := p.Publish(context.Background(), ledgerRoundOne()); err != nil {
+		t.Fatal(err)
+	}
+
+	r2 := secondRound(ledgerRoundOne(), "sha-2")
+	r2.Findings = []payload.Finding{
+		f("sum", "unknown", "SUMMARY", 0, "Narrative."),
+		f(c1ID, "critical", "a.go", 10, "Critical thing."),
+		f(m1ID, "low", "b.go", 20, "Medium thing."),
+		f(m2ID, "medium", "a.go", 99, "Medium outside hunk."),
+	}
+	rep, err := p.Publish(context.Background(), r2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := gh.issueEdits[501]
+	if !strings.Contains(summary, "**Since last review:** 0 new · 3 still open · 0 fixed") {
+		t.Fatalf("legacy summary dropped folded still-open finding:\n%s", summary)
+	}
+	if rep.StillOpen != 3 {
+		t.Fatalf("rep.StillOpen = %d, want 3", rep.StillOpen)
+	}
+	if strings.Contains(logs.String(), "[PUBLISH] WARN:") {
+		t.Fatalf("unexpected WARN log for legacy folded finding: %q", logs.String())
+	}
+}
+
+func TestRefreshSummary_SameHeadRepublishKeepsStillOpenSplit(t *testing.T) {
+	gh, ledger := newFakeGitHub(), newFakeLedger()
+	pol := testPolicy()
+	pol.RepublishSameCommit = true
+	p := &Publisher{GH: gh, Ledger: ledger, Policy: pol}
+
+	if _, err := p.Publish(context.Background(), ledgerRoundOne()); err != nil {
+		t.Fatal(err)
+	}
+	r2 := secondRound(ledgerRoundOne(), "sha-round-1")
+	if _, err := p.Publish(context.Background(), r2); err != nil {
+		t.Fatal(err)
+	}
+	posted := gh.issueEdits[501]
+	if !strings.Contains(posted, "**Since last review:** 0 new · 3 still open · 0 fixed") {
+		t.Fatalf("same-head republish summary:\n%s", posted)
+	}
+	gh.existingIssueComments = []IssueComment{{ID: 501, Body: posted}}
+	delete(gh.issueEdits, 501)
+
+	refresh := r2
+	refresh.RoundNumber, refresh.HeadSHA, refresh.Previous = 0, "", nil
+	if err := p.RefreshSummary(context.Background(), refresh); err != nil {
+		t.Fatal(err)
+	}
+	if body, edited := gh.issueEdits[501]; edited {
+		t.Fatalf("refresh flipped same-head republish split:\n%s", body)
+	}
+}

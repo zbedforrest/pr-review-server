@@ -488,7 +488,7 @@ func reconcileSummaryDiff(r Round, shown []payload.Finding, d roundDiff) roundDi
 		d.New, d.StillOpen = 0, 0
 		for _, f := range shown {
 			row, known := prior[f.ID]
-			if !known || terminalState(row.State) || (r.HeadSHA != "" && strings.EqualFold(row.ReviewedSHA, r.HeadSHA) && !sameHeadRepublish) {
+			if !known || terminalState(row.State) || (row.State == db.PublishedStateOpen && r.HeadSHA != "" && strings.EqualFold(row.ReviewedSHA, r.HeadSHA) && strings.EqualFold(row.LastSeenSHA, r.HeadSHA) && !sameHeadRepublish) {
 				d.New++
 			} else {
 				d.StillOpen++
@@ -532,7 +532,10 @@ func renderSummary(r Round, sel Selection) (string, roundDiff) {
 	if r.RoundNumber > 1 {
 		d = r.diff()
 		if r.transitions != nil {
-			d = reconcileSummaryDiff(r, shown, *r.transitions)
+			d = *r.transitions
+			if r.held == nil {
+				d = reconcileSummaryDiff(r, shown, d)
+			}
 		}
 		fmt.Fprintf(&b, sinceLastReviewFormat, d.New, d.StillOpen, d.Fixed)
 		// Folded notes have no ledger rows, so the three counts never see
