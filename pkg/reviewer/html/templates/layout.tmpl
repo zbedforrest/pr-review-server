@@ -408,6 +408,14 @@
         }
 
         function focusCommentFromHash(behavior) {
+            let fragment = location.hash.slice(1);
+            try { fragment = decodeURIComponent(fragment); } catch (e) { /* keep the raw fragment */ }
+            const target = fragment ? document.getElementById(fragment) : null;
+            const descriptionFold = target && target.closest('details.pr-description-fold');
+            if (descriptionFold) {
+                descriptionFold.open = true;
+                target.scrollIntoView({ behavior: behavior, block: 'start' });
+            }
             if (location.hash === '#held-back') {
                 highlightComment(-1);
                 openHeldIndex(behavior);
