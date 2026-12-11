@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -71,4 +74,26 @@ func TestBuildStatusSnapshot_IncludesCurrentStatusAndAbsoluteTimes(t *testing.T)
 	assert.Equal(t, 1, snapshot.RecentCompletions[0].Number)
 	assert.Equal(t, "owner/repo", snapshot.RecentCompletions[0].Repo)
 	assert.NotEmpty(t, snapshot.RecentCompletions[0].ReviewedAt)
+}
+
+func TestHandleStatus_ReportsPollingEnabled(t *testing.T) {
+	server, database := newTestServer(t, "status-user")
+	defer database.Close()
+
+	fetchStatusJSON := func() map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+		server.handleStatus(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+		return payload
+	}
+
+	assert.Equal(t, true, fetchStatusJSON()["polling_enabled"])
+
+	server.cfg.DisablePolling = true
+	assert.Equal(t, false, fetchStatusJSON()["polling_enabled"])
 }
