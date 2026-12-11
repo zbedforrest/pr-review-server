@@ -193,6 +193,10 @@ type CompletedReviewPathLookup interface {
 	GetCompletedPRByReviewPath(reviewPath string) (*PR, error)
 }
 
+type ReviewRunProjectionModelsUpdater interface {
+	UpdatePRReviewRunJSONForRun(owner, repo string, prNumber int, runID, reviewRunJSON string) (bool, error)
+}
+
 // ReviewStageAttempt records one actual provider invocation. Parallel
 // first-pass draws use InvocationNumber; provider retries use AttemptNumber.
 type ReviewStageAttempt struct {

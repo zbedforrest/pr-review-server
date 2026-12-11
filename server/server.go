@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -238,7 +239,7 @@ type StatusSnapshot struct {
 	RecentCompletions       []RecentCompletion `json:"recent_completions"`
 	MissingMetadataCount    int                `json:"missing_metadata_count"`
 	Timestamp               int64              `json:"timestamp"`
-	SecondsUntilNextPoll    int                `json:"seconds_until_next_poll"`
+	SecondsUntilNextPoll    *int               `json:"seconds_until_next_poll"`
 	NextPollAtUnix          *int64             `json:"next_poll_at_unix"`
 	RateLimit               StatusRateLimit    `json:"rate_limit"`
 	Webhook                 StatusWebhook      `json:"webhook"`
@@ -1110,33 +1111,41 @@ func (s *Server) buildStatusSnapshot(ctx context.Context) (*StatusSnapshot, erro
 
 	var reviewerRunning bool
 	var reviewerDuration time.Duration
-	var secondsUntilNextPoll int
+	var secondsUntilNextPoll *int
 	var reviewerStartedAtUnix *int64
 	var nextPollAtUnix *int64
 	if s.poller != nil {
 		reviewerRunning, reviewerDuration = s.poller.GetReviewerStatus()
-		secondsUntilNextPoll = s.poller.GetSecondsUntilNextPoll()
 		if reviewerRunning && reviewerDuration > 0 {
 			startedAt := now.Add(-reviewerDuration).Unix()
 			reviewerStartedAtUnix = &startedAt
 		}
-		if secondsUntilNextPoll > 0 {
-			nextPollAt := now.Add(time.Duration(secondsUntilNextPoll) * time.Second).Unix()
-			nextPollAtUnix = &nextPollAt
+		if !s.cfg.DisablePolling {
+			secs := s.poller.GetSecondsUntilNextPoll()
+			secondsUntilNextPoll = &secs
+			if secs > 0 {
+				nextPollAt := now.Add(time.Duration(secs) * time.Second).Unix()
+				nextPollAtUnix = &nextPollAt
+			}
 		}
 	}
 
-	recentCompletions := make([]RecentCompletion, 0, 3)
-	completedCount := 0
-	for i := len(prs) - 1; i >= 0 && completedCount < 3; i-- {
-		if prs[i].Status == "completed" && prs[i].LastReviewedAt != nil {
-			recentCompletions = append(recentCompletions, RecentCompletion{
-				Number:     prs[i].PRNumber,
-				Repo:       fmt.Sprintf("%s/%s", prs[i].RepoOwner, prs[i].RepoName),
-				ReviewedAt: prs[i].LastReviewedAt.Format(time.RFC3339),
-			})
-			completedCount++
+	completedPRs := make([]db.PR, 0, len(prs))
+	for _, pr := range prs {
+		if pr.Status == "completed" && pr.LastReviewedAt != nil {
+			completedPRs = append(completedPRs, pr)
 		}
+	}
+	sortPRsByMostRecentAttempt(completedPRs)
+
+	recentCompletions := make([]RecentCompletion, 0, 3)
+	for i := 0; i < len(completedPRs) && i < 3; i++ {
+		pr := completedPRs[i]
+		recentCompletions = append(recentCompletions, RecentCompletion{
+			Number:     pr.PRNumber,
+			Repo:       fmt.Sprintf("%s/%s", pr.RepoOwner, pr.RepoName),
+			ReviewedAt: pr.LastReviewedAt.Format(time.RFC3339),
+		})
 	}
 
 	missingMetadataCount := 0
@@ -1265,6 +1274,16 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(response) // nolint:errcheck
 }
 
+func sortPRsByMostRecentAttempt(prs []db.PR) {
+	sort.SliceStable(prs, func(i, j int) bool {
+		a, b := prs[i].LastReviewedAt, prs[j].LastReviewedAt
+		if a == nil || b == nil {
+			return a != nil
+		}
+		return a.After(*b)
+	})
+}
+
 func (s *Server) handleReviewerHealth(w http.ResponseWriter, r *http.Request) {
 	// Prevent caching of API responses
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
@@ -1278,24 +1297,13 @@ func (s *Server) handleReviewerHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Look at MOST RECENT attempts only (last 2-3 completed PRs)
-	// If the most recent attempts failed, reviewer is unhealthy RIGHT NOW
-	recentAttempts := []string{} // Track recent statuses
+	attemptedPRs := make([]db.PR, 0, len(prs))
 	totalErrors := 0
 	totalSuccess := 0
 	totalAttempted := 0
-
-	// Collect last 3 completed/error PRs (most recent first)
-	for i := len(prs) - 1; i >= 0 && len(recentAttempts) < 3; i-- {
-		pr := prs[i]
-		if pr.Status == "completed" || pr.Status == "error" {
-			recentAttempts = append(recentAttempts, pr.Status)
-		}
-	}
-
-	// Also count totals across all PRs for stats
 	for _, pr := range prs {
 		if pr.Status == "completed" || pr.Status == "error" {
+			attemptedPRs = append(attemptedPRs, pr)
 			totalAttempted++
 			if pr.Status == "error" {
 				totalErrors++
@@ -1303,6 +1311,12 @@ func (s *Server) handleReviewerHealth(w http.ResponseWriter, r *http.Request) {
 				totalSuccess++
 			}
 		}
+	}
+	sortPRsByMostRecentAttempt(attemptedPRs)
+
+	recentAttempts := make([]string, 0, 3)
+	for i := 0; i < len(attemptedPRs) && i < 3; i++ {
+		recentAttempts = append(recentAttempts, attemptedPRs[i].Status)
 	}
 
 	// Determine health status based on MOST RECENT attempts
