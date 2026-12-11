@@ -2,13 +2,18 @@ package poller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"math"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"pr-review-server/db"
 	"pr-review-server/github"
 	"pr-review-server/pkg/publisher"
+	"pr-review-server/pkg/reviewer/payload"
+	"pr-review-server/pkg/reviewer/runconfig"
 	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/pkg/reviewer/types"
 	"pr-review-server/pkg/rewrite"
@@ -139,4 +144,102 @@ func TestRewriteIncludesLowsTheGateEndorsesForInlineOnlyWithTheSwitch(t *testing
 			t.Errorf("switch %v: report %+v, LOW rewritten %v", on, rep, lowRewritten)
 		}
 	}
+}
+
+func TestRewriteRecordsStageAttemptSyncAndShadow(t *testing.T) {
+	t.Run("sync", func(t *testing.T) {
+		f := newRewriteFixture(t, gateModeOn, nil)
+		now := time.Now().UTC()
+		lease := now.Add(time.Hour)
+		mockDB := f.p.db.(*MockDatabase)
+		if err := mockDB.CreateReviewRun(&db.ReviewRun{
+			RunID: "run1", RepoOwner: "acme", RepoName: "example", PRNumber: 7, CommitSHA: "abcdef1234567890",
+			TriggerSource: "poller", Profile: runconfig.ProfileLite, Status: db.ReviewRunStatusRunning,
+			RequestedConfigJSON: "{}", EffectiveConfigJSON: "{}", ConfigSourcesJSON: "{}",
+			ExecutionAttempt: 1, LeaseHolder: "holder-1", LeaseExpiresAt: &lease, AcceptedAt: now, QueuedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		f.exec.ExecutionAttempt = 1
+		f.exec.Holder = "holder-1"
+
+		rep := f.run()
+		if rep.Status != "applied" {
+			t.Fatalf("report = %+v", rep)
+		}
+		attempts, err := mockDB.ListReviewStageAttempts("run1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(attempts) != 1 || attempts[0].Stage != "rewrite" || attempts[0].Status != "completed" || math.Abs(attempts[0].CostUSD-0.02) > 1e-9 {
+			t.Fatalf("attempts = %+v", attempts)
+		}
+		models := f.exec.providerModelUses()
+		if len(models) != 1 || models[0].Stage != "rewrite" || math.Abs(models[0].CostUSD-0.02) > 1e-9 {
+			t.Fatalf("providerModelUses = %+v", models)
+		}
+	})
+
+	t.Run("shadow updates run models after completion", func(t *testing.T) {
+		f := newRewriteFixture(t, gateModeShadow, nil)
+		f.exec.Job.PR.Owner, f.exec.Job.PR.Repo = "acme", "example"
+		now := time.Now().UTC()
+		completedAt := now
+		mockDB := f.p.db.(*MockDatabase)
+		baseModels := `[{"stage":"agent","provider":"openrouter","requested_model":"m1","cost_usd":0.10}]`
+		if err := mockDB.CreateReviewRun(&db.ReviewRun{
+			RunID: "run1", RepoOwner: "acme", RepoName: "example", PRNumber: 7, CommitSHA: "abcdef1234567890",
+			TriggerSource: "poller", Profile: runconfig.ProfileLite, Status: db.ReviewRunStatusCompleted,
+			RequestedConfigJSON: "{}", EffectiveConfigJSON: "{}", ConfigSourcesJSON: "{}",
+			ActualModelsJSON: baseModels,
+			ExecutionAttempt: 1, AcceptedAt: now, QueuedAt: now, CompletedAt: &completedAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := mockDB.UpsertPR(&db.PR{
+			RepoOwner: "acme", RepoName: "example", PRNumber: 7, Title: "t", Author: "alice", Status: "completed",
+			ReviewRunID: "run1", ReviewRunJSON: `{"run_id":"run1","models":` + baseModels + `}`,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		f.exec.ExecutionAttempt = 1
+
+		if rep := f.run(); rep.Status != "pending" {
+			t.Fatalf("report = %+v", rep)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for (f.calls.Load() == 0 || len(rewriteBackground) > 0) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		attempts, err := mockDB.ListReviewStageAttempts("run1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(attempts) != 1 || attempts[0].Stage != "rewrite" || math.Abs(attempts[0].CostUSD-0.02) > 1e-9 {
+			t.Fatalf("attempts = %+v", attempts)
+		}
+		run, err := mockDB.GetReviewRun("run1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var runModels []payload.ModelUse
+		if err := json.Unmarshal([]byte(run.ActualModelsJSON), &runModels); err != nil {
+			t.Fatalf("unmarshal ActualModelsJSON: %v", err)
+		}
+		if len(runModels) != 2 || runModels[1].Stage != "rewrite" || math.Abs(runModels[1].CostUSD-0.02) > 1e-9 {
+			t.Fatalf("run models = %+v", runModels)
+		}
+		pr, err := mockDB.GetPR("acme", "example", 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var prInfo payload.ReviewRunInfo
+		if err := json.Unmarshal([]byte(pr.ReviewRunJSON), &prInfo); err != nil {
+			t.Fatalf("unmarshal ReviewRunJSON: %v", err)
+		}
+		if len(prInfo.Models) != 2 || prInfo.Models[1].Stage != "rewrite" || math.Abs(prInfo.Models[1].CostUSD-0.02) > 1e-9 {
+			t.Fatalf("pr models = %+v", prInfo.Models)
+		}
+	})
 }

@@ -3,6 +3,7 @@ package ensemble
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -162,9 +163,10 @@ type MergeResult struct {
 	Clusters int `json:"clusters"`
 	// Method is "author" when the model wrote the merge, "deterministic"
 	// when it was not configured or failed.
-	Method    string   `json:"method"`
-	AuthorErr string   `json:"author_error,omitempty"`
-	Call      llm.Call `json:"author_call"`
+	Method         string   `json:"method"`
+	AuthorErr      string   `json:"author_error,omitempty"`
+	AuthorTimedOut bool     `json:"-"`
+	Call           llm.Call `json:"author_call"`
 }
 
 // Merge merges the runs' findings: cluster, author (if given), then guard.
@@ -178,6 +180,7 @@ func Merge(ctx context.Context, runs [][]types.LineComment, author *LLMAuthor, o
 		out.Call = call
 		if err != nil {
 			out.AuthorErr = err.Error()
+			out.AuthorTimedOut = errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)
 		} else {
 			draft, out.Method = d, "author"
 		}
