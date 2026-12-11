@@ -89,4 +89,15 @@ describe('deriveStatusTimes', () => {
 
     expect(derived.reviewerDurationSeconds).toBe(10);
   });
+
+  it('returns null nextPollSeconds when polling is disabled', () => {
+    const status = makeStatus({
+      next_poll_at_unix: null,
+      seconds_until_next_poll: null,
+    });
+
+    const derived = deriveStatusTimes(status, 5_000, 0);
+
+    expect(derived.nextPollSeconds).toBeNull();
+  });
 });

@@ -108,7 +108,7 @@ func (p *Poller) runEnsembleStage(ctx context.Context, execution *reviewExecutio
 	pr := execution.Job.PR
 	ens := execution.Job.Config.Effective.Ensemble
 	started := time.Now()
-	review, report, err := p.runEnsembleAgents(ctx, ens, base, pr.Owner, pr.Repo, result.BaseRef, pr.Number, pr.CommitSHA)
+	review, report, err := p.runEnsembleAgentsForExecution(ctx, execution, ens, base, pr.Owner, pr.Repo, result.BaseRef, pr.Number, pr.CommitSHA)
 	defer func() { execution.Ensemble = &report }()
 	if errors.Is(err, errEnsembleTooFewValid) {
 		report.StopReason, report.Fallback = "fallback", ens.FallbackProfile
@@ -117,6 +117,7 @@ func (p *Poller) runEnsembleStage(ctx context.Context, execution *reviewExecutio
 		if ferr != nil {
 			return nil, fmt.Errorf("ensemble fallback: %w", ferr)
 		}
+		fallback.Invocation = report.Launched + 1
 		out, runErr := runFallbackAgent(ctx, fallback, p.agentSpawner, pr.Owner, pr.Repo, result.BaseRef, pr.Number, pr.CommitSHA, result.Comments)
 		if runErr == nil {
 			out.CostUSD += report.TotalCostUSD
@@ -223,6 +224,10 @@ func (p *Poller) ensembleFallbackConfig(run runconfig.Snapshot, base service.Age
 }
 
 func (p *Poller) runEnsembleAgents(ctx context.Context, ens *runconfig.Ensemble, base service.AgentConfig, owner, repo, baseRef string, number int, sha string) (*service.AgentReview, EnsembleReport, error) {
+	return p.runEnsembleAgentsForExecution(ctx, nil, ens, base, owner, repo, baseRef, number, sha)
+}
+
+func (p *Poller) runEnsembleAgentsForExecution(ctx context.Context, execution *reviewExecution, ens *runconfig.Ensemble, base service.AgentConfig, owner, repo, baseRef string, number int, sha string) (*service.AgentReview, EnsembleReport, error) {
 	start := time.Now()
 	// One read-only worktree serves every run (the OpenRouter agents run in
 	// a read-only sandbox). If it cannot be made, each run clones its own.
@@ -330,35 +335,78 @@ wait:
 	for i, o := range valid {
 		runs[i] = o.review.Comments
 	}
-	merge, model := p.mergeEnsemble(ctx, ens, runs)
+	merge, model, mergeCost := p.mergeEnsemble(ctx, execution, ens, runs)
 	report.Merge, report.MergeModel = merge, model
-	report.TotalCostUSD += merge.Call.CostUSD
+	report.TotalCostUSD += mergeCost
 	return ensembleReview(valid, merge, report, time.Since(start)), report, nil
 }
 
 // mergeEnsemble merges with the configured model, then the fallback model,
-// then deterministically; it returns the result and the model that wrote it.
-func (p *Poller) mergeEnsemble(ctx context.Context, ens *runconfig.Ensemble, runs [][]types.LineComment) (ensemble.MergeResult, string) {
+// then deterministically; it returns the result, the model that wrote it, and
+// the combined cost of all author calls attempted.
+func (p *Poller) mergeEnsemble(ctx context.Context, execution *reviewExecution, ens *runconfig.Ensemble, runs [][]types.LineComment) (ensemble.MergeResult, string, float64) {
 	opts := ensemble.Options{}
 	if runconfig.LiteHygieneEnabled() {
 		opts.MinSupportCritical = ens.MinSupportCritical
 	}
 	if p.cfg.OpenRouterAPIKey == "" {
-		return ensemble.Merge(ctx, runs, nil, opts), "deterministic"
+		return ensemble.Merge(ctx, runs, nil, opts), "deterministic", 0
 	}
 	var last ensemble.MergeResult
+	totalCost := 0.0
+	attempt := 0
 	for _, m := range []string{ens.MergeModel, ensembleFallbackMergeModel} {
 		if m == "" {
 			continue
 		}
+		attempt++
+		started := time.Now().UTC()
 		client := llm.NewOpenRouterClient(p.cfg.OpenRouterAPIKey, p.cfg.OpenRouterBaseURL, m, false)
 		last = ensemble.Merge(ctx, runs, &ensemble.LLMAuthor{Client: client, Model: m}, opts)
+		completed := time.Now().UTC()
+		totalCost += last.Call.CostUSD
+		if last.Method == "author" || last.AuthorErr != "" {
+			p.recordAuxStageAttempt(execution, true, ensembleMergeAttemptEvent(m, attempt, last, started, completed, last.AuthorTimedOut || isWallClockTimeout(ctx, nil)))
+		}
 		if last.Method == "author" || last.AuthorErr == "" {
-			return last, m
+			return last, m, totalCost
 		}
 		log.Printf("[ENSEMBLE] merge author %s failed: %s", m, last.AuthorErr)
 	}
-	return last, "deterministic"
+	return last, "deterministic", totalCost
+}
+
+func ensembleMergeAttemptEvent(model string, attemptNumber int, res ensemble.MergeResult, started, completed time.Time, timedOut bool) service.ProviderAttemptEvent {
+	requested := res.Call.RequestedModel
+	if requested == "" {
+		requested = model
+	}
+	durationMS := res.Call.Latency.Milliseconds()
+	if durationMS <= 0 {
+		durationMS = completed.Sub(started).Milliseconds()
+	}
+	event := service.ProviderAttemptEvent{
+		Stage: "ensemble_merge", InvocationNumber: 1, AttemptNumber: attemptNumber,
+		Provider: "openrouter", Backend: "openrouter_api",
+		RequestedModel: requested, ResolvedModel: requested,
+		PrimaryServedModel: res.Call.ServedModel,
+		InputTokens:        int64(res.Call.PromptTokens), OutputTokens: int64(res.Call.CompletionTokens),
+		TotalTokens: int64(res.Call.PromptTokens + res.Call.CompletionTokens),
+		CostUSD:     res.Call.CostUSD,
+		StartedAt:   &started, CompletedAt: &completed, DurationMS: durationMS,
+		Status: "completed", StopReason: "completed", MatcherVersion: "v1",
+	}
+	if res.AuthorErr != "" {
+		event.Status = "failed"
+		event.StopReason = "error"
+		event.ErrorCode = "ensemble_merge_failed"
+		event.ErrorSummary = res.AuthorErr
+		if timedOut {
+			event.StopReason = "wall_clock_timeout"
+			event.ErrorCode = "deadline_exceeded"
+		}
+	}
+	return event
 }
 
 // ensembleReview presents the merge as one agent's output. Run-level fields

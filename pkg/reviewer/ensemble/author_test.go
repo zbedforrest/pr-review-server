@@ -69,3 +69,13 @@ func TestMergeWithoutAnAuthorIsDeterministic(t *testing.T) {
 		t.Fatalf("got %+v", res)
 	}
 }
+
+func TestMergeMarksAuthorTimeout(t *testing.T) {
+	res := Merge(context.Background(), twoRuns(), &LLMAuthor{
+		Client: &fakeCompleter{err: context.DeadlineExceeded},
+		Model:  "test-model",
+	}, Options{})
+	if res.Method != "deterministic" || res.AuthorErr == "" || !res.AuthorTimedOut {
+		t.Fatalf("got method=%q err=%q timedOut=%v", res.Method, res.AuthorErr, res.AuthorTimedOut)
+	}
+}
