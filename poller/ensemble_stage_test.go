@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -318,6 +319,62 @@ func TestEnsembleFallbackRunsUnderTheRequestedWallClock(t *testing.T) {
 	}
 	if fallback.MaxTurns != 3 {
 		t.Errorf("fallback max turns %d, want the requested 3", fallback.MaxTurns)
+	}
+}
+
+func TestRunEnsembleStageFallbackFailurePreservesFinderCause(t *testing.T) {
+	cases := []struct {
+		name      string
+		runErr    error
+		wantCode  string
+		wantStage string
+	}{
+		{
+			name:      "fallback wall clock timeout",
+			runErr:    fmt.Errorf("agent: %w (8m0s)", service.ErrAgentWallClockTimeout),
+			wantCode:  "fallback_timeout",
+			wantStage: "fallback",
+		},
+		{
+			name:      "fallback generic error",
+			runErr:    errors.New("agent crashed"),
+			wantCode:  "fallback_failed",
+			wantStage: "fallback",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			origAgent := runEnsembleAgent
+			origFallback := runFallbackAgent
+			origCheckout := prepareEnsembleCheckout
+			runEnsembleAgent = func(_ context.Context, _ service.AgentConfig, _ service.Spawner, _, _, _ string, _ int, _ string, _ []types.LineComment) (*service.AgentReview, error) {
+				return nil, errors.New("finder failed")
+			}
+			runFallbackAgent = func(_ context.Context, _ service.AgentConfig, _ service.Spawner, _, _, _ string, _ int, _ string, _ []types.LineComment) (*service.AgentReview, error) {
+				return nil, tc.runErr
+			}
+			prepareEnsembleCheckout = func(_ context.Context, _ service.AgentConfig, _, _, _ string, _ int, _ string) (string, func() error, error) {
+				return t.TempDir(), func() error { return nil }, nil
+			}
+			t.Cleanup(func() {
+				runEnsembleAgent = origAgent
+				runFallbackAgent = origFallback
+				prepareEnsembleCheckout = origCheckout
+			})
+
+			p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
+			execution := &reviewExecution{Job: liteReviewJob(t, "run-51000000000000000000000000000018", runconfig.ProfileLite)}
+			base := p.agentConfigForExecution(execution, "tok")
+			_, err := p.runEnsembleStage(context.Background(), execution, base, &service.ReviewResult{})
+			if err == nil {
+				t.Fatal("expected fallback error")
+			}
+			code, stage := classifyReviewFailure(err, "agent")
+			if code != tc.wantCode || stage != tc.wantStage {
+				t.Fatalf("classifyReviewFailure(%v) = (%q, %q), want (%q, %q)", err, code, stage, tc.wantCode, tc.wantStage)
+			}
+		})
 	}
 }
 
