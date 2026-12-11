@@ -492,7 +492,7 @@ func (p *Poller) executableAvailable(name string) bool {
 
 // loadBugMemory loads the optional pattern library at startup. Fail-open by
 // design: a missing env is feature-off with an info log; a set-but-broken
-// source is an error log and feature-off — never a failed boot or review.
+// source is an error or warning log and feature-off - never a failed boot or review.
 // Benchmark arms that REQUIRE memory verify the startup log line instead.
 func (p *Poller) loadBugMemory() {
 	var data []byte
@@ -506,7 +506,11 @@ func (p *Poller) loadBugMemory() {
 			return
 		}
 		data = b
-	case p.cfg.BugMemoryObject != "" && p.gcsClient != nil:
+	case p.cfg.BugMemoryObject != "":
+		if p.gcsClient == nil || p.gcsClient.BucketName() == "" {
+			log.Printf("[BUGMEM] WARN: BUG_MEMORY_OBJECT=%q configured without GCS bucket - bug memory OFF", p.cfg.BugMemoryObject)
+			return
+		}
 		src = "gs://" + p.gcsClient.BucketName() + "/" + p.cfg.BugMemoryObject
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -1561,6 +1565,9 @@ func (p *Poller) GetPollingInterval() time.Duration {
 
 // GetSecondsUntilNextPoll calculates accurate countdown based on ticker timing
 func (p *Poller) GetSecondsUntilNextPoll() int {
+	if p.cfg.DisablePolling {
+		return 0
+	}
 	p.pollTimeMutex.RLock()
 	tickerStart := p.tickerStartTime
 	p.pollTimeMutex.RUnlock()
