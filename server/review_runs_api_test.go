@@ -273,6 +273,95 @@ func TestCreateReviewRunPersistsResolvedConfigAndIdempotency(t *testing.T) {
 	assert.Contains(t, conflictRecorder.Body.String(), "idempotency_key_reused")
 }
 
+func TestCreateReviewRunIdempotencyHashIncludesPublish(t *testing.T) {
+	headSHA := "0123456789abcdef0123456789abcdef01234567"
+	s, _, apiPoller, userID := newReviewAPIServer(t, githubPRResponse(headSHA))
+
+	bodyTrue := `{"target":{"owner":"acme","repo":"example","pull_request":42},"publish":true}`
+	req1 := addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(bodyTrue)), *userID)
+	req1.Header.Set("Idempotency-Key", "publish-check-1")
+	w1 := httptest.NewRecorder()
+	s.handleReviewRuns(w1, req1)
+	require.Equal(t, http.StatusAccepted, w1.Code, w1.Body.String())
+	require.Len(t, apiPoller.jobs, 1)
+
+	bodyOmitted := `{"target":{"owner":"acme","repo":"example","pull_request":42}}`
+	reqReplay := addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(bodyOmitted)), *userID)
+	reqReplay.Header.Set("Idempotency-Key", "publish-check-1")
+	wReplay := httptest.NewRecorder()
+	s.handleReviewRuns(wReplay, reqReplay)
+	assert.Equal(t, http.StatusAccepted, wReplay.Code, wReplay.Body.String())
+	assert.Equal(t, "true", wReplay.Header().Get("Idempotency-Replayed"))
+
+	bodyFalse := `{"target":{"owner":"acme","repo":"example","pull_request":42},"publish":false}`
+	reqConflict := addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(bodyFalse)), *userID)
+	reqConflict.Header.Set("Idempotency-Key", "publish-check-1")
+	wConflict := httptest.NewRecorder()
+	s.handleReviewRuns(wConflict, reqConflict)
+	assert.Equal(t, http.StatusConflict, wConflict.Code, wConflict.Body.String())
+	assert.Contains(t, wConflict.Body.String(), "idempotency_key_reused")
+	assert.Len(t, apiPoller.jobs, 1)
+}
+
+func TestCreateReviewRunIdempotencyReplaysLegacyV1Hash(t *testing.T) {
+	headSHA := "0123456789abcdef0123456789abcdef01234567"
+	s, database, apiPoller, userID := newReviewAPIServer(t, githubPRResponse(headSHA))
+
+	legacyBody, err := json.Marshal(struct {
+		Version int                   `json:"version"`
+		Target  createReviewRunTarget `json:"target"`
+		Config  runconfig.Overrides   `json:"config"`
+	}{
+		Version: 1,
+		Target:  createReviewRunTarget{Owner: "acme", Repo: "example", PullRequest: 42},
+	})
+	require.NoError(t, err)
+	legacyHash := sha256Hex(string(legacyBody))
+
+	now := time.Now().UTC()
+	effectiveJSON, err := json.Marshal(apiPoller.defaults)
+	require.NoError(t, err)
+	require.NoError(t, database.CreateReviewRun(&db.ReviewRun{
+		RunID:               "run-00000000000000000000000000000042",
+		RepoOwner:           "acme",
+		RepoName:            "example",
+		PRNumber:            42,
+		CommitSHA:           headSHA,
+		RequestedByUserID:   userID,
+		TriggerSource:       "api_v1",
+		Status:              db.ReviewRunStatusQueued,
+		RequestedConfigJSON: "{}",
+		EffectiveConfigJSON: string(effectiveJSON),
+		ConfigSourcesJSON:   "{}",
+		ConfigHash:          "hash",
+		ConfigSchemaVersion: 1,
+		Profile:             "full",
+		AcceptedAt:          now,
+		QueuedAt:            now,
+		IdempotencyScope:    "user:" + strconv.Itoa(*userID),
+		IdempotencyKeyHash:  sha256Hex("legacy-v1-key"),
+		RequestHash:         legacyHash,
+	}))
+
+	retryReq := addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(`{"target":{"owner":"acme","repo":"example","pull_request":42}}`)), *userID)
+	retryReq.Header.Set("Idempotency-Key", "legacy-v1-key")
+	retryRec := httptest.NewRecorder()
+	s.handleReviewRuns(retryRec, retryReq)
+	require.Equal(t, http.StatusAccepted, retryRec.Code, retryRec.Body.String())
+	assert.Equal(t, "true", retryRec.Header().Get("Idempotency-Replayed"))
+	var replayed reviewRunResponse
+	require.NoError(t, json.Unmarshal(retryRec.Body.Bytes(), &replayed))
+	assert.Equal(t, "run-00000000000000000000000000000042", replayed.RunID)
+	assert.Empty(t, apiPoller.jobs)
+
+	diffReq := addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(`{"target":{"owner":"acme","repo":"example","pull_request":99}}`)), *userID)
+	diffReq.Header.Set("Idempotency-Key", "legacy-v1-key")
+	diffRec := httptest.NewRecorder()
+	s.handleReviewRuns(diffRec, diffReq)
+	assert.Equal(t, http.StatusConflict, diffRec.Code, diffRec.Body.String())
+	assert.Contains(t, diffRec.Body.String(), "idempotency_key_reused")
+}
+
 func TestCreateReviewRunStrictInputAndRejectedRequestsHaveNoPRSideEffects(t *testing.T) {
 	headSHA := "0123456789abcdef0123456789abcdef01234567"
 	s, database, apiPoller, userID := newReviewAPIServer(t, githubPRResponse(headSHA))

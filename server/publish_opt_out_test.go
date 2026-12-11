@@ -24,6 +24,15 @@ type publishRecordingPoller struct {
 	immediatePublish []bool
 }
 
+func (p *publishRecordingPoller) PrepareReviewJob(pr github.PullRequest, _ runconfig.Overrides, force bool, triggerSource string, requestedByUserID *int) (poller.ReviewJob, error) {
+	return poller.ReviewJob{PR: pr, Force: force, TriggerSource: triggerSource, RequestedByUserID: requestedByUserID}, nil
+}
+
+func (p *publishRecordingPoller) ProcessReviewJob(_ context.Context, job poller.ReviewJob) error {
+	p.immediatePublish = append(p.immediatePublish, !job.SkipPublish)
+	return nil
+}
+
 func (p *publishRecordingPoller) ProcessReviewImmediate(_ context.Context, _, _ string, _ int, _, _, _ string, _ *time.Time, _ bool, _ bool, publish bool) {
 	p.immediatePublish = append(p.immediatePublish, publish)
 }
