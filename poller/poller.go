@@ -110,7 +110,9 @@ type Poller struct {
 	ghClient         GitHubClient
 	ghClientConcrete *github.Client // Concrete client for reviewer service (which uses a different interface)
 	gcsClient        *gcs.Client
-	alerts           *alerts.Slack             // nil = failures are only logged
+	alerts           *alerts.Slack // nil = failures are only logged
+	finderHealthOnce sync.Once
+	finderHealth     *finderHealthTracker
 	bugMemory        *service.BugMemoryLibrary // nil = feature off
 	storage          ReviewStorage             // Optional: for testing. If nil, uses gcsClient/local storage
 	reviewGenerator  ReviewGenerator           // Optional: for testing. If nil, uses real reviewer service
@@ -423,12 +425,18 @@ func New(cfg *config.Config, database db.Database, ghClient *github.Client, gcsC
 	verify.DemoteMediumNotWorth = cfg.VerifyDemoteMedium
 	verify.HoldStatedIntentNotes = cfg.VerifyHoldStatedIntent
 	p := &Poller{
-		cfg:               cfg,
-		db:                database,
-		ghClient:          ghClient,
-		ghClientConcrete:  ghClient,
-		gcsClient:         gcsClient,
-		alerts:            alerts.NewSlack(os.Getenv(alerts.WebhookEnv)),
+		cfg:              cfg,
+		db:               database,
+		ghClient:         ghClient,
+		ghClientConcrete: ghClient,
+		gcsClient:        gcsClient,
+		alerts:           alerts.NewSlack(os.Getenv(alerts.WebhookEnv)),
+		finderHealth: newFinderHealthTracker(
+			cfg.EnsembleFinderAlertFloor,
+			cfg.EnsembleFinderAlertMinSamples,
+			time.Duration(cfg.EnsembleFinderAlertWindowMinutes)*time.Minute,
+			time.Duration(cfg.EnsembleFinderAlertCooldownMinutes)*time.Minute,
+		),
 		legacyLedger:      publisher.LegacyLedgerFromEnv(),
 		threadsOff:        !publisher.ThreadResolutionFromEnv(),
 		externalOff:       !publisher.ExternalReconcileFromEnv(),

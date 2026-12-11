@@ -84,6 +84,7 @@ type EnsembleReport struct {
 type ensembleOutcome struct {
 	invocation int
 	relaunch   bool
+	invoked    bool
 	review     *service.AgentReview
 	err        error
 	started    time.Time
@@ -110,6 +111,7 @@ func (p *Poller) runEnsembleStage(ctx context.Context, execution *reviewExecutio
 	started := time.Now()
 	review, report, err := p.runEnsembleAgentsForExecution(ctx, execution, ens, base, pr.Owner, pr.Repo, result.BaseRef, pr.Number, pr.CommitSHA)
 	defer func() { execution.Ensemble = &report }()
+	p.recordEnsembleFinderOutcomes(report.Runs, base.Model)
 	if errors.Is(err, errEnsembleTooFewValid) {
 		report.StopReason, report.Fallback = "fallback", ens.FallbackProfile
 		logEnsembleReport(pr.Owner, pr.Repo, pr.Number, report)
@@ -258,11 +260,17 @@ func (p *Poller) runEnsembleAgentsForExecution(ctx context.Context, execution *r
 				select {
 				case p.ensembleSlots <- struct{}{}:
 					defer func() { <-p.ensembleSlots }()
+					// select can pick a free slot even when the context is already done
+					if err := runCtx.Err(); err != nil {
+						o.err = err
+						return
+					}
 				case <-runCtx.Done():
 					o.err = runCtx.Err()
 					return
 				}
 			}
+			o.invoked = true
 			cfg := base
 			cfg.Invocation = invocation
 			o.review, o.err = runEnsembleAgent(runCtx, cfg, p.agentSpawner, owner, repo, baseRef, number, sha, nil)
@@ -310,10 +318,14 @@ wait:
 		}
 	}
 	report.QuorumMS = time.Since(start).Milliseconds()
+	parentDeadline := report.StopReason != "quorum" && report.StopReason != "straggler_cutoff" &&
+		(errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(context.Cause(ctx), errReviewRunBudgetExceeded))
 	cancelled := map[int]bool{}
 	for inv, cancel := range cancels {
 		if !containsInvocation(all, inv) {
-			cancelled[inv] = true
+			if !parentDeadline {
+				cancelled[inv] = true
+			}
 			cancel()
 		}
 	}
@@ -324,14 +336,14 @@ wait:
 		valid = valid[:ens.Quorum]
 	}
 	if len(valid) < ens.MinValid {
-		report.Runs, report.TotalCostUSD = ensembleRuns(all, nil, cancelled)
+		report.Runs, report.TotalCostUSD = ensembleRuns(all, nil, cancelled, parentDeadline)
 		if ctx.Err() != nil {
 			return nil, report, ctx.Err()
 		}
 		return nil, report, errEnsembleTooFewValid
 	}
 	report.Merged = len(valid)
-	report.Runs, report.TotalCostUSD = ensembleRuns(all, valid, cancelled)
+	report.Runs, report.TotalCostUSD = ensembleRuns(all, valid, cancelled, parentDeadline)
 	runs := make([][]types.LineComment, len(valid))
 	for i, o := range valid {
 		runs[i] = o.review.Comments
@@ -461,7 +473,7 @@ func drainEnsemble(results <-chan ensembleOutcome, all []ensembleOutcome, pendin
 // the quorum ("valid_unmerged"), unparseable ("parse_fallback"), stopped by
 // the ensemble ("cancelled", whatever error the cancellation surfaced as),
 // or "failed".
-func ensembleRuns(all, merged []ensembleOutcome, cancelled map[int]bool) ([]EnsembleRun, float64) {
+func ensembleRuns(all, merged []ensembleOutcome, cancelled map[int]bool, parentDeadline bool) ([]EnsembleRun, float64) {
 	var runs []EnsembleRun
 	total := 0.0
 	for _, o := range all {
@@ -473,7 +485,7 @@ func ensembleRuns(all, merged []ensembleOutcome, cancelled map[int]bool) ([]Ense
 			r.Status = "parse_fallback"
 		case o.err == nil && o.review != nil:
 			r.Status = "valid_unmerged"
-		case cancelled[o.invocation] || errors.Is(o.err, context.Canceled):
+		case !o.invoked || cancelled[o.invocation] || (!parentDeadline && errors.Is(o.err, context.Canceled)):
 			r.Status = "cancelled"
 		default:
 			r.Status, r.Error = "failed", errString(o.err)
