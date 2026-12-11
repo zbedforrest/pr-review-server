@@ -178,6 +178,8 @@ type finderHealthTracker struct {
 	lastAlert  time.Time
 }
 
+const finderAlertRetryAfter = time.Minute
+
 func newFinderHealthTracker(floor float64, minSamples int, window, cooldown time.Duration) *finderHealthTracker {
 	if minSamples <= 0 {
 		minSamples = defaultFinderAlertMinSamples
@@ -247,10 +249,11 @@ func (t *finderHealthTracker) record(runs []EnsembleRun) (alert bool, okCount, t
 	return true, okCount, total, rate, now
 }
 
-func (t *finderHealthTracker) clearAlert(at time.Time) {
+// deferRetry lets a failed alert post be retried after finderAlertRetryAfter instead of the full cooldown.
+func (t *finderHealthTracker) deferRetry(at time.Time) {
 	t.mu.Lock()
-	if t.lastAlert.Equal(at) {
-		t.lastAlert = time.Time{}
+	if t.lastAlert.Equal(at) && t.cooldown > finderAlertRetryAfter {
+		t.lastAlert = at.Add(finderAlertRetryAfter - t.cooldown)
 	}
 	t.mu.Unlock()
 }
@@ -304,7 +307,7 @@ func (p *Poller) recordEnsembleFinderOutcomes(runs []EnsembleRun, model string) 
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if _, postErr := alertsClient.Post(ctx, key, text); postErr != nil {
-			tracker.clearAlert(at)
+			tracker.deferRetry(at)
 			log.Printf("[ALERT] finder success rate: %v", postErr)
 		}
 	}()

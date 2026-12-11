@@ -554,12 +554,17 @@ func TestFinderHealthAlertRetriesAfterWebhookFailure(t *testing.T) {
 	require.Eventually(t, func() bool {
 		tracker.mu.Lock()
 		defer tracker.mu.Unlock()
-		return calls.Load() == 1 && tracker.lastAlert.IsZero()
+		return calls.Load() == 1 && tracker.lastAlert.Equal(now.Add(finderAlertRetryAfter-time.Hour))
 	}, 2*time.Second, 10*time.Millisecond)
 
-	now = now.Add(time.Second)
+	now = now.Add(30 * time.Second)
 	p.recordEnsembleFinderOutcomes([]EnsembleRun{{Status: "failed"}}, "")
-	require.Eventually(t, func() bool { return calls.Load() == 2 }, 2*time.Second, 10*time.Millisecond, "failed webhook post must clear cooldown so next review retries")
+	time.Sleep(50 * time.Millisecond)
+	require.EqualValues(t, 1, calls.Load(), "a failed post must not be retried on every review")
+
+	now = now.Add(31 * time.Second)
+	p.recordEnsembleFinderOutcomes([]EnsembleRun{{Status: "failed"}}, "")
+	require.Eventually(t, func() bool { return calls.Load() == 2 }, 2*time.Second, 10*time.Millisecond, "a failed post is retried after one minute, not the full cooldown")
 }
 
 func TestEnsembleFinderBudgetTimeoutCountsAsFailureAndAlerts(t *testing.T) {
