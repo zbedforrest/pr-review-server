@@ -185,6 +185,19 @@ func TestReviewTimeoutCoversAFallbackWithARaisedWallClock(t *testing.T) {
 	assert.Equal(t, 2400, AgentBudgetSeconds(runconfig.ProfileLite, 1200))
 }
 
+func TestEnsembleFallbackScalesForThousandLinePRWithoutCeilingClamp(t *testing.T) {
+	p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
+	p.cfg.ReviewMaxWallClockSec = fallbackReviewMaxWallClockSec
+	job := liteReviewJob(t, "run-51000000000000000000000000000017", runconfig.ProfileLite)
+	cfg, err := p.ensembleFallbackConfig(job.Config, p.agentConfigForExecution(&reviewExecution{Job: job}, "tok"))
+	require.NoError(t, err)
+	require.NotNil(t, cfg.SizeWallClock)
+	assert.Zero(t, cfg.SizeWallClock(799))
+	assert.Equal(t, 480*time.Second, cfg.SizeWallClock(1000))
+	assert.Equal(t, 600*time.Second, cfg.SizeWallClock(1500))
+	assert.Equal(t, 900*time.Second, cfg.SizeWallClock(3000))
+}
+
 func TestAgentConfigForExecutionFollowsTheProfile(t *testing.T) {
 	p := newTestPoller(NewMockGitHubClient(), NewMockDatabase())
 	p.bugMemory = &service.BugMemoryLibrary{Version: "v1"}
@@ -214,11 +227,12 @@ func TestAgentConfigForExecutionFollowsTheProfile(t *testing.T) {
 
 	assert.Equal(t, ReviewPipelineMargin+900*time.Second, reviewTimeout(plain.Config.Effective), "the lease covers the largest size budget")
 	assert.Equal(t, 360*time.Second, liteCfg.SizeWallClock(3000), "the size budget is held to the deployment ceiling")
-	assert.Zero(t, liteCfg.SizeWallClock(1499))
+	assert.Zero(t, liteCfg.SizeWallClock(799))
 	p.cfg.ReviewMaxWallClockSec = 900
 	raised := p.agentConfigForExecution(&reviewExecution{Job: plain}, "tok")
 	assert.Equal(t, 900*time.Second, raised.SizeWallClock(3000), "a 900 s ceiling admits the largest tier")
 	assert.Equal(t, 600*time.Second, raised.SizeWallClock(1500))
+	assert.Equal(t, 480*time.Second, raised.SizeWallClock(1000))
 	assert.Equal(t, ReviewPipelineMargin+600*time.Second, reviewTimeout(lite.Config.Effective))
 
 	full := customReviewJob(t, "run-51000000000000000000000000000006")

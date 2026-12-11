@@ -586,6 +586,8 @@ func (m *MockDatabase) SetPRErrorIfNoLiveReview(owner, repo string, prNumber int
 		pr.Status = "error"
 		pr.ErrorMessage = message
 		pr.GeneratingSince = nil
+		pr.ProjectionRunID = ""
+		delete(m.ProjectionRunIDs, key)
 		return true, nil
 	}
 	return false, nil

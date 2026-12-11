@@ -2553,3 +2553,75 @@ func TestLocalReviewAliasPreservesImmutableRunHistory(t *testing.T) {
 		t.Fatalf("localReviewAlias(legacy path) = %q, want %q", got, pr.ReviewHTMLPath)
 	}
 }
+
+func TestFailedReviewRunRecordsSpecificTerminalCodeAndStage(t *testing.T) {
+	cases := []struct {
+		name      string
+		runID     string
+		err       error
+		wantCode  string
+		wantStage string
+	}{
+		{
+			name:      "wall clock timeout",
+			runID:     "run-50000000000000000000000000000010",
+			err:       fmt.Errorf("agent review: agent: %w (6m0s)", service.ErrAgentWallClockTimeout),
+			wantCode:  "wall_clock_timeout",
+			wantStage: "agent",
+		},
+		{
+			name:      "finder failure",
+			runID:     "run-50000000000000000000000000000011",
+			err:       fmt.Errorf("agent review: %w: fallback config invalid", errEnsembleTooFewValid),
+			wantCode:  "finder_failed",
+			wantStage: "fallback",
+		},
+		{
+			name:      "fallback timeout",
+			runID:     "run-50000000000000000000000000000014",
+			err:       fmt.Errorf("agent review: %w: fallback failed: %w (8m0s)", errEnsembleTooFewValid, service.ErrAgentWallClockTimeout),
+			wantCode:  "fallback_timeout",
+			wantStage: "fallback",
+		},
+		{
+			name:      "max turns exceeded",
+			runID:     "run-50000000000000000000000000000012",
+			err:       errors.New("agent review: agent: max-turns limit reached (60)"),
+			wantCode:  "max_turns_exceeded",
+			wantStage: "agent",
+		},
+		{
+			name:      "provider quota exhausted",
+			runID:     "run-50000000000000000000000000000013",
+			err:       errors.New("agent review: agent: CLI reported error in stream: API Error: 400 usage limits reached"),
+			wantCode:  "provider_quota_exhausted",
+			wantStage: "agent",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			database := NewMockDatabase()
+			generator := NewMockReviewGenerator()
+			job := customReviewJob(t, tc.runID)
+			generator.Results["acme/widgets/7"] = struct {
+				Result *ReviewResult
+				Err    error
+			}{Err: tc.err}
+			p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), generator)
+			require.NoError(t, database.UpsertPR(&db.PR{
+				RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+				LastCommitSHA: job.PR.CommitSHA, Status: "generating",
+			}))
+
+			require.NoError(t, p.ProcessReviewJob(context.Background(), job))
+			waitForReviewJob(t, p, job)
+			run, err := database.GetReviewRun(job.RunID)
+			require.NoError(t, err)
+			require.NotNil(t, run)
+			assert.Equal(t, db.ReviewRunStatusFailed, run.Status)
+			assert.Equal(t, tc.wantCode, run.TerminalCode)
+			assert.Equal(t, tc.wantStage, run.FailureStage)
+		})
+	}
+}

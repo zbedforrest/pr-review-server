@@ -137,6 +137,46 @@ describe('PRTableRow review cell', () => {
     expect(screen.queryByText(/Generating/)).toBeNull();
   });
 
+  it('shows the specific failure cause and omits review links when a failed run has a terminal code', () => {
+    renderRow(makePR({
+      status: 'error',
+      review_url: '/reviews/stale.html',
+      failure_code: 'wall_clock_timeout',
+      failure_message: 'the review agent timed out before finishing',
+    }));
+    const reason = screen.getByText('Timed out');
+    expect(reason).toBeTruthy();
+    expect(reason.getAttribute('title')).toContain('the review agent timed out before finishing');
+    expect(reason.getAttribute('title')).toContain('wall_clock_timeout');
+    expect(screen.queryByTestId('review-link-menu')).toBeNull();
+
+    cleanup();
+    renderRow(makePR({
+      status: 'error',
+      failure_code: 'fallback_timeout',
+      failure_message: 'first-pass finders failed and the backup review agent timed out',
+    }));
+    expect(screen.getByText('Fallback timed out')).toBeTruthy();
+
+    cleanup();
+    renderRow(makePR({
+      status: 'error',
+      failure_code: 'lease_abandoned',
+      failure_message: 'the review exceeded its execution budget',
+    }));
+    expect(screen.getByText('Abandoned')).toBeTruthy();
+
+    cleanup();
+    renderRow(makePR({
+      status: 'error',
+      failure_code: 'review_failed',
+      failure_message: 'review generation failed',
+    }));
+    const errBadge = screen.getByText('ERROR');
+    expect(errBadge.getAttribute('title')).toContain('review generation failed');
+    expect(screen.queryByText('review generation failed')).toBeNull();
+  });
+
   it('shows a Generate split button when a PR has no review yet', () => {
     renderRow(makePR({ status: 'pending', review_url: '' }));
     expect(generateButton()).toBeTruthy();

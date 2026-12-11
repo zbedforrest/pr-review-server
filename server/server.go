@@ -185,7 +185,9 @@ type PRResponse struct {
 	PublishedToGitHub bool `json:"published_to_github"`
 	PublishedRounds   int  `json:"published_rounds"`
 	// Populated when Status=="error".
-	ErrorMessage string `json:"error_message,omitempty"`
+	ErrorMessage   string `json:"error_message,omitempty"`
+	FailureCode    string `json:"failure_code,omitempty"`
+	FailureMessage string `json:"failure_message,omitempty"`
 }
 
 func decodeReviewRun(raw, owner, repo string, number int) *payload.ReviewRunInfo {
@@ -466,6 +468,7 @@ func (s *Server) handleGetPRs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	published := s.publishedSummaries()
+	failureRuns := s.failureRunsForPRs(prsWithViews)
 	response := make([]PRResponse, 0, len(prsWithViews))
 	for _, prView := range prsWithViews {
 		dbPR := prView.PR
@@ -527,6 +530,7 @@ func (s *Server) handleGetPRs(w http.ResponseWriter, r *http.Request) {
 			viaTeams = []string{}
 		}
 
+		failureCode, failureMessage := failureCauseForPR(dbPR, failureRuns[dbPR.ProjectionRunID])
 		response = append(response, PRResponse{
 			Owner:             dbPR.RepoOwner,
 			Repo:              dbPR.RepoName,
@@ -567,6 +571,8 @@ func (s *Server) handleGetPRs(w http.ResponseWriter, r *http.Request) {
 			ViaManual:         prView.ViaManual,
 			NeedsAttention:    prView.NeedsAttention,
 			ErrorMessage:      dbPR.ErrorMessage,
+			FailureCode:       failureCode,
+			FailureMessage:    failureMessage,
 		})
 	}
 
@@ -2068,6 +2074,7 @@ func (s *Server) getPRResponseForUser(userID int, owner, repo string, number int
 		viaTeams = []string{}
 	}
 	summaryRow, isPublished := s.publishedSummaryFor(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+	failureCode, failureMessage := s.failureForPR(*pr)
 
 	return &PRResponse{
 		Owner:             pr.RepoOwner,
@@ -2109,7 +2116,71 @@ func (s *Server) getPRResponseForUser(userID int, owner, repo string, number int
 		ViaManual:         viaManual,
 		NeedsAttention:    needsAttention,
 		ErrorMessage:      pr.ErrorMessage,
+		FailureCode:       failureCode,
+		FailureMessage:    failureMessage,
 	}
+}
+
+type reviewRunBatchGetter interface {
+	GetReviewRunsByIDs(runIDs []string) (map[string]*db.ReviewRun, error)
+}
+
+func (s *Server) failureRunsForPRs(prsWithViews []db.PRWithUserView) map[string]*db.ReviewRun {
+	if s.db == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	ids := make([]string, 0)
+	for _, view := range prsWithViews {
+		if view.PR.Status != "error" || view.PR.ProjectionRunID == "" {
+			continue
+		}
+		if _, ok := seen[view.PR.ProjectionRunID]; ok {
+			continue
+		}
+		seen[view.PR.ProjectionRunID] = struct{}{}
+		ids = append(ids, view.PR.ProjectionRunID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if batch, ok := s.db.(reviewRunBatchGetter); ok {
+		runs, err := batch.GetReviewRunsByIDs(ids)
+		if err != nil {
+			log.Printf("[API] failed to batch fetch error runs: %v", err)
+			return nil
+		}
+		return runs
+	}
+	runs := make(map[string]*db.ReviewRun, len(ids))
+	for _, id := range ids {
+		run, err := s.db.GetReviewRun(id)
+		if err == nil && run != nil {
+			runs[id] = run
+		}
+	}
+	return runs
+}
+
+func (s *Server) failureForPR(pr db.PR) (string, string) {
+	if pr.Status != "error" || pr.ProjectionRunID == "" || s.db == nil {
+		return "", ""
+	}
+	run, err := s.db.GetReviewRun(pr.ProjectionRunID)
+	if err != nil {
+		return "", ""
+	}
+	return failureCauseForPR(pr, run)
+}
+
+func failureCauseForPR(pr db.PR, run *db.ReviewRun) (string, string) {
+	if pr.Status != "error" || pr.ProjectionRunID == "" || run == nil {
+		return "", ""
+	}
+	if run.Status != db.ReviewRunStatusFailed && run.Status != db.ReviewRunStatusTimedOut {
+		return "", ""
+	}
+	return run.TerminalCode, publicFailureMessage(run.TerminalCode)
 }
 
 // handleReviewFromGCS serves review HTML files from GCS or local storage

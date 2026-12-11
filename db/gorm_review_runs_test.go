@@ -1567,3 +1567,36 @@ func TestReviewStageAttemptUpsertCoversEveryMutableColumn(t *testing.T) {
 	}
 	assert.Empty(t, mutable, "upsert update list contains unknown columns")
 }
+
+func TestGormDBSetPRErrorIfNoLiveReviewClearsProjectionRunIDAndBatchLookup(t *testing.T) {
+	database := newTestDB(t)
+	defer database.Close()
+
+	now := time.Now().UTC()
+	runA := reviewRunFixture("run-000000000000000000000000000000f1", now)
+	runB := reviewRunFixture("run-000000000000000000000000000000f2", now.Add(time.Second))
+	runB.PRNumber = runA.PRNumber + 1
+	require.NoError(t, database.CreateReviewRun(&runA))
+	require.NoError(t, database.CreateReviewRun(&runB))
+	failed := ReviewRunStatusFailed
+	code := "wall_clock_timeout"
+	require.NoError(t, database.PatchReviewRun(runA.RunID, ReviewRunPatch{Status: &failed, TerminalCode: &code}))
+	require.NoError(t, database.PatchReviewRun(runB.RunID, ReviewRunPatch{Status: &failed, TerminalCode: &code}))
+
+	require.NoError(t, database.SetPRGeneratingForReviewRun(runA.RepoOwner, runA.RepoName, runA.PRNumber, runA.CommitSHA, "Title", "alice", nil, false, runA.RunID))
+	projected, err := database.SetPRErrorIfNoLiveReview(runA.RepoOwner, runA.RepoName, runA.PRNumber, "invalid deployment defaults")
+	require.NoError(t, err)
+	require.True(t, projected)
+
+	pr, err := database.GetPR(runA.RepoOwner, runA.RepoName, runA.PRNumber)
+	require.NoError(t, err)
+	require.NotNil(t, pr)
+	assert.Equal(t, "error", pr.Status)
+	assert.Empty(t, pr.ProjectionRunID)
+
+	runs, err := database.GetReviewRunsByIDs([]string{runA.RunID, runB.RunID})
+	require.NoError(t, err)
+	require.Len(t, runs, 2)
+	assert.Equal(t, "wall_clock_timeout", runs[runA.RunID].TerminalCode)
+	assert.Equal(t, "wall_clock_timeout", runs[runB.RunID].TerminalCode)
+}
