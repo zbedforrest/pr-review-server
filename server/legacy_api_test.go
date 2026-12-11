@@ -351,5 +351,57 @@ func TestHandleGenerateReview_PreservesCompletedSHAWhileQueued(t *testing.T) {
 	require.NotNil(t, pr)
 	assert.Equal(t, "completed", pr.Status)
 	assert.Equal(t, oldSHA, pr.LastCommitSHA)
-	assert.Equal(t, "Updated title", pr.Title)
+}
+
+type afterGetPRDatabase struct {
+	db.Database
+	afterGetPR func()
+}
+
+func (d *afterGetPRDatabase) GetPR(owner, repo string, number int) (*db.PR, error) {
+	pr, err := d.Database.GetPR(owner, repo, number)
+	if d.afterGetPR != nil {
+		hook := d.afterGetPR
+		d.afterGetPR = nil
+		hook()
+	}
+	return pr, err
+}
+
+func TestHandleGenerateReview_LeavesRowToRunThatFinishesMidRequest(t *testing.T) {
+	oldSHA := "1111111111111111111111111111111111111111"
+	newSHA := "2222222222222222222222222222222222222222"
+	mockGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"number":16,"title":"Test PR","state":"open","merged":false,"draft":false,"user":{"login":"alice"},"head":{"sha":"%s"}}`, newSHA)
+	}))
+	defer mockGH.Close()
+
+	server, database := newTestServerWithGH(t, "testuser", gh.NewTestClient(mockGH.URL, "testuser"))
+	defer database.Close()
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: "acme", RepoName: "example", PRNumber: 16,
+		LastCommitSHA: oldSHA, Status: "completed", Title: "Test PR", Author: "alice",
+	}))
+	apiPoller := newReviewAPITestPoller(database)
+	server.SetPoller(apiPoller)
+	server.db = &afterGetPRDatabase{Database: database, afterGetPR: func() {
+		require.Len(t, apiPoller.jobs, 1)
+		runID := apiPoller.jobs[0].RunID
+		require.NoError(t, database.SetPRGeneratingForReviewRun("acme", "example", 16, newSHA, "Test PR", "alice", nil, false, runID))
+		_, err := database.SetPRErrorForReviewRun("acme", "example", 16, runID, "claim failed")
+		require.NoError(t, err)
+	}}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/prs/generate-review", strings.NewReader(`{"owner":"acme","repo":"example","number":16}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	server.handleGenerateReview(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	pr, err := database.GetPR("acme", "example", 16)
+	require.NoError(t, err)
+	require.NotNil(t, pr)
+	assert.Equal(t, "error", pr.Status)
+	assert.Equal(t, newSHA, pr.LastCommitSHA)
 }

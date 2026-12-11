@@ -1024,18 +1024,13 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 		prRow, getPRErr := s.db.GetPR(req.Owner, req.Repo, req.Number)
 		if getPRErr != nil {
 			log.Printf("[API] generate-review: accepted run %s but failed to load PR metadata: %v", admittedRunID, getPRErr)
-		} else {
-			if prRow == nil {
-				prRow = &db.PR{Status: "pending", LastCommitSHA: headSHA}
-			} else if prRow.Status != "completed" {
-				prRow.LastCommitSHA = headSHA
-			}
-			prRow.RepoOwner, prRow.RepoName, prRow.PRNumber = req.Owner, req.Repo, req.Number
-			prRow.Title, prRow.Author, prRow.Draft = title, author, draft
-			if createdAtPtr != nil {
-				prRow.CreatedAt = createdAtPtr
-			}
-			if err := s.db.UpsertPR(prRow); err != nil {
+		} else if prRow == nil {
+			// An existing row is left to the admitted run, which claims it with this head.
+			if err := s.db.UpsertPR(&db.PR{
+				RepoOwner: req.Owner, RepoName: req.Repo, PRNumber: req.Number,
+				LastCommitSHA: headSHA, Status: "pending",
+				Title: title, Author: author, Draft: draft, CreatedAt: createdAtPtr,
+			}); err != nil {
 				log.Printf("[API] generate-review: accepted run %s but failed to persist PR metadata: %v", admittedRunID, err)
 			}
 		}
