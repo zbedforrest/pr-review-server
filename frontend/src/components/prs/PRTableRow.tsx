@@ -255,6 +255,14 @@ export const PRTableRow = memo(function PRTableRow({
                 {PROFILE_LABELS[liteProfile]}
               </span>
             )}
+            {pr.review_run?.carried_from_sha && (
+              <span
+                className="pr-table__unchanged-chip"
+                title={`Diff unchanged since ${pr.review_run.carried_from_sha.slice(0, 7)}; showing earlier review`}
+              >
+                Unchanged
+              </span>
+            )}
           </>
         ) : (
           // No up-to-date review: brand-new PR, or one whose prior review was

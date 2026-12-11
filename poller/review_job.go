@@ -1003,7 +1003,7 @@ func (p *Poller) finishInterruptedReviewExecution(exec *reviewExecution, ctx con
 		log.Printf("[REVIEWER] STALE WORKER: run %s no longer owns its lease; skipping timeout error projection", exec.Job.RunID)
 		return false
 	}
-	projected, err := p.db.SetPRErrorForReviewRun(exec.Job.PR.Owner, exec.Job.PR.Repo, exec.Job.PR.Number, exec.Job.RunID, reviewBudgetExceededMessage)
+	projected, err := p.projectReviewRunError(exec.Job, reviewBudgetExceededMessage)
 	if err != nil {
 		log.Printf("[REVIEWER] WARNING: failed to persist timeout status for PR %d: %v", exec.Job.PR.Number, err)
 	}
@@ -1013,6 +1013,105 @@ func (p *Poller) finishInterruptedReviewExecution(exec *reviewExecution, ctx con
 	}
 	p.broadcastPRUpdate(exec.Job.PR.Owner, exec.Job.PR.Repo, exec.Job.PR.Number)
 	return true
+}
+
+func (p *Poller) projectReviewRunError(job ReviewJob, message string) (bool, error) {
+	restored, found, err := p.restoreCompletedReviewForHead(job)
+	if err != nil {
+		log.Printf("[REVIEWER] WARNING: check earlier completed review for %s/%s#%d@%s: %v",
+			job.PR.Owner, job.PR.Repo, job.PR.Number, shortSHA(job.PR.CommitSHA), err)
+	} else if found {
+		return restored, nil
+	}
+	return p.db.SetPRErrorForReviewRun(job.PR.Owner, job.PR.Repo, job.PR.Number, job.RunID, message)
+}
+
+func (p *Poller) restoreCompletedReviewForHead(job ReviewJob) (bool, bool, error) {
+	pr := job.PR
+	runs, err := p.db.ListReviewRuns(db.ReviewRunFilter{
+		RepoOwner: pr.Owner, RepoName: pr.Repo, PRNumber: pr.Number,
+		CommitSHA: pr.CommitSHA, Status: db.ReviewRunStatusCompleted, Limit: 5,
+	})
+	if err != nil {
+		return false, false, err
+	}
+	var prev *db.ReviewRun
+	for i := range runs {
+		if runs[i].RunID != job.RunID {
+			prev = &runs[i]
+			break
+		}
+	}
+	currentPR, _ := p.db.GetPR(pr.Owner, pr.Repo, pr.Number)
+	if prev != nil {
+		reviewPath := gcs.ReviewFileName(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA)
+		reviewRunJSON := ""
+		if currentPR != nil && currentPR.ReviewRunID == prev.RunID {
+			if currentPR.ReviewHTMLPath != "" {
+				reviewPath = currentPR.ReviewHTMLPath
+			}
+			reviewRunJSON = currentPR.ReviewRunJSON
+		}
+		projected, err := p.db.MarkPRCompletedForReviewRun(
+			pr.Owner, pr.Repo, pr.Number, job.RunID, prev.RunID, prev.CommitSHA, reviewPath,
+			prev.CriticalCount, prev.MediumCount, prev.LowCount, prev.Verdict, prev.ModelFallback, reviewRunJSON,
+		)
+		if err != nil {
+			return false, true, err
+		}
+		if projected {
+			p.restoreMergeConfidenceFromSidecar(job.RunID, pr, pr.CommitSHA)
+		}
+		return projected, true, nil
+	}
+	if currentPR != nil && strings.EqualFold(currentPR.LastCommitSHA, pr.CommitSHA) && currentPR.ReviewHTMLPath != "" {
+		sidecarSHA := ""
+		if currentPR.ReviewHTMLPath == gcs.ReviewFileName(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA) {
+			sidecarSHA = pr.CommitSHA
+		} else if carried := carriedFromSHA(currentPR.ReviewRunJSON); carried != "" &&
+			currentPR.ReviewHTMLPath == gcs.ReviewFileName(pr.Owner, pr.Repo, pr.Number, carried) {
+			sidecarSHA = carried
+		}
+		if sidecarSHA != "" {
+			projected, err := p.db.MarkPRCompletedForReviewRun(
+				pr.Owner, pr.Repo, pr.Number, job.RunID, currentPR.ReviewRunID, pr.CommitSHA, currentPR.ReviewHTMLPath,
+				currentPR.CriticalCount, currentPR.MediumCount, currentPR.LowCount, currentPR.ReviewVerdict, currentPR.ModelFallback, currentPR.ReviewRunJSON,
+			)
+			if err != nil {
+				return false, true, err
+			}
+			if projected {
+				p.restoreMergeConfidenceFromSidecar(job.RunID, pr, sidecarSHA)
+			}
+			return projected, true, nil
+		}
+	}
+	return false, false, nil
+}
+
+func carriedFromSHA(reviewRunJSON string) string {
+	if reviewRunJSON == "" {
+		return ""
+	}
+	var info struct {
+		CarriedFromSHA string `json:"carried_from_sha"`
+	}
+	if err := json.Unmarshal([]byte(reviewRunJSON), &info); err != nil {
+		return ""
+	}
+	return info.CarriedFromSHA
+}
+
+func (p *Poller) restoreMergeConfidenceFromSidecar(projectionRunID string, pr github.PullRequest, sidecarSHA string) {
+	if p.storage == nil && (p.gcsClient == nil || p.gcsClient.BucketName() == "") && p.reviewDir == "" {
+		return
+	}
+	pl, err := p.loadReviewPayload(context.Background(), pr.Owner, pr.Repo, pr.Number, sidecarSHA)
+	if err != nil || pl == nil {
+		return
+	}
+	confidence, scoreErr := p.sidecarConfidence(pr, pl)
+	p.storeMergeConfidence(projectionRunID, pr, confidence, scoreErr)
 }
 
 func (p *Poller) renewReviewExecutionForPublication(exec *reviewExecution) bool {

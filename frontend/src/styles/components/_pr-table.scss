@@ -115,7 +115,8 @@
     &--agent { color: $color-agent-reviewing-text; }
   }
 
-  &__profile-chip {
+  &__profile-chip,
+  &__unchanged-chip {
     display: inline-block;
     margin-left: $spacing-xs;
     padding: 0 6px;

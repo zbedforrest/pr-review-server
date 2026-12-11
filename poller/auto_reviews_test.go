@@ -2,7 +2,10 @@ package poller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -11,6 +14,7 @@ import (
 
 	"pr-review-server/config"
 	"pr-review-server/db"
+	"pr-review-server/gcs"
 	"pr-review-server/github"
 	"pr-review-server/pkg/reviewer/service"
 )
@@ -713,4 +717,169 @@ func TestDebouncedAdmitsAtOnceWhenPollingIsDisabled(t *testing.T) {
 	assert.True(t, p.debounced(intent, now))
 	p.cfg.DisablePolling = true
 	assert.False(t, p.debounced(intent, now), "without a poll nothing would admit the head later")
+}
+
+func TestPushWithUnchangedDiffCarriesEarlierReviewForward(t *testing.T) {
+	f := newAutoReviewFixture(t, true, "*")
+	f.p.cfg.AutoReviewSkipUnchangedDiff = true
+	expectedReport := gcs.ReviewFileName("acme", "example", 7, autoReviewOldHead)
+	expectedSidecar := gcs.ReviewJSONFileName(expectedReport)
+	f.p.reviewDir = t.TempDir()
+	f.storage.SaveSidecarFunc = func(_ context.Context, filename, _ string, content []byte) error {
+		for _, name := range []string{filename, expectedSidecar} {
+			path := filepath.Join(f.p.reviewDir, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(path, content, 0o644); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	head := autoReviewOldHead
+	f.p.prDiffFn = stubDiff(map[string]string{
+		autoReviewOldHead:   diffOne,
+		autoReviewNewHead:   diffOne,
+		autoReviewThirdHead: diffOne,
+	}, &head)
+	require.NoError(t, f.db.UpsertPR(&db.PR{
+		RepoOwner: "acme", RepoName: "example", PRNumber: 7,
+		LastCommitSHA: autoReviewOldHead, Status: "pending", Author: "alice",
+	}))
+
+	require.NoError(t, f.p.HandleWebhookDelivery(context.Background(), readyDelivery("ready_for_review", autoReviewOldHead, false)))
+	waitForDetachedReviews(t, f.p)
+	first := f.intentFor(t, autoReviewOldHead)
+	waitForReviewRunStatus(t, f.db, first.RunID, db.ReviewRunStatusCompleted)
+	require.NoError(t, f.db.SetAutoReviewIntentPublicationByRun(first.RunID, publicationPosted))
+	f.p.settleAutoReviewIntents()
+
+	prBefore, err := f.db.GetPR("acme", "example", 7)
+	require.NoError(t, err)
+	require.Equal(t, "completed", prBefore.Status)
+	require.Equal(t, expectedReport, prBefore.ReviewHTMLPath)
+	require.NotNil(t, prBefore.MergeConfidence)
+	expectedConfidence := *prBefore.MergeConfidence
+
+	head = autoReviewNewHead
+	require.NoError(t, f.p.HandleWebhookDelivery(context.Background(), readyDelivery("synchronize", autoReviewNewHead, false)))
+	waitForDetachedReviews(t, f.p)
+	require.Len(t, f.generator.GenerateReviewCalls, 1)
+
+	prAfterWebhook, err := f.db.GetPR("acme", "example", 7)
+	require.NoError(t, err)
+	assert.Equal(t, "completed", prAfterWebhook.Status)
+	assert.Equal(t, autoReviewNewHead, prAfterWebhook.LastCommitSHA)
+	assert.Equal(t, expectedReport, prAfterWebhook.ReviewHTMLPath)
+	assert.Equal(t, first.RunID, prAfterWebhook.ReviewRunID)
+	require.NotNil(t, prAfterWebhook.MergeConfidence)
+	assert.Equal(t, expectedConfidence, *prAfterWebhook.MergeConfidence)
+	var runInfo map[string]any
+	require.NoError(t, json.Unmarshal([]byte(prAfterWebhook.ReviewRunJSON), &runInfo))
+	assert.Equal(t, autoReviewOldHead, runInfo["carried_from_sha"])
+
+	reset, err := f.db.ResetPRToOutdated("acme", "example", 7, autoReviewNewHead, autoReviewThirdHead)
+	require.NoError(t, err)
+	require.True(t, reset)
+	head = autoReviewThirdHead
+	require.NoError(t, f.p.HandleWebhookDelivery(context.Background(), readyDelivery("synchronize", autoReviewThirdHead, false)))
+	waitForDetachedReviews(t, f.p)
+	require.Len(t, f.generator.GenerateReviewCalls, 1)
+
+	prAfterOutdated, err := f.db.GetPR("acme", "example", 7)
+	require.NoError(t, err)
+	assert.Equal(t, "completed", prAfterOutdated.Status)
+	assert.Equal(t, autoReviewThirdHead, prAfterOutdated.LastCommitSHA)
+	assert.Equal(t, expectedReport, prAfterOutdated.ReviewHTMLPath)
+	assert.Equal(t, first.RunID, prAfterOutdated.ReviewRunID)
+	require.NotNil(t, prAfterOutdated.MergeConfidence)
+	assert.Equal(t, expectedConfidence, *prAfterOutdated.MergeConfidence)
+	runInfo = nil
+	require.NoError(t, json.Unmarshal([]byte(prAfterOutdated.ReviewRunJSON), &runInfo))
+	assert.Equal(t, autoReviewOldHead, runInfo["carried_from_sha"])
+}
+
+func TestUnchangedDiffCarryForwardDoesNotOverwriteDirectReview(t *testing.T) {
+	f := newAutoReviewFixture(t, true, "*")
+	f.p.cfg.AutoReviewSkipUnchangedDiff = true
+	head := autoReviewOldHead
+	f.p.prDiffFn = stubDiff(map[string]string{
+		autoReviewOldHead: diffOne,
+		autoReviewNewHead: diffOne,
+	}, &head)
+	require.NoError(t, f.db.UpsertPR(&db.PR{
+		RepoOwner: "acme", RepoName: "example", PRNumber: 7,
+		LastCommitSHA: autoReviewOldHead, Status: "pending", Author: "alice",
+	}))
+
+	require.NoError(t, f.p.HandleWebhookDelivery(context.Background(), readyDelivery("ready_for_review", autoReviewOldHead, false)))
+	waitForDetachedReviews(t, f.p)
+	first := f.intentFor(t, autoReviewOldHead)
+	waitForReviewRunStatus(t, f.db, first.RunID, db.ReviewRunStatusCompleted)
+	require.NoError(t, f.db.SetAutoReviewIntentPublicationByRun(first.RunID, publicationPosted))
+	f.p.settleAutoReviewIntents()
+
+	directReport := gcs.ReviewFileName("acme", "example", 7, autoReviewNewHead)
+	require.NoError(t, f.db.MarkPRCompleted(
+		"acme", "example", 7, autoReviewNewHead, directReport,
+		2, 1, 0, "request_changes", false, "run-direct-head-b", `{"run_id":"run-direct-head-b"}`,
+	))
+
+	head = autoReviewNewHead
+	require.NoError(t, f.p.HandleWebhookDelivery(context.Background(), readyDelivery("synchronize", autoReviewNewHead, false)))
+	waitForDetachedReviews(t, f.p)
+	require.Len(t, f.generator.GenerateReviewCalls, 1)
+
+	got, err := f.db.GetPR("acme", "example", 7)
+	require.NoError(t, err)
+	assert.Equal(t, "completed", got.Status)
+	assert.Equal(t, autoReviewNewHead, got.LastCommitSHA)
+	assert.Equal(t, directReport, got.ReviewHTMLPath)
+	assert.Equal(t, "run-direct-head-b", got.ReviewRunID)
+	assert.Equal(t, 2, got.CriticalCount)
+	assert.Equal(t, "request_changes", got.ReviewVerdict)
+	assert.Empty(t, carriedFromSHA(got.ReviewRunJSON))
+}
+
+func TestUnchangedDiffCarryForwardSkipsOnRunLookupError(t *testing.T) {
+	f := newAutoReviewFixture(t, true, "*")
+	f.p.cfg.AutoReviewSkipUnchangedDiff = true
+	head := autoReviewOldHead
+	f.p.prDiffFn = stubDiff(map[string]string{
+		autoReviewOldHead: diffOne,
+		autoReviewNewHead: diffOne,
+	}, &head)
+	require.NoError(t, f.db.UpsertPR(&db.PR{
+		RepoOwner: "acme", RepoName: "example", PRNumber: 7,
+		LastCommitSHA: autoReviewOldHead, Status: "pending", Author: "alice",
+	}))
+
+	require.NoError(t, f.p.HandleWebhookDelivery(context.Background(), readyDelivery("ready_for_review", autoReviewOldHead, false)))
+	waitForDetachedReviews(t, f.p)
+	first := f.intentFor(t, autoReviewOldHead)
+	waitForReviewRunStatus(t, f.db, first.RunID, db.ReviewRunStatusCompleted)
+	require.NoError(t, f.db.SetAutoReviewIntentPublicationByRun(first.RunID, publicationPosted))
+	f.p.settleAutoReviewIntents()
+
+	reset, err := f.db.ResetPRToOutdated("acme", "example", 7, autoReviewOldHead, autoReviewNewHead)
+	require.NoError(t, err)
+	require.True(t, reset)
+
+	f.db.GetReviewRunFunc = func(string) (*db.ReviewRun, error) {
+		return nil, fmt.Errorf("db timeout")
+	}
+	f.db.ListReviewRunsFunc = func(db.ReviewRunFilter) ([]db.ReviewRun, error) {
+		return nil, fmt.Errorf("db timeout")
+	}
+
+	head = autoReviewNewHead
+	require.NoError(t, f.p.HandleWebhookDelivery(context.Background(), readyDelivery("synchronize", autoReviewNewHead, false)))
+	waitForDetachedReviews(t, f.p)
+	require.Len(t, f.generator.GenerateReviewCalls, 1)
+
+	got, err := f.db.GetPR("acme", "example", 7)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", got.Status)
+	assert.Empty(t, got.ReviewHTMLPath)
 }

@@ -2,6 +2,7 @@ package poller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -10,8 +11,10 @@ import (
 	"time"
 
 	"pr-review-server/db"
+	"pr-review-server/gcs"
 	"pr-review-server/github"
 	"pr-review-server/pkg/health"
+	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/runconfig"
 )
 
@@ -365,8 +368,99 @@ func (p *Poller) skipUnchangedDiff(intent db.AutoReviewIntent, pr github.PullReq
 		return false
 	}
 	log.Printf("[AUTO-REVIEW] %s intent=%d: %s, no review", key, intent.ID, reason)
+	p.carryForwardUnchangedReview(pr, *last)
 	p.recordHygieneEvent(pr, health.ActionReviewSkippedUnchanged, "since="+shortSHA(last.HeadSHA)+" trigger="+intent.Trigger)
 	return true
+}
+
+func (p *Poller) carryForwardUnchangedReview(pr github.PullRequest, last db.AutoReviewIntent) {
+	currentPR, err := p.db.GetPR(pr.Owner, pr.Repo, pr.Number)
+	if err != nil {
+		log.Printf("[AUTO-REVIEW] %s: load PR for unchanged-diff carry-forward: %v", autoReviewKey(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA), err)
+		return
+	}
+	if currentPR == nil || currentPR.Status == "generating" || currentPR.Status == "agent_reviewing" {
+		return
+	}
+	if currentPR.Status == "completed" && strings.EqualFold(currentPR.LastCommitSHA, pr.CommitSHA) &&
+		currentPR.ReviewHTMLPath != "" && carriedFromSHA(currentPR.ReviewRunJSON) == "" {
+		return
+	}
+
+	var lastRun *db.ReviewRun
+	if last.RunID != "" {
+		r, getErr := p.db.GetReviewRun(last.RunID)
+		if getErr != nil {
+			log.Printf("[AUTO-REVIEW] %s: load earlier review run %s for carry-forward: %v", autoReviewKey(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA), last.RunID, getErr)
+		} else if r != nil && r.Status == db.ReviewRunStatusCompleted {
+			lastRun = r
+		}
+	}
+	if lastRun == nil && last.HeadSHA != "" {
+		runs, listErr := p.db.ListReviewRuns(db.ReviewRunFilter{
+			RepoOwner: pr.Owner, RepoName: pr.Repo, PRNumber: pr.Number,
+			CommitSHA: last.HeadSHA, Status: db.ReviewRunStatusCompleted, Limit: 1,
+		})
+		if listErr != nil {
+			log.Printf("[AUTO-REVIEW] %s: list earlier review runs for %s: %v", autoReviewKey(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA), shortSHA(last.HeadSHA), listErr)
+		} else if len(runs) > 0 {
+			lastRun = &runs[0]
+		}
+	}
+	if lastRun == nil {
+		log.Printf("[AUTO-REVIEW] %s: skip unchanged-diff carry-forward, no completed run found for %s", autoReviewKey(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA), shortSHA(last.HeadSHA))
+		return
+	}
+
+	reviewPath := gcs.ReviewFileName(pr.Owner, pr.Repo, pr.Number, last.HeadSHA)
+	if currentPR.ReviewRunID == lastRun.RunID && currentPR.ReviewHTMLPath != "" {
+		reviewPath = currentPR.ReviewHTMLPath
+	}
+	reviewRunID := lastRun.RunID
+	critical, medium, low := lastRun.CriticalCount, lastRun.MediumCount, lastRun.LowCount
+	verdict, modelFallback := lastRun.Verdict, lastRun.ModelFallback
+
+	var info payload.ReviewRunInfo
+	if currentPR.ReviewRunJSON != "" && currentPR.ReviewRunID == lastRun.RunID {
+		_ = json.Unmarshal([]byte(currentPR.ReviewRunJSON), &info)
+	}
+	if info.RunID == "" {
+		info.RunID = lastRun.RunID
+	}
+	if info.HTMLPath == "" {
+		info.HTMLPath = lastRun.HTMLPath
+	}
+	if info.JSONPath == "" {
+		info.JSONPath = lastRun.JSONPath
+	}
+	if info.StartedAt.IsZero() && lastRun.StartedAt != nil {
+		info.StartedAt = *lastRun.StartedAt
+	}
+	if info.CompletedAt.IsZero() && lastRun.CompletedAt != nil {
+		info.CompletedAt = *lastRun.CompletedAt
+	}
+	if info.DurationMS == 0 {
+		info.DurationMS = lastRun.DurationMS
+	}
+	if info.Profile == "" {
+		info.Profile = lastRun.Profile
+	}
+	info.CarriedFromSHA = last.HeadSHA
+	carriedRunJSON, err := json.Marshal(info)
+	if err != nil {
+		log.Printf("[AUTO-REVIEW] %s: marshal carried review run metadata: %v", autoReviewKey(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA), err)
+		return
+	}
+
+	if err := p.db.MarkPRCompleted(
+		pr.Owner, pr.Repo, pr.Number, pr.CommitSHA, reviewPath,
+		critical, medium, low, verdict, modelFallback, reviewRunID, string(carriedRunJSON),
+	); err != nil {
+		log.Printf("[AUTO-REVIEW] %s: carry forward earlier review: %v", autoReviewKey(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA), err)
+		return
+	}
+	p.restoreMergeConfidenceFromSidecar(reviewRunID, pr, last.HeadSHA)
+	p.broadcastPRUpdate(pr.Owner, pr.Repo, pr.Number)
 }
 
 // settledWithoutReview reports a done intent whose head was never reviewed,

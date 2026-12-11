@@ -592,6 +592,26 @@ func TestGormDB_SetPRGeneratingForReviewRun_ClearsMergeConfidence(t *testing.T) 
 	assert.Nil(t, fetched.MergeConfidence)
 }
 
+func TestGormDB_MarkPRCompleted_SetsProjectionRunIDForMergeConfidence(t *testing.T) {
+	db := newTestDB(t)
+	defer db.Close()
+
+	completedPRWithConfidence(t, db, 1, "abc123", 4)
+	reset, err := db.ResetPRToOutdated("owner", "repo", 1, "abc123", "def456")
+	require.NoError(t, err)
+	require.True(t, reset)
+
+	require.NoError(t, db.MarkPRCompleted("owner", "repo", 1, "def456", "review.html", 0, 0, 0, "approve", false, confidenceRunID, `{"carried_from_sha":"abc123"}`))
+	stored, err := db.SetPRMergeConfidence("owner", "repo", 1, confidenceRunID, 4)
+	require.NoError(t, err)
+	assert.True(t, stored)
+
+	fetched, err := db.GetPR("owner", "repo", 1)
+	require.NoError(t, err)
+	require.NotNil(t, fetched.MergeConfidence)
+	assert.Equal(t, 4, *fetched.MergeConfidence)
+}
+
 func TestGormDB_GetPR_MergeConfidenceRoundTrip(t *testing.T) {
 	db := newTestDB(t)
 	defer db.Close()

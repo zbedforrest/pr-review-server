@@ -2553,3 +2553,101 @@ func TestLocalReviewAliasPreservesImmutableRunHistory(t *testing.T) {
 		t.Fatalf("localReviewAlias(legacy path) = %q, want %q", got, pr.ReviewHTMLPath)
 	}
 }
+
+func TestForcedReReviewFailurePreservesCompletedPR(t *testing.T) {
+	database := NewMockDatabase()
+	storage := NewMockReviewStorage()
+	gen := scoredReviewGenerator()
+	p := newTestPollerFull(NewMockGitHubClient(), database, storage, gen)
+
+	firstJob := reviewJobWithoutAgent(t, "run-51000000000000000000000000000001")
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: firstJob.PR.Owner, RepoName: firstJob.PR.Repo, PRNumber: firstJob.PR.Number,
+		LastCommitSHA: firstJob.PR.CommitSHA, Status: "pending", Author: firstJob.PR.Author,
+	}))
+	require.NoError(t, p.ProcessReviewJob(context.Background(), firstJob))
+	waitForReviewJob(t, p, firstJob)
+
+	beforePR, err := database.GetPR(firstJob.PR.Owner, firstJob.PR.Repo, firstJob.PR.Number)
+	require.NoError(t, err)
+	require.Equal(t, "completed", beforePR.Status)
+	require.Equal(t, firstJob.RunID, beforePR.ReviewRunID)
+	require.NotEmpty(t, beforePR.ReviewHTMLPath)
+
+	gen.Results[fmt.Sprintf("%s/%s/%d", firstJob.PR.Owner, firstJob.PR.Repo, firstJob.PR.Number)] = struct {
+		Result *ReviewResult
+		Err    error
+	}{Err: errors.New("provider error on forced re-review")}
+	retryJob := reviewJobWithoutAgent(t, "run-51000000000000000000000000000002")
+	retryJob.Force = true
+	require.NoError(t, p.ProcessReviewJob(context.Background(), retryJob))
+	waitForReviewJob(t, p, retryJob)
+
+	failedRun, err := database.GetReviewRun(retryJob.RunID)
+	require.NoError(t, err)
+	require.NotNil(t, failedRun)
+	assert.Equal(t, db.ReviewRunStatusFailed, failedRun.Status)
+	assert.Contains(t, failedRun.ErrorSummary, "provider error on forced re-review")
+
+	afterPR, err := database.GetPR(firstJob.PR.Owner, firstJob.PR.Repo, firstJob.PR.Number)
+	require.NoError(t, err)
+	require.NotNil(t, afterPR)
+	assert.Equal(t, "completed", afterPR.Status)
+	assert.Empty(t, afterPR.ErrorMessage)
+	assert.Equal(t, firstJob.RunID, afterPR.ReviewRunID)
+	assert.Equal(t, beforePR.ReviewHTMLPath, afterPR.ReviewHTMLPath)
+	assert.Equal(t, beforePR.CriticalCount, afterPR.CriticalCount)
+	assert.Equal(t, beforePR.ReviewVerdict, afterPR.ReviewVerdict)
+	require.NotNil(t, afterPR.MergeConfidence)
+	assert.Equal(t, *beforePR.MergeConfidence, *afterPR.MergeConfidence)
+}
+
+func TestForcedReReviewTimeoutPreservesCompletedPR(t *testing.T) {
+	database := NewMockDatabase()
+	storage := NewMockReviewStorage()
+	p := newTestPollerFull(NewMockGitHubClient(), database, storage, scoredReviewGenerator())
+
+	firstJob := reviewJobWithoutAgent(t, "run-52000000000000000000000000000001")
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: firstJob.PR.Owner, RepoName: firstJob.PR.Repo, PRNumber: firstJob.PR.Number,
+		LastCommitSHA: firstJob.PR.CommitSHA, Status: "pending", Author: firstJob.PR.Author,
+	}))
+	require.NoError(t, p.ProcessReviewJob(context.Background(), firstJob))
+	waitForReviewJob(t, p, firstJob)
+
+	beforePR, err := database.GetPR(firstJob.PR.Owner, firstJob.PR.Repo, firstJob.PR.Number)
+	require.NoError(t, err)
+	require.Equal(t, "completed", beforePR.Status)
+	require.Equal(t, firstJob.RunID, beforePR.ReviewRunID)
+
+	retryJob := reviewJobWithoutAgent(t, "run-52000000000000000000000000000002")
+	retryJob.Force = true
+	require.NoError(t, database.SetPRGeneratingForReviewRun(
+		retryJob.PR.Owner, retryJob.PR.Repo, retryJob.PR.Number, retryJob.PR.CommitSHA,
+		retryJob.PR.Title, retryJob.PR.Author, nil, false, retryJob.RunID,
+	))
+	execution, err := p.beginReviewExecution(retryJob)
+	require.NoError(t, err)
+
+	timedOutCtx, cancel := context.WithCancelCause(context.Background())
+	cancel(errReviewRunBudgetExceeded)
+	assert.True(t, p.finishInterruptedReviewExecution(execution, timedOutCtx, "execution", context.DeadlineExceeded))
+
+	timedOutRun, err := database.GetReviewRun(retryJob.RunID)
+	require.NoError(t, err)
+	require.NotNil(t, timedOutRun)
+	assert.Equal(t, db.ReviewRunStatusTimedOut, timedOutRun.Status)
+	assert.Equal(t, "run_timeout", timedOutRun.TerminalCode)
+
+	afterPR, err := database.GetPR(firstJob.PR.Owner, firstJob.PR.Repo, firstJob.PR.Number)
+	require.NoError(t, err)
+	require.NotNil(t, afterPR)
+	assert.Equal(t, "completed", afterPR.Status)
+	assert.Empty(t, afterPR.ErrorMessage)
+	assert.Equal(t, firstJob.RunID, afterPR.ReviewRunID)
+	assert.Equal(t, beforePR.ReviewHTMLPath, afterPR.ReviewHTMLPath)
+	assert.Equal(t, beforePR.CriticalCount, afterPR.CriticalCount)
+	assert.Equal(t, beforePR.ReviewVerdict, afterPR.ReviewVerdict)
+	require.NotNil(t, afterPR.MergeConfidence)
+	assert.Equal(t, *beforePR.MergeConfidence, *afterPR.MergeConfidence)
+}

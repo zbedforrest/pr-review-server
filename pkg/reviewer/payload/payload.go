@@ -126,7 +126,8 @@ type ReviewRunInfo struct {
 	AgentMS int64 `json:"agent_ms,omitempty"`
 	// Ensemble is the multi-agent account (runs, quorum, merge) of a run that
 	// used one; absent otherwise.
-	Ensemble any `json:"ensemble,omitempty"`
+	Ensemble       any    `json:"ensemble,omitempty"`
+	CarriedFromSHA string `json:"carried_from_sha,omitempty"`
 }
 
 // StageTiming is one pipeline stage's wall-clock measurement. Stages:

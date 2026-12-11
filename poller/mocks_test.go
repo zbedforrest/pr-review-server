@@ -246,6 +246,7 @@ type MockDatabase struct {
 	ReviewRuns                             map[string]*db.ReviewRun
 	ReviewStageAttempts                    map[string][]db.ReviewStageAttempt
 	GetReviewRunFunc                       func(string) (*db.ReviewRun, error)
+	ListReviewRunsFunc                     func(db.ReviewRunFilter) ([]db.ReviewRun, error)
 	BeforeClaimOrRenewQueuedReviewRunLease func()
 	PatchReviewRunAsHolderErrors           []error
 	RenewReviewRunLeaseErrors              []error
@@ -508,6 +509,9 @@ func (m *MockDatabase) MarkPRCompleted(owner, repo string, prNumber int, commitS
 		pr.ErrorMessage = ""
 		if len(reviewRun) > 0 {
 			pr.ReviewRunID = reviewRun[0]
+			if reviewRun[0] != "" {
+				m.ProjectionRunIDs[key] = reviewRun[0]
+			}
 		}
 		if len(reviewRun) > 1 {
 			pr.ReviewRunJSON = reviewRun[1]
@@ -526,6 +530,9 @@ func (m *MockDatabase) SetPRGeneratingForReviewRun(owner, repo string, prNumber 
 		pr = &db.PR{RepoOwner: owner, RepoName: repo, PRNumber: prNumber}
 		m.PRs[key] = pr
 	}
+	if pr.LastCommitSHA != commitSHA {
+		pr.MergeConfidence = nil
+	}
 	pr.Status = "generating"
 	pr.GeneratingSince = &now
 	pr.LastCommitSHA = commitSHA
@@ -534,7 +541,6 @@ func (m *MockDatabase) SetPRGeneratingForReviewRun(owner, repo string, prNumber 
 	pr.CreatedAt = createdAt
 	pr.Draft = draft
 	pr.ErrorMessage = ""
-	pr.MergeConfidence = nil
 	m.ProjectionRunIDs[key] = runID
 	return nil
 }
@@ -1473,6 +1479,9 @@ func (m *MockDatabase) GetReviewRunByIdempotency(scope, keyHash string) (*db.Rev
 }
 
 func (m *MockDatabase) ListReviewRuns(filter db.ReviewRunFilter) ([]db.ReviewRun, error) {
+	if m.ListReviewRunsFunc != nil {
+		return m.ListReviewRunsFunc(filter)
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var runs []db.ReviewRun

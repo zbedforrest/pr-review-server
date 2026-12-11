@@ -45,19 +45,23 @@ func (g *GormDB) SetPRGeneratingForReviewRun(owner, repo string, prNumber int, c
 		Status: "generating", GeneratingSince: &now, Title: title, Author: author,
 		CreatedAt: createdAt, Draft: draft, ProjectionRunID: runID,
 	}
-	updateColumns := []string{
-		"last_commit_sha", "status", "generating_since", "merge_confidence", "title", "author", "draft",
-		"projection_run_id", "error_message",
+	assignments := map[string]any{
+		"last_commit_sha":   commitSHA,
+		"status":            "generating",
+		"generating_since":  &now,
+		"merge_confidence":  gorm.Expr("CASE WHEN prs.last_commit_sha = ? THEN prs.merge_confidence ELSE NULL END", commitSHA),
+		"title":             title,
+		"author":            author,
+		"draft":             draft,
+		"projection_run_id": runID,
+		"error_message":     "",
 	}
-	// A missing GitHub created_at is represented as nil. Preserve an existing
-	// timestamp on conflict so temporary upstream omissions do not degrade PR
-	// ordering or trigger avoidable metadata backfills.
 	if createdAt != nil {
-		updateColumns = append(updateColumns, "created_at")
+		assignments["created_at"] = createdAt
 	}
 	return g.db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "repo_owner"}, {Name: "repo_name"}, {Name: "pr_number"}},
-		DoUpdates: clause.AssignmentColumns(updateColumns),
+		DoUpdates: clause.Assignments(assignments),
 	}).Create(model).Error
 }
 

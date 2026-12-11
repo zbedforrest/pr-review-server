@@ -322,6 +322,17 @@ describe('PRTableRow profile chip', () => {
     expect(triggerMutate).toHaveBeenCalledWith({ owner: 'test-org', repo: 'test-repo', number: 1, publish: true, profile: 'lite' });
     expect(trackMock).toHaveBeenCalledWith('trigger_review', expect.objectContaining({ publish: true, profile: 'lite' }));
   });
+
+  it('shows an Unchanged chip when the review was carried forward from an earlier commit', () => {
+    renderRow(makePR({
+      status: 'completed',
+      review_url: '/reviews/review-test-org-test-repo-1-1111111.html',
+      review_run: { ...reviewRun('full', 'Full')!, carried_from_sha: '1111111111111111111111111111111111111111' },
+    }));
+    const chip = screen.getByText('Unchanged');
+    expect(chip.className).toContain('pr-table__unchanged-chip');
+    expect(chip.getAttribute('title')).toBe('Diff unchanged since 1111111; showing earlier review');
+  });
 });
 
 describe('PRTableRow default variant', () => {

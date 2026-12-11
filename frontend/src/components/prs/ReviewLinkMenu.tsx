@@ -127,6 +127,9 @@ export function ReviewLinkMenu({ pr, reviewUrl, onTriggerReview, reviewPending, 
   ];
   const hasFindings = counts.some(c => c.value > 0);
   const shortSha = pr.commit_sha ? pr.commit_sha.slice(0, 7) : '';
+  const carriedFromShortSha = pr.review_run?.carried_from_sha
+    ? pr.review_run.carried_from_sha.slice(0, 7)
+    : '';
   // Red "R" badge only for an explicit request-changes verdict on an existing
   // review; any other verdict (or none) renders exactly the pre-badge UI.
   const showVerdictBadge = !!reviewUrl && pr.review_verdict === 'request_changes';
@@ -213,6 +216,11 @@ export function ReviewLinkMenu({ pr, reviewUrl, onTriggerReview, reviewPending, 
               Reviewed {formatRelativeTime(pr.last_reviewed_at)}
               {shortSha && <> · <span className="review-menu__sha">{shortSha}</span></>}
             </div>
+            {carriedFromShortSha && (
+              <div className="review-menu__meta">
+                Diff unchanged since <span className="review-menu__sha">{carriedFromShortSha}</span>
+              </div>
+            )}
             {showPublished && (
               <div className="review-menu__meta">
                 Posted to PR · {publishedRounds} {publishedRounds === 1 ? 'round' : 'rounds'}
