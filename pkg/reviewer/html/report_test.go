@@ -735,6 +735,14 @@ func TestGenerateReport_DescriptionHeadingAnchorsMatchGitHubSlugs(t *testing.T) 
 	assert.Contains(t, report, `<h2 id="user-content-setup-1">Setup</h2>`)
 }
 
+func TestBuildDescription_FoldedPreviewLinksReachFullBodyHeadings(t *testing.T) {
+	view := buildDescription("See [Setup](#setup) first.\n\n## Setup\n\nInstall it.\n\n## Usage\n\nRun it.\n")
+	assert.True(t, view.Folded)
+	assert.Contains(t, string(view.Preview), `href="#user-content-setup"`)
+	assert.NotContains(t, string(view.Preview), `id="`)
+	assert.Equal(t, 1, strings.Count(string(view.Full), `id="user-content-setup"`))
+}
+
 func TestGenerateReport_DescriptionHeadingsDoNotCollideWithReportIDs(t *testing.T) {
 	report, err := GenerateReportFrom(ReportInput{
 		PRBody: strings.Join([]string{

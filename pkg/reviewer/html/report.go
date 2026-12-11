@@ -45,15 +45,25 @@ const mdExtensions = parser.CommonExtensions &^ parser.MathJax
 // for genuine Markdown fields. Do NOT use it for code or diff text: that is
 // not Markdown and must be passed through html.EscapeString instead.
 func renderMarkdown(s string) template.HTML {
+	doc := parseMarkdown(s)
+	rewriteHeadingLinks(doc, assignGitHubHeadingIDs(doc))
+	return renderMarkdownDoc(doc)
+}
+
+func parseMarkdown(s string) ast.Node {
+	return markdown.Parse([]byte(s), parser.NewWithExtensions(mdExtensions))
+}
+
+func renderMarkdownDoc(doc ast.Node) template.HTML {
 	// Flags 0 keeps Smartypants off, so fractions, dashes and quotes stay as written.
-	doc := markdown.Parse([]byte(s), parser.NewWithExtensions(mdExtensions))
-	assignGitHubHeadingIDs(doc)
 	renderer := mdhtml.NewRenderer(mdhtml.RendererOptions{Flags: 0})
 	unsafe := markdown.Render(doc, renderer)
 	return template.HTML(mdSanitizer.SanitizeBytes(unsafe))
 }
 
-func assignGitHubHeadingIDs(doc ast.Node) {
+// assignGitHubHeadingIDs gives every heading a prefixed GitHub-style id and
+// returns the map from the bare slug to that id.
+func assignGitHubHeadingIDs(doc ast.Node) map[string]string {
 	taken := map[string]bool{}
 	nextSuffix := map[string]int{}
 	generated := map[string]string{}
@@ -88,11 +98,13 @@ func assignGitHubHeadingIDs(doc ast.Node) {
 		h.HeadingID = prefixed
 		return ast.GoToNext
 	})
+	return generated
+}
 
+func rewriteHeadingLinks(doc ast.Node, generated map[string]string) {
 	if len(generated) == 0 {
 		return
 	}
-
 	ast.WalkFunc(doc, func(node ast.Node, entering bool) ast.WalkStatus {
 		link, ok := node.(*ast.Link)
 		if !ok || !entering || !strings.HasPrefix(string(link.Destination), "#") {
@@ -751,12 +763,18 @@ type descriptionView struct {
 
 func buildDescription(body string) descriptionView {
 	paragraphs := splitParagraphs(body)
-	full := renderMarkdown(body)
+	fullDoc := parseMarkdown(body)
+	headingIDs := assignGitHubHeadingIDs(fullDoc)
+	rewriteHeadingLinks(fullDoc, headingIDs)
+	full := renderMarkdownDoc(fullDoc)
 	if len(paragraphs) <= 1 && utf8.RuneCountInString(strings.TrimSpace(body)) <= descriptionPreviewRunes {
 		return descriptionView{Full: full}
 	}
 	preview := truncateWords(firstProseParagraph(body), descriptionPreviewRunes)
-	return descriptionView{Folded: true, Preview: renderMarkdown(preview), Full: full}
+	// The preview gets no heading ids of its own: its links point into the full body.
+	previewDoc := parseMarkdown(preview)
+	rewriteHeadingLinks(previewDoc, headingIDs)
+	return descriptionView{Folded: true, Preview: renderMarkdownDoc(previewDoc), Full: full}
 }
 
 var (
