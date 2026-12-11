@@ -101,7 +101,7 @@ func (g *GormDB) SetPRErrorIfNoLiveReview(owner, repo string, prNumber int, mess
 			       (review_runs.status = ? AND (review_runs.lease_expires_at IS NULL OR review_runs.lease_expires_at > ?)))
 		)`, ReviewRunStatusQueued, ReviewRunStatusRunning, now).
 		Updates(map[string]any{
-			"status": "error", "error_message": message, "last_reviewed_at": now, "generating_since": nil,
+			"status": "error", "error_message": message, "last_reviewed_at": now, "generating_since": nil, "projection_run_id": "",
 		})
 	if result.Error != nil {
 		return false, fmt.Errorf("set PR error without live review: %w", result.Error)
@@ -352,6 +352,22 @@ func (g *GormDB) GetReviewRun(runID string) (*ReviewRun, error) {
 	}
 	run := reviewRunFromModel(model)
 	return &run, nil
+}
+
+func (g *GormDB) GetReviewRunsByIDs(runIDs []string) (map[string]*ReviewRun, error) {
+	out := make(map[string]*ReviewRun, len(runIDs))
+	if len(runIDs) == 0 {
+		return out, nil
+	}
+	var models []ReviewRunModel
+	if err := g.db.Where("run_id IN ?", runIDs).Find(&models).Error; err != nil {
+		return nil, fmt.Errorf("get review runs by ids: %w", err)
+	}
+	for _, model := range models {
+		run := reviewRunFromModel(model)
+		out[run.RunID] = &run
+	}
+	return out, nil
 }
 
 func (g *GormDB) GetReviewRunByIdempotency(scope, keyHash string) (*ReviewRun, error) {

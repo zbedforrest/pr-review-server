@@ -181,6 +181,7 @@ func CappedDiffWallClockSeconds(effective Effective) int {
 var sizeWallClockTiers = []struct{ lines, seconds int }{
 	{3000, 900},
 	{1500, 600},
+	{800, 480},
 }
 
 // SizeWallClockSeconds is the agent wall clock a lite or lite_classic run
@@ -217,8 +218,10 @@ func LargestSizeWallClockSeconds() int {
 // ProfileNote is the operator-facing footnote to a profile's effective config,
 // for behavior the fixed fields cannot show; "" when there is none.
 func ProfileNote(profile string) string {
-	tiers := fmt.Sprintf("grows to %d s from %d changed lines and %d s from %d (held to the deployment ceiling)",
-		sizeWallClockTiers[1].seconds, sizeWallClockTiers[1].lines, sizeWallClockTiers[0].seconds, sizeWallClockTiers[0].lines)
+	tiers := fmt.Sprintf("grows to %d s from %d changed lines, %d s from %d, and %d s from %d (held to the deployment ceiling)",
+		sizeWallClockTiers[2].seconds, sizeWallClockTiers[2].lines,
+		sizeWallClockTiers[1].seconds, sizeWallClockTiers[1].lines,
+		sizeWallClockTiers[0].seconds, sizeWallClockTiers[0].lines)
 	switch NormalizeProfile(profile) {
 	case ProfileLite:
 		return "agent.wall_clock_seconds " + tiers + "; these are profile defaults, not deviations"
