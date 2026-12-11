@@ -21,6 +21,7 @@ import (
 	"pr-review-server/github"
 	"pr-review-server/pkg/alerts"
 	"pr-review-server/pkg/reviewer/service"
+	"pr-review-server/pkg/reviewer/types"
 )
 
 func TestFailureCauseNamesKnownFailures(t *testing.T) {
@@ -445,4 +446,208 @@ func TestLeaseAbandonedWithLiveReplacementDoesNotAlert(t *testing.T) {
 	p.alertAbandonedRuns(abandoned)
 
 	assert.Empty(t, rec.posts())
+}
+
+func TestEnsembleFinderFailureAlertsThroughSlackWithCooldown(t *testing.T) {
+	orig := ensembleRelaunchWindow
+	ensembleRelaunchWindow = time.Nanosecond
+	t.Cleanup(func() { ensembleRelaunchWindow = orig })
+	boom := fakeRun{delay: time.Millisecond, err: errors.New("provider rate limited")}
+	withFakeRuns(t, map[int]fakeRun{1: boom, 2: boom, 3: boom, 4: boom, 5: boom})
+	origFallback := runFallbackAgent
+	runFallbackAgent = func(_ context.Context, _ service.AgentConfig, _ service.Spawner, _, _, _ string, _ int, _ string, _ []types.LineComment) (*service.AgentReview, error) {
+		return &service.AgentReview{}, nil
+	}
+	t.Cleanup(func() { runFallbackAgent = origFallback })
+
+	p := testPoller()
+	rec := recordAlerts(t, p)
+
+	runOne := func(runID string) {
+		execution := &reviewExecution{Job: requestedLiteJob(t, runID, 1, 3)}
+		base := p.agentConfigForExecution(execution, "tok")
+		_, err := p.runEnsembleStage(context.Background(), execution, base, &service.ReviewResult{})
+		require.NoError(t, err)
+	}
+
+	runOne("run-52000000000000000000000000000001")
+	assert.Empty(t, rec.posts(), "below minimum sample count should not alert")
+
+	runOne("run-52000000000000000000000000000002")
+	require.Eventually(t, func() bool { return len(rec.posts()) == 1 }, 2*time.Second, 10*time.Millisecond)
+	assert.Contains(t, rec.posts()[0], "finder success rate")
+
+	runOne("run-52000000000000000000000000000003")
+	assert.Len(t, rec.posts(), 1, "cooldown should suppress repeated alerts")
+}
+
+func TestFinderHealthTrackerWindowFloorCooldownAndCancelled(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	tracker := newFinderHealthTracker(0.5, 4, 30*time.Minute, 20*time.Minute)
+	tracker.now = func() time.Time { return now }
+
+	p := &Poller{cfg: &config.Config{}, finderHealth: tracker}
+	rec := recordAlerts(t, p)
+
+	p.recordEnsembleFinderOutcomes([]EnsembleRun{
+		{Status: "failed"},
+		{Status: "cancelled"},
+		{Status: "cancelled"},
+		{Status: "cancelled"},
+		{Status: "cancelled"},
+	}, "deepseek/test")
+	assert.Empty(t, rec.posts(), "cancelled runs must not count toward minimum samples")
+
+	now = now.Add(31 * time.Minute)
+	p.recordEnsembleFinderOutcomes([]EnsembleRun{
+		{Status: "failed"},
+		{Status: "failed"},
+		{Status: "failed"},
+	}, "deepseek/test")
+	assert.Empty(t, rec.posts(), "expired sample must drop out of the sliding window")
+
+	now = now.Add(time.Minute)
+	p.recordEnsembleFinderOutcomes([]EnsembleRun{
+		{Status: "valid"},
+		{Status: "valid_unmerged"},
+		{Status: "valid"},
+	}, "deepseek/test")
+	assert.Empty(t, rec.posts(), "50%% rate equals floor and should not alert")
+
+	now = now.Add(time.Minute)
+	p.recordEnsembleFinderOutcomes([]EnsembleRun{
+		{Status: "parse_fallback"},
+	}, "deepseek/test")
+	require.Eventually(t, func() bool { return len(rec.posts()) == 1 }, 2*time.Second, 10*time.Millisecond)
+	posts := rec.posts()
+	assert.Contains(t, posts[0], "43% (3/7")
+	assert.Contains(t, posts[0], "deepseek/test")
+
+	now = now.Add(10 * time.Minute)
+	p.recordEnsembleFinderOutcomes([]EnsembleRun{{Status: "failed"}}, "deepseek/test")
+	assert.Len(t, rec.posts(), 1, "within cooldown")
+
+	now = now.Add(15 * time.Minute)
+	p.recordEnsembleFinderOutcomes([]EnsembleRun{{Status: "failed"}}, "deepseek/test")
+	require.Eventually(t, func() bool { return len(rec.posts()) == 2 }, 2*time.Second, 10*time.Millisecond, "after cooldown elapses, alert should fire again")
+}
+
+func TestFinderHealthAlertRetriesAfterWebhookFailure(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	tracker := newFinderHealthTracker(0.5, 2, time.Hour, time.Hour)
+	tracker.now = func() time.Time { return now }
+	slack := alerts.NewSlack(srv.URL)
+	slack.Backoff = time.Millisecond
+	p := &Poller{cfg: &config.Config{}, alerts: slack, finderHealth: tracker}
+
+	p.recordEnsembleFinderOutcomes([]EnsembleRun{{Status: "failed"}, {Status: "failed"}}, "")
+	require.Eventually(t, func() bool {
+		tracker.mu.Lock()
+		defer tracker.mu.Unlock()
+		return calls.Load() == 1 && tracker.lastAlert.IsZero()
+	}, 2*time.Second, 10*time.Millisecond)
+
+	now = now.Add(time.Second)
+	p.recordEnsembleFinderOutcomes([]EnsembleRun{{Status: "failed"}}, "")
+	require.Eventually(t, func() bool { return calls.Load() == 2 }, 2*time.Second, 10*time.Millisecond, "failed webhook post must clear cooldown so next review retries")
+}
+
+func TestEnsembleFinderBudgetTimeoutCountsAsFailureAndAlerts(t *testing.T) {
+	hang := fakeRun{delay: time.Hour}
+	withFakeRuns(t, map[int]fakeRun{1: hang, 2: hang, 3: hang, 4: hang, 5: hang})
+
+	p := testPoller()
+	p.finderHealth = newFinderHealthTracker(0.5, 5, time.Hour, time.Hour)
+	rec := recordAlerts(t, p)
+
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(15*time.Millisecond, cancel)
+	supersededExec := &reviewExecution{Job: requestedLiteJob(t, "run-52000000000000000000000000000011", 1, 3)}
+	_, err := p.runEnsembleStage(cancelCtx, supersededExec, p.agentConfigForExecution(supersededExec, "tok"), &service.ReviewResult{})
+	require.ErrorIs(t, err, context.Canceled)
+	for _, r := range supersededExec.Ensemble.Runs {
+		assert.Equal(t, "cancelled", r.Status)
+	}
+	assert.Empty(t, rec.posts(), "superseded review must not alert")
+
+	budgetCtx, budgetCancel := context.WithTimeoutCause(context.Background(), 15*time.Millisecond, errReviewRunBudgetExceeded)
+	defer budgetCancel()
+	budgetExec := &reviewExecution{Job: requestedLiteJob(t, "run-52000000000000000000000000000012", 1, 3)}
+	_, err = p.runEnsembleStage(budgetCtx, budgetExec, p.agentConfigForExecution(budgetExec, "tok"), &service.ReviewResult{})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Len(t, budgetExec.Ensemble.Runs, 5)
+	for _, r := range budgetExec.Ensemble.Runs {
+		assert.Equal(t, "failed", r.Status)
+	}
+	require.Eventually(t, func() bool { return len(rec.posts()) == 1 }, 2*time.Second, 10*time.Millisecond)
+	assert.Contains(t, rec.posts()[0], "0% (0/5")
+}
+
+func TestEnsembleFinderAlertDoesNotBlockReviewFallback(t *testing.T) {
+	orig := ensembleRelaunchWindow
+	ensembleRelaunchWindow = time.Nanosecond
+	t.Cleanup(func() { ensembleRelaunchWindow = orig })
+	boom := fakeRun{delay: time.Millisecond, err: errors.New("provider rate limited")}
+	withFakeRuns(t, map[int]fakeRun{1: boom, 2: boom, 3: boom, 4: boom, 5: boom})
+	origFallback := runFallbackAgent
+	runFallbackAgent = func(_ context.Context, _ service.AgentConfig, _ service.Spawner, _, _, _ string, _ int, _ string, _ []types.LineComment) (*service.AgentReview, error) {
+		return &service.AgentReview{}, nil
+	}
+	t.Cleanup(func() { runFallbackAgent = origFallback })
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var closeRelease sync.Once
+	unlock := func() { closeRelease.Do(func() { close(release) }) }
+	var delivered atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		delivered.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(func() {
+		unlock()
+		srv.Close()
+	})
+
+	p := testPoller()
+	p.finderHealth = newFinderHealthTracker(0.5, 5, time.Hour, time.Hour)
+	p.alerts = alerts.NewSlack(srv.URL)
+
+	execution := &reviewExecution{Job: requestedLiteJob(t, "run-52000000000000000000000000000021", 1, 3)}
+	base := p.agentConfigForExecution(execution, "tok")
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.runEnsembleStage(context.Background(), execution, base, &service.ReviewResult{})
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("runEnsembleStage blocked waiting on slow Slack webhook")
+	}
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("alert webhook was never called")
+	}
+	unlock()
+	require.Eventually(t, func() bool { return delivered.Load() == 1 }, 2*time.Second, 10*time.Millisecond)
 }
