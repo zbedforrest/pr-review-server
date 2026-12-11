@@ -168,3 +168,40 @@ func TestReviewAPI_case_insensitive_owner_repo_serves_completed_PR(t *testing.T)
 	assert.Equal(t, "Acme", resp.Owner)
 	assert.Equal(t, "Example", resp.Repo)
 }
+
+func TestReviewAPI_exact_casing_wins_over_a_newer_case_variant_row(t *testing.T) {
+	server, database, user, dir := newReviewAPITestServer(t)
+	name := writeReviewFile(t, dir, "Acme", "Example", 57, "ddd4444", "<html><body>done</body></html>")
+	require.NoError(t, database.UpsertPR(&db.PR{RepoOwner: "Acme", RepoName: "Example", PRNumber: 57, LastCommitSHA: "ddd4444", Status: "pending"}))
+	require.NoError(t, database.MarkPRCompleted("Acme", "Example", 57, "ddd4444", name, 0, 0, 0, "approve", false))
+	require.NoError(t, database.UpsertPR(&db.PR{RepoOwner: "acme", RepoName: "example", PRNumber: 57, LastCommitSHA: "ddd4444", Status: "generating"}))
+
+	w := doReviewAPIGet(t, server, user, "/api/review/Acme/Example/57")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var resp reviewAPIResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, "completed", resp.PRStatus)
+	assert.Equal(t, "Acme", resp.Owner)
+
+	w = doReviewAPIGet(t, server, user, "/api/review/acme/example/57")
+	assert.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+}
+
+func TestReviewAPI_pinned_run_keeps_its_stored_path_when_the_PR_row_casing_differs(t *testing.T) {
+	server, database, user, dir := newReviewAPITestServer(t)
+	const (
+		sha   = "eee5555deadbeef"
+		runID = "run-e0000000000000000000000000000000"
+	)
+	htmlPath := storeCompletedRun(t, database, dir, "acme", "example", 58, sha, runID, "<html><body>old casing</body></html>", time.Now().UTC())
+	require.NoError(t, database.UpsertPR(&db.PR{RepoOwner: "Acme", RepoName: "Example", PRNumber: 58, LastCommitSHA: sha, Status: "pending"}))
+
+	w := doReviewAPIGet(t, server, user, "/api/review/acme/example/58?sha="+sha+"&run_id="+runID)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var resp reviewAPIResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, htmlPath, resp.ReviewPath)
+
+	w = doReviewAPIGet(t, server, user, "/api/review/acme/example/58?sha=fff6666&run_id="+runID)
+	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+}

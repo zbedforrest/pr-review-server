@@ -108,11 +108,11 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var pr *db.PR
-	if lookup, ok := s.db.(caseInsensitivePRLookup); ok {
-		pr, err = lookup.GetPRCaseInsensitive(owner, repo, prNumber)
-	} else {
-		pr, err = s.db.GetPR(owner, repo, prNumber)
+	pr, err := s.db.GetPR(owner, repo, prNumber)
+	if err == nil && pr == nil {
+		if lookup, ok := s.db.(caseInsensitivePRLookup); ok {
+			pr, err = lookup.GetPRCaseInsensitive(owner, repo, prNumber)
+		}
 	}
 	if err != nil {
 		log.Printf("[API/review] db error %s/%s#%d: %v", owner, repo, prNumber, err)
@@ -152,6 +152,12 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		filename = gcs.ReviewRunFileName(owner, repo, prNumber, pinnedSHA, runID)
+		// Run objects keep the owner/repo casing they were stored under, which can differ from the PR row.
+		if run, runErr := s.db.GetReviewRun(runID); runErr == nil && run != nil && run.HTMLPath != "" &&
+			strings.EqualFold(run.RepoOwner, owner) && strings.EqualFold(run.RepoName, repo) &&
+			run.PRNumber == prNumber && shaPrefixMatch(pinnedSHA, run.CommitSHA) {
+			filename = run.HTMLPath
+		}
 	} else if pinnedSHA != "" {
 		if !isSafeSHA(pinnedSHA) {
 			http.Error(w, "Invalid sha", http.StatusBadRequest)
