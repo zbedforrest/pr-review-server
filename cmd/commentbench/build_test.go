@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"pr-review-server/internal/replaykit"
 )
@@ -197,5 +198,22 @@ func TestParseSince(t *testing.T) {
 	}
 	if _, _, _, ok := parseSince("first round"); ok {
 		t.Fatal("a first-round summary has no counts")
+	}
+}
+
+func TestFixTimeMatchesSHA256CommitID(t *testing.T) {
+	sha := strings.Repeat("ab", 32)
+	committed := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	replied := committed.Add(time.Hour)
+	var cm replaykit.Commit
+	cm.Commit.Oid = sha
+	cm.Commit.CommittedDate = committed
+	d := &replaykit.PRDump{}
+	d.Commits.Nodes = []replaykit.Commit{cm}
+	b := caseBuilder{d: d}
+
+	gotAt, gotSHA := b.fixTime(auditResponse{Quote: "Fixed in " + sha, Created: replied})
+	if !gotAt.Equal(committed) || gotSHA != sha[:7] {
+		t.Fatalf("fixTime = (%v, %q), want (%v, %q)", gotAt, gotSHA, committed, sha[:7])
 	}
 }

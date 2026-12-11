@@ -863,7 +863,7 @@ func isSafeGitHubName(value string) bool {
 }
 
 func isFullSHA(value string) bool {
-	return (len(value) == 40 || len(value) == 64) && isSafeSHA(value)
+	return localgithub.IsFullSHA(value)
 }
 
 func requireJSONEOF(decoder *json.Decoder) error {

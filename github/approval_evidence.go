@@ -229,7 +229,7 @@ func (c *Client) CollectApprovalEvidence(ctx context.Context, owner, repo string
 	out.PR = &pull
 	out.Endpoints = append(out.Endpoints, ApprovalEndpoint{Name: "pull", Pages: 1, Complete: true})
 	head := pull.GetHead().GetSHA()
-	if !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(head) {
+	if !IsLowerFullSHA(head) {
 		return nil, fmt.Errorf("invalid head revision")
 	}
 	// Each task fills its own fields; endpoints merge in task order so the
@@ -261,7 +261,7 @@ func (c *Client) CollectApprovalEvidence(ctx context.Context, owner, repo string
 				compareEndpoint.Error = compareErr.Error()
 			} else {
 				out.MergeBase = comparison.GetMergeBaseCommit().GetSHA()
-				if !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(out.MergeBase) {
+				if !IsLowerFullSHA(out.MergeBase) {
 					compareEndpoint.Complete = false
 					compareEndpoint.Error = "missing merge base"
 				}

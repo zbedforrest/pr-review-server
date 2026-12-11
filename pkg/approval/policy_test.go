@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -309,5 +310,50 @@ func TestStripTestExecutionClaimsKeepsTheRest(t *testing.T) {
 	}
 	if claimsTestExecution(a.Summary) {
 		t.Fatal("summary still claims test execution")
+	}
+}
+
+func TestPolicyAcceptsSHA256Revisions(t *testing.T) {
+	head := strings.Repeat("a", 64)
+	base := strings.Repeat("b", 64)
+	oldRev := strings.Repeat("c", 64)
+	s, a := validFixture()
+	s.Target.ExpectedHeadSHA = head
+	s.Revision = Revision{Head: head, Base: base, MergeBase: base}
+	s.Checks[0].SHA = head
+	s.Sources[0].ReviewedSHA = head
+	s.Evidence[0].ReviewedSHA = oldRev
+	s.Evidence[0].Body = "The authorization guard may be missing."
+	s.Evidence[0].Path = "auth.go"
+	s.Evidence[0].StartLine = 10
+	s.Evidence[0].EndLine = 10
+	s.Concerns = []Concern{{ID: "concern", EvidenceIDs: []string{"review"}, Claim: s.Evidence[0].Body, OriginalSeverity: "high", OriginalRevision: oldRev, Impact: "unknown", Path: "auth.go", StartLine: 10, EndLine: 10}}
+	a.Concerns = append([]Concern(nil), s.Concerns...)
+	a.Concerns[0].Disposition = "fixed"
+	a.Concerns[0].Rationale = "Guard added in current head."
+	a.Concerns[0].Citations = []Citation{
+		{Revision: oldRev, Path: "auth.go", StartLine: 10, EndLine: 10, Excerpt: "func handle(w http.ResponseWriter) {}", Validated: true},
+		{Revision: head, Path: "auth.go", StartLine: 10, EndLine: 11, Excerpt: "if !authorized(r) { return }", Validated: true},
+	}
+	a.Artifacts[0].Classification = "concerns"
+	a.Artifacts[0].ConcernIDs = []string{"concern"}
+	s.Digest = SnapshotDigest(s)
+	a.SnapshotDigest = s.Digest
+
+	if err := ValidateAssessment(s, a); err != nil {
+		t.Fatalf("ValidateAssessment rejected 64-char SHA: %v", err)
+	}
+	if got := Evaluate(s, a); got.Decision != "candidate" {
+		t.Fatalf("Evaluate = %s (%v), want candidate", got.Decision, got.ReasonCodes)
+	}
+
+	s.Revision.Head = strings.Repeat("a", 41)
+	s.Target.ExpectedHeadSHA = s.Revision.Head
+	s.Checks[0].SHA = s.Revision.Head
+	s.Sources[0].ReviewedSHA = s.Revision.Head
+	s.Digest = SnapshotDigest(s)
+	a.SnapshotDigest = s.Digest
+	if got := Evaluate(s, a); got.Decision == "candidate" {
+		t.Fatalf("41-char revision accepted as candidate")
 	}
 }

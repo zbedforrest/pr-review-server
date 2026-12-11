@@ -24,6 +24,9 @@ type UserResponse struct {
 
 // handleGetUser returns information about the currently logged-in user
 func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
+	if !allowGetOrHead(w, r) {
+		return
+	}
 	user := auth.GetCurrentUser(r)
 	if user == nil {
 		http.Error(w, "Not authenticated", http.StatusUnauthorized)

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"pr-review-server/auth"
@@ -241,6 +242,7 @@ type StatusSnapshot struct {
 	RecentCompletions       []RecentCompletion `json:"recent_completions"`
 	MissingMetadataCount    int                `json:"missing_metadata_count"`
 	Timestamp               int64              `json:"timestamp"`
+	PollingEnabled          bool               `json:"polling_enabled"`
 	SecondsUntilNextPoll    *int               `json:"seconds_until_next_poll"`
 	NextPollAtUnix          *int64             `json:"next_poll_at_unix"`
 	RateLimit               StatusRateLimit    `json:"rate_limit"`
@@ -439,7 +441,19 @@ func (s *Server) Start() error {
 	return http.ListenAndServe(addr, nil)
 }
 
+func allowGetOrHead(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
+	}
+	w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
+	http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	return false
+}
+
 func (s *Server) handleGetPRs(w http.ResponseWriter, r *http.Request) {
+	if !allowGetOrHead(w, r) {
+		return
+	}
 	// Prevent caching of API responses
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
@@ -1274,6 +1288,7 @@ func (s *Server) buildStatusSnapshot(ctx context.Context) (*StatusSnapshot, erro
 		RecentCompletions:       recentCompletions,
 		MissingMetadataCount:    missingMetadataCount,
 		Timestamp:               now.Unix(),
+		PollingEnabled:          s.cfg == nil || !s.cfg.DisablePolling,
 		SecondsUntilNextPoll:    secondsUntilNextPoll,
 		NextPollAtUnix:          nextPollAtUnix,
 		RateLimit:               rateLimit,
@@ -1295,6 +1310,9 @@ func (s *Server) BroadcastStatusSnapshot(ctx context.Context) {
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if !allowGetOrHead(w, r) {
+		return
+	}
 	// Prevent caching of API responses
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
@@ -1321,6 +1339,9 @@ func sortPRsByMostRecentAttempt(prs []db.PR) {
 }
 
 func (s *Server) handleReviewerHealth(w http.ResponseWriter, r *http.Request) {
+	if !allowGetOrHead(w, r) {
+		return
+	}
 	// Prevent caching of API responses
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
@@ -1686,6 +1707,10 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 
 // handleReactApp serves the embedded React production build with SPA routing support
 func (s *Server) handleReactApp(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+		writeV1Error(w, http.StatusNotFound, "not_found", "not found")
+		return
+	}
 	// Prevent caching of HTML
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
@@ -2230,16 +2255,23 @@ func failureCauseForPR(pr db.PR, run *db.ReviewRun) (string, string) {
 // handleReviewFromGCS serves review HTML files from GCS or local storage
 // URL format: /reviews/{filename}
 func (s *Server) handleReviewFromGCS(w http.ResponseWriter, r *http.Request) {
+	if !allowGetOrHead(w, r) {
+		return
+	}
 	// Extract filename from path (remove /reviews/ prefix)
 	filename := strings.TrimPrefix(r.URL.Path, "/reviews/")
 	if filename == "" {
 		http.Error(w, "Review filename required", http.StatusBadRequest)
 		return
 	}
+	if strings.ContainsRune(filename, 0) {
+		http.Error(w, "Invalid filename", http.StatusBadRequest)
+		return
+	}
 
 	// Prevent path traversal attacks
 	cleaned := filepath.Clean(filename)
-	if strings.Contains(cleaned, "..") || filepath.IsAbs(cleaned) {
+	if cleaned == "." || strings.Contains(cleaned, "..") || filepath.IsAbs(cleaned) {
 		http.Error(w, "Invalid filename", http.StatusBadRequest)
 		return
 	}
@@ -2305,6 +2337,12 @@ func (s *Server) handleReviewFromGCS(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
+		} else if errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.ENOTDIR) {
+			http.Error(w, "Review not found", http.StatusNotFound)
+			return
+		} else if errors.Is(err, syscall.ENAMETOOLONG) {
+			http.Error(w, "Invalid filename", http.StatusBadRequest)
+			return
 		} else {
 			log.Printf("[LOCAL] Error reading review %s: %v", localPath, err)
 			http.Error(w, "Failed to fetch review", http.StatusInternalServerError)
