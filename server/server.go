@@ -762,6 +762,43 @@ func (s *Server) handleUpdatePRNotes(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func writeLegacyConflict(w http.ResponseWriter, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+	_ = json.NewEncoder(w).Encode(map[string]string{ // nolint:errcheck
+		"error": message,
+		"code":  "review_already_active",
+	})
+}
+
+func isAdmissionConflict(err error) bool {
+	return errors.Is(err, poller.ErrReviewAlreadyTracked) || errors.Is(err, db.ErrReviewRunActiveConflict)
+}
+
+func (s *Server) hasExistingReviewForHead(ctx context.Context, owner, repo string, number int, headSHA string) bool {
+	if runs, err := s.db.ListReviewRuns(db.ReviewRunFilter{
+		RepoOwner: owner, RepoName: repo, PRNumber: number,
+		CommitSHA: strings.ToLower(headSHA), Status: db.ReviewRunStatusCompleted, Limit: 1,
+	}); err == nil && len(runs) > 0 {
+		return true
+	}
+	if s.gcsClient != nil && s.gcsClient.BucketName() != "" {
+		if exists, err := s.gcsClient.ReviewExists(ctx, owner, repo, number, headSHA); err == nil && exists {
+			return true
+		}
+	}
+	if s.cfg != nil && s.cfg.ReviewsDir != "" {
+		htmlFile := gcs.ReviewFileName(owner, repo, number, headSHA)
+		if _, err := os.Stat(filepath.Join(s.cfg.ReviewsDir, htmlFile)); err == nil {
+			return true
+		}
+		if _, err := os.Stat(filepath.Join(s.cfg.ReviewsDir, gcs.ReviewJSONFileName(htmlFile))); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleTriggerReview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -769,11 +806,10 @@ func (s *Server) handleTriggerReview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Owner  string `json:"owner"`
-		Repo   string `json:"repo"`
-		Number int    `json:"number"`
-		// Publish false keeps the review off GitHub (dashboard only).
-		Publish *bool `json:"publish"`
+		Owner   string `json:"owner"`
+		Repo    string `json:"repo"`
+		Number  int    `json:"number"`
+		Publish *bool  `json:"publish"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		log.Printf("[API] trigger-review: bad request body: %v", err)
@@ -782,7 +818,6 @@ func (s *Server) handleTriggerReview(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("[API] trigger-review: received for %s/%s#%d", req.Owner, req.Repo, req.Number)
 
-	// Get existing PR from database
 	pr, err := s.db.GetPR(req.Owner, req.Repo, req.Number)
 	if err != nil {
 		log.Printf("[API] trigger-review: GetPR failed for %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
@@ -790,27 +825,18 @@ func (s *Server) handleTriggerReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// If PR doesn't exist in database, we can't trigger a review
-	// (It needs to be fetched from GitHub first via the poller)
 	if pr == nil {
 		log.Printf("[API] trigger-review: PR %s/%s#%d not in DB yet", req.Owner, req.Repo, req.Number)
 		http.Error(w, "PR not found in database. Wait for next poll cycle to fetch it from GitHub.", http.StatusNotFound)
 		return
 	}
 
-	// Short-circuit if a review is already in flight for this PR. Without
-	// this guard, a double-click (or two users clicking concurrently) would
-	// spawn parallel agent runs for the same PR — each cloning the repo and
-	// burning Opus tokens. The check is racy with the goroutine that calls
-	// ProcessReviewImmediate below, but the dedup is good enough for human
-	// click cadence; trackReview is the canonical synchronous source of truth.
 	if s.poller != nil && s.poller.IsReviewTracked(req.Owner, req.Repo, req.Number) {
 		log.Printf("[API] trigger-review: PR %s/%s#%d already in flight, returning 409", req.Owner, req.Repo, req.Number)
-		http.Error(w, "Review already in progress for this PR", http.StatusConflict)
+		writeLegacyConflict(w, "Review already in progress for this PR")
 		return
 	}
 
-	// Fetch the latest commit SHA from GitHub so the review is always against the current HEAD
 	latestSHA, err := s.ghClient.GetPRHeadSHA(r.Context(), req.Owner, req.Repo, req.Number)
 	if err != nil {
 		log.Printf("[API] trigger-review: GetPRHeadSHA failed for %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
@@ -818,8 +844,29 @@ func (s *Server) handleTriggerReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Mark PR as generating with the latest SHA so the poller reviews the right commit
-	if err := s.db.SetPRGenerating(req.Owner, req.Repo, req.Number, latestSHA, pr.Title, pr.Author, pr.CreatedAt, pr.Draft); err != nil {
+	if s.poller != nil {
+		ghPR := github.PullRequest{
+			Owner: req.Owner, Repo: req.Repo, Number: req.Number, CommitSHA: latestSHA,
+			Title: pr.Title, Author: pr.Author, CreatedAt: pr.CreatedAt, Draft: pr.Draft,
+		}
+		job, err := s.poller.PrepareReviewJob(ghPR, runconfig.Overrides{}, true, "legacy_api", nil)
+		if err != nil {
+			log.Printf("[API] trigger-review: PrepareReviewJob failed for %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
+			http.Error(w, fmt.Sprintf("Could not prepare review: %v", err), http.StatusInternalServerError)
+			return
+		}
+		job.SkipPublish = req.Publish != nil && !*req.Publish
+		if err := s.poller.ProcessReviewJob(context.Background(), job); err != nil {
+			if isAdmissionConflict(err) {
+				log.Printf("[API] trigger-review: PR %s/%s#%d lost admission race, returning 409", req.Owner, req.Repo, req.Number)
+				writeLegacyConflict(w, "Review already in progress for this PR")
+				return
+			}
+			log.Printf("[API] trigger-review: could not queue %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
+			http.Error(w, fmt.Sprintf("Could not queue review: %v", err), http.StatusInternalServerError)
+			return
+		}
+	} else if err := s.db.SetPRGenerating(req.Owner, req.Repo, req.Number, latestSHA, pr.Title, pr.Author, pr.CreatedAt, pr.Draft); err != nil {
 		log.Printf("[API] trigger-review: SetPRGenerating failed for %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
 		http.Error(w, fmt.Sprintf("Failed to update PR status: %v", err), http.StatusInternalServerError)
 		return
@@ -827,23 +874,12 @@ func (s *Server) handleTriggerReview(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("[API] Manually triggered review generation for %s/%s#%d (commit: %s)", req.Owner, req.Repo, req.Number, latestSHA[:7])
 
-	// Notify all clients. The broadcaster resolves user-specific fields per connection.
 	s.BroadcastEvent(EventPRUpdated, map[string]interface{}{
 		"owner":  req.Owner,
 		"repo":   req.Repo,
 		"number": req.Number,
 	})
 	s.BroadcastStatusSnapshot(r.Context())
-
-	// Start review immediately, bypassing the full poll cycle.
-	// ProcessReviewImmediate tracks the review synchronously and spawns
-	// a goroutine for the actual generation work.
-	// Use background context since the review outlives this HTTP request.
-	if s.poller != nil {
-		// force=true on manual trigger: bypass the per-commit cache so a button
-		// click always regenerates (overwrites the previous review for this commit).
-		s.poller.ProcessReviewImmediate(context.Background(), req.Owner, req.Repo, req.Number, latestSHA, pr.Title, pr.Author, pr.CreatedAt, pr.Draft, true, req.Publish == nil || *req.Publish)
-	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "success"}) // nolint:errcheck
@@ -903,7 +939,7 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		log.Printf("[API] generate-review: PR %s/%s#%d already in flight, returning 409", req.Owner, req.Repo, req.Number)
-		http.Error(w, "Review already in progress for this PR", http.StatusConflict)
+		writeLegacyConflict(w, "Review already in progress for this PR")
 		return true
 	}
 	// Checked before the GitHub call, and again under GitHub's spelling.
@@ -958,26 +994,54 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 		createdAtPtr = &createdAt
 	}
 
-	// Resolve a requested config before any row changes, so a rejected
-	// config leaves no PR marked generating with nothing queued.
-	var configuredJob *poller.ReviewJob
-	if s.poller != nil && req.Config != nil {
+	existingReview := s.hasExistingReviewForHead(r.Context(), req.Owner, req.Repo, req.Number, headSHA)
+
+	var admittedRunID string
+	if s.poller != nil {
+		var overrides runconfig.Overrides
+		if req.Config != nil {
+			overrides = *req.Config
+		}
 		pr := github.PullRequest{Owner: req.Owner, Repo: req.Repo, Number: req.Number, CommitSHA: headSHA,
 			Title: title, Author: author, CreatedAt: createdAtPtr, Draft: draft}
-		job, err := s.poller.PrepareReviewJob(pr, *req.Config, true, "legacy_api", nil)
+		job, err := s.poller.PrepareReviewJob(pr, overrides, true, "legacy_api", nil)
 		if err != nil {
 			log.Printf("[API] generate-review: config rejected for %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
-			http.Error(w, fmt.Sprintf("Invalid config: %v", err), http.StatusBadRequest)
+			status, prefix := http.StatusInternalServerError, "Could not prepare review"
+			var validationErr *runconfig.ValidationError
+			if req.Config != nil || errors.As(err, &validationErr) {
+				status, prefix = http.StatusBadRequest, "Invalid config"
+			}
+			http.Error(w, fmt.Sprintf("%s: %v", prefix, err), status)
 			return
 		}
 		job.SkipPublish = req.Publish != nil && !*req.Publish
-		configuredJob = &job
-	}
+		if err := s.poller.ProcessReviewJob(context.Background(), job); err != nil {
+			if isAdmissionConflict(err) {
+				log.Printf("[API] generate-review: PR %s/%s#%d lost admission race, returning 409", req.Owner, req.Repo, req.Number)
+				writeLegacyConflict(w, "Review already in progress for this PR")
+				return
+			}
+			log.Printf("[API] generate-review: could not queue %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
+			http.Error(w, fmt.Sprintf("Could not queue review: %v", err), http.StatusInternalServerError)
+			return
+		}
+		admittedRunID = job.RunID
 
-	// Upsert the PR as generating. SetPRGenerating's OnConflict makes this an
-	// insert when the PR is new to us (the merged-PR case) and an update when
-	// it already exists.
-	if err := s.db.SetPRGenerating(req.Owner, req.Repo, req.Number, headSHA, title, author, createdAtPtr, draft); err != nil {
+		prRow, getPRErr := s.db.GetPR(req.Owner, req.Repo, req.Number)
+		if getPRErr != nil {
+			log.Printf("[API] generate-review: accepted run %s but failed to load PR metadata: %v", admittedRunID, getPRErr)
+		} else if prRow == nil {
+			// An existing row is left to the admitted run, which claims it with this head.
+			if err := s.db.UpsertPR(&db.PR{
+				RepoOwner: req.Owner, RepoName: req.Repo, PRNumber: req.Number,
+				LastCommitSHA: headSHA, Status: "pending",
+				Title: title, Author: author, Draft: draft, CreatedAt: createdAtPtr,
+			}); err != nil {
+				log.Printf("[API] generate-review: accepted run %s but failed to persist PR metadata: %v", admittedRunID, err)
+			}
+		}
+	} else if err := s.db.SetPRGenerating(req.Owner, req.Repo, req.Number, headSHA, title, author, createdAtPtr, draft); err != nil {
 		log.Printf("[API] generate-review: SetPRGenerating failed for %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
 		http.Error(w, fmt.Sprintf("Failed to update PR status: %v", err), http.StatusInternalServerError)
 		return
@@ -986,7 +1050,6 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[API] generate-review: ingested + triggered %s/%s#%d (commit: %s, state: %s, merged: %t)",
 		req.Owner, req.Repo, req.Number, headSHA[:7], ghPR.GetState(), ghPR.GetMerged())
 
-	// Persist GitHub state so retained merged/closed PRs render as such.
 	prState := strings.ToLower(ghPR.GetState())
 	if ghPR.GetMerged() {
 		prState = "merged"
@@ -995,10 +1058,6 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[API] generate-review: SetPRState failed for %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
 	}
 
-	// Claim the PR for the requester so it lands in their "Requested by Me"
-	// section, and stays there (closed-PR cleanup skips live manual claims)
-	// until they delete it. Form submissions only — a paste into the
-	// dashboard input is deliberate; API/skill traffic is not.
 	if user := auth.GetCurrentUser(r); user != nil && req.Source == "form" {
 		if dbPR, err := s.db.GetPR(req.Owner, req.Repo, req.Number); err == nil && dbPR != nil {
 			isAuthor := strings.EqualFold(author, user.GitHubUsername)
@@ -1006,8 +1065,6 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 				log.Printf("[API] generate-review: EnsureManualPRView failed for user %d on %s/%s#%d: %v",
 					user.ID, req.Owner, req.Repo, req.Number, err)
 			} else {
-				// pr_created payloads are re-resolved per client, so the
-				// requester's clients insert the row with their view data.
 				s.BroadcastEventToUser(user.ID, EventPRCreated, map[string]interface{}{
 					"owner":  req.Owner,
 					"repo":   req.Repo,
@@ -1019,7 +1076,6 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Notify all clients so the dashboard reflects the new PR/status.
 	s.BroadcastEvent(EventPRUpdated, map[string]interface{}{
 		"owner":  req.Owner,
 		"repo":   req.Repo,
@@ -1027,52 +1083,26 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 	})
 	s.BroadcastStatusSnapshot(r.Context())
 
-	// Start the review immediately, bypassing the poll cycle entirely.
-	// force=true so the per-commit cache never short-circuits an explicit
-	// on-demand request. Background context: the review outlives this request.
-	if configuredJob != nil {
-		if err := s.poller.ProcessReviewJob(context.Background(), *configuredJob); err != nil {
-			status := http.StatusInternalServerError
-			if errors.Is(err, poller.ErrReviewAlreadyTracked) {
-				status = http.StatusConflict
-			}
-			log.Printf("[API] generate-review: could not queue %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
-			if status != http.StatusConflict {
-				// The row is already generating; show the failure as
-				// ProcessReviewImmediate would.
-				if projected, perr := s.db.SetPRErrorIfNoLiveReview(req.Owner, req.Repo, req.Number, err.Error()); perr != nil {
-					log.Printf("[API] generate-review: failed to persist error status for %s/%s#%d: %v", req.Owner, req.Repo, req.Number, perr)
-				} else if projected {
-					s.BroadcastEvent(EventPRUpdated, map[string]interface{}{"owner": req.Owner, "repo": req.Repo, "number": req.Number})
-				}
-			}
-			http.Error(w, fmt.Sprintf("Could not queue review: %v", err), status)
-			return
-		}
-	} else if s.poller != nil {
-		s.poller.ProcessReviewImmediate(context.Background(), req.Owner, req.Repo, req.Number, headSHA, title, author, createdAtPtr, draft, true, req.Publish == nil || *req.Publish)
-	}
-
-	// Return the deterministic, DB-independent URLs the review will be saved
-	// to. The review file is named purely from (owner, repo, number, HEAD SHA)
-	// and served from GCS by handleReviewFromGCS without any DB lookup, so
-	// these URLs stay valid even after the closed-PR cleanup prunes the row.
-	// The caller polls findings_url: 404 while the review generates, 200 with
-	// the structured findings once it completes (force=true overwrites the same
-	// object, and the object's Cache-Control is no-cache, so a re-review of the
-	// same commit updates in place).
 	htmlFile := gcs.ReviewFileName(req.Owner, req.Repo, req.Number, headSHA)
 	jsonFile := gcs.ReviewJSONFileName(htmlFile)
 
+	respBody := map[string]interface{}{
+		"status":          "success",
+		"existing_review": existingReview,
+		"commit":          headSHA,
+		"state":           ghPR.GetState(),
+		"merged":          ghPR.GetMerged(),
+		"review_url":      reviewURL(htmlFile),
+		"findings_url":    reviewURL(jsonFile),
+	}
+	if admittedRunID != "" {
+		respBody["run_id"] = admittedRunID
+		respBody["run_review_url"] = reviewURL(gcs.ReviewRunFileName(req.Owner, req.Repo, req.Number, headSHA, admittedRunID))
+		respBody["run_findings_url"] = reviewURL(gcs.ReviewRunJSONFileName(req.Owner, req.Repo, req.Number, headSHA, admittedRunID))
+	}
+
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{ // nolint:errcheck
-		"status":       "success",
-		"commit":       headSHA,
-		"state":        ghPR.GetState(),
-		"merged":       ghPR.GetMerged(),
-		"review_url":   reviewURL(htmlFile),
-		"findings_url": reviewURL(jsonFile),
-	})
+	_ = json.NewEncoder(w).Encode(respBody) // nolint:errcheck
 }
 
 func (s *Server) handleTriggerPoll(w http.ResponseWriter, r *http.Request) {

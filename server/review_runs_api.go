@@ -342,7 +342,7 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if existing != nil {
-			s.writeIdempotentReviewRun(w, existing, requestHash)
+			s.writeIdempotentReviewRun(w, existing, request, requestHash)
 			return
 		}
 	}
@@ -424,7 +424,7 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if existing != nil {
-				s.writeIdempotentReviewRun(w, existing, requestHash)
+				s.writeIdempotentReviewRun(w, existing, request, requestHash)
 				return
 			}
 		}
@@ -490,10 +490,13 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 	writeV1JSON(w, http.StatusAccepted, response)
 }
 
-func (s *Server) writeIdempotentReviewRun(w http.ResponseWriter, run *db.ReviewRun, requestHash string) {
+func (s *Server) writeIdempotentReviewRun(w http.ResponseWriter, run *db.ReviewRun, request createReviewRunRequest, requestHash string) {
 	if run.RequestHash != requestHash {
-		writeV1Error(w, http.StatusConflict, "idempotency_key_reused", "Idempotency-Key was already used for a different request")
-		return
+		legacyHash, err := hashCreateReviewRunRequestLegacyV1(request)
+		if !request.publish() || err != nil || run.RequestHash != legacyHash {
+			writeV1Error(w, http.StatusConflict, "idempotency_key_reused", "Idempotency-Key was already used for a different request")
+			return
+		}
 	}
 	response, err := s.buildReviewRunResponse(run, false)
 	if err != nil {
@@ -875,6 +878,19 @@ func requireJSONEOF(decoder *json.Decoder) error {
 }
 
 func hashCreateReviewRunRequest(request createReviewRunRequest) (string, error) {
+	body, err := json.Marshal(struct {
+		Version int                   `json:"version"`
+		Target  createReviewRunTarget `json:"target"`
+		Config  runconfig.Overrides   `json:"config"`
+		Publish bool                  `json:"publish"`
+	}{Version: 2, Target: request.Target, Config: request.Config, Publish: request.publish()})
+	if err != nil {
+		return "", err
+	}
+	return sha256Hex(string(body)), nil
+}
+
+func hashCreateReviewRunRequestLegacyV1(request createReviewRunRequest) (string, error) {
 	body, err := json.Marshal(struct {
 		Version int                   `json:"version"`
 		Target  createReviewRunTarget `json:"target"`
