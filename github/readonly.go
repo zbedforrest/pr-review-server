@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -25,13 +26,81 @@ var (
 // graphQLWrites reports whether a GraphQL request body may write: it holds a
 // mutation operation, or it cannot be read as a query document at all.
 func graphQLWrites(body []byte) bool {
-	var req struct {
-		Query string `json:"query"`
-	}
-	if err := json.Unmarshal(body, &req); err != nil || req.Query == "" {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	tok, err := dec.Token()
+	if err != nil {
 		return true
 	}
-	return hasMutationOperation(req.Query)
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return true
+	}
+	switch delim {
+	case '{':
+		if graphQLObjectWrites(dec) {
+			return true
+		}
+	case '[':
+		count := 0
+		for dec.More() {
+			elemTok, err := dec.Token()
+			if err != nil || elemTok != json.Delim('{') {
+				return true
+			}
+			if graphQLObjectWrites(dec) {
+				return true
+			}
+			count++
+		}
+		endTok, err := dec.Token()
+		if err != nil || endTok != json.Delim(']') || count == 0 {
+			return true
+		}
+	default:
+		return true
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return true
+	}
+	return false
+}
+
+// graphQLObjectWrites scans a JSON object after its opening '{' and reports whether it may write or lacks a "query" field.
+func graphQLObjectWrites(dec *json.Decoder) bool {
+	foundQuery := false
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return true
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return true
+		}
+		if strings.EqualFold(key, "query") {
+			valTok, err := dec.Token()
+			if err != nil {
+				return true
+			}
+			q, ok := valTok.(string)
+			if !ok || q == "" || hasMutationOperation(q) {
+				return true
+			}
+			if key == "query" {
+				foundQuery = true
+			}
+		} else {
+			var discard json.RawMessage
+			if err := dec.Decode(&discard); err != nil {
+				return true
+			}
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil || endTok != json.Delim('}') {
+		return true
+	}
+	return !foundQuery
 }
 
 // hasMutationOperation reports whether any top-level definition in a GraphQL
@@ -43,15 +112,27 @@ func hasMutationOperation(doc string) bool {
 		c := doc[i]
 		switch {
 		case c == '#':
-			for i < len(doc) && doc[i] != '\n' {
+			for i < len(doc) && doc[i] != '\n' && doc[i] != '\r' {
 				i++
 			}
 		case strings.HasPrefix(doc[i:], `"""`):
-			end := strings.Index(doc[i+3:], `"""`)
-			if end < 0 {
+			i += 3
+			closed := false
+			for i < len(doc) {
+				if strings.HasPrefix(doc[i:], `\"""`) {
+					i += 4
+					continue
+				}
+				if strings.HasPrefix(doc[i:], `"""`) {
+					i += 3
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
 				return true
 			}
-			i += end + 6
 		case c == '"':
 			i++
 			for i < len(doc) && doc[i] != '"' {
@@ -72,6 +153,9 @@ func hasMutationOperation(doc string) bool {
 			i++
 		case c == '}' || c == ')':
 			depth--
+			if depth < 0 {
+				return true
+			}
 			if depth == 0 && c == '}' {
 				defStart = true
 			}
@@ -90,6 +174,22 @@ func hasMutationOperation(doc string) bool {
 			i = j
 		default:
 			i++
+		}
+	}
+	return false
+}
+
+func hasQueryParam(rawQuery string) bool {
+	if rawQuery == "" {
+		return false
+	}
+	vals, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return true
+	}
+	for k := range vals {
+		if strings.EqualFold(k, "query") {
+			return true
 		}
 	}
 	return false
@@ -121,7 +221,7 @@ func (t *readOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		if tokenMintPath.MatchString(req.URL.Path) || oauthExchange.MatchString(req.URL.Path) {
 			return t.base.RoundTrip(req)
 		}
-		if graphQLPath.MatchString(req.URL.Path) && req.Body != nil {
+		if graphQLPath.MatchString(req.URL.Path) && req.Body != nil && !hasQueryParam(req.URL.RawQuery) {
 			body, err := io.ReadAll(req.Body)
 			_ = req.Body.Close()
 			if err != nil {
