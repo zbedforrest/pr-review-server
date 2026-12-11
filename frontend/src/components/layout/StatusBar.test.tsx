@@ -70,4 +70,19 @@ describe('StatusBar', () => {
     expect(container.querySelectorAll('.status-bar__count-btn').length).toBe(0);
     expect(queryByText(/13 completed, 1 generating, 1082 pending/)).toBeTruthy();
   });
+
+  it('hides Next Poll when polling is disabled', () => {
+    useStatusMock.mockReturnValue({
+      data: makeStatus({
+        seconds_until_next_poll: null,
+        next_poll_at_unix: null,
+      }),
+      isLoading: false,
+      error: null,
+    });
+
+    const { queryByText } = render(<StatusBar />);
+
+    expect(queryByText('Next Poll:')).toBeNull();
+  });
 });
