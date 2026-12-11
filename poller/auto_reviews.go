@@ -155,12 +155,11 @@ func (p *Poller) HandleWebhookDelivery(ctx context.Context, d db.WebhookDelivery
 			if d.Merged {
 				prState = "merged"
 			}
-			p.syncWebhookPRState(d, key, prState)
+			return p.syncWebhookPRState(d, key, prState)
 		}
 		return nil
 	case "reopened":
-		p.syncWebhookPRState(d, key, "open")
-		return nil
+		return p.syncWebhookPRState(d, key, "open")
 	case "ready_for_review", "opened", "synchronize":
 	default:
 		log.Printf("[AUTO-REVIEW] delivery=%s %s: ignoring action %q", d.DeliveryID, key, d.Action)
@@ -242,20 +241,19 @@ func (p *Poller) HandleWebhookDelivery(ctx context.Context, d db.WebhookDelivery
 	return nil
 }
 
-func (p *Poller) syncWebhookPRState(d db.WebhookDelivery, key, prState string) {
+func (p *Poller) syncWebhookPRState(d db.WebhookDelivery, key, prState string) error {
 	existing, err := p.db.GetPR(d.RepoOwner, d.RepoName, d.PRNumber)
 	if err != nil {
-		log.Printf("[WEBHOOK] delivery=%s %s: load PR for %s state sync: %v", d.DeliveryID, key, prState, err)
-		return
+		return fmt.Errorf("delivery %s %s: load PR for %s state sync: %w", d.DeliveryID, key, prState, err)
 	}
 	if existing == nil || existing.PRState == prState {
-		return
+		return nil
 	}
 	if err := p.db.SetPRState(d.RepoOwner, d.RepoName, d.PRNumber, prState); err != nil {
-		log.Printf("[WEBHOOK] delivery=%s %s: set pr_state=%s: %v", d.DeliveryID, key, prState, err)
-		return
+		return fmt.Errorf("delivery %s %s: set pr_state=%s: %w", d.DeliveryID, key, prState, err)
 	}
 	p.broadcastPRUpdate(d.RepoOwner, d.RepoName, d.PRNumber)
+	return nil
 }
 
 // admitAutoReviewIntent runs the standard admission for one queued intent:

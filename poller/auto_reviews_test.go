@@ -2,6 +2,7 @@ package poller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -397,6 +398,67 @@ func TestWebhookReopenedRestoresOpenStateImmediately(t *testing.T) {
 	assert.Equal(t, []string{"pr_updated"}, events)
 	assert.Empty(t, f.intents(t))
 	assert.Empty(t, f.runs())
+}
+
+type failingPRStateDB struct {
+	*MockDatabase
+	getErr error
+	setErr error
+}
+
+func (f *failingPRStateDB) GetPR(owner, repo string, prNumber int) (*db.PR, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	return f.MockDatabase.GetPR(owner, repo, prNumber)
+}
+
+func (f *failingPRStateDB) SetPRState(owner, repo string, prNumber int, state string) error {
+	if f.setErr != nil {
+		return f.setErr
+	}
+	return f.MockDatabase.SetPRState(owner, repo, prNumber, state)
+}
+
+func TestWebhookStateSyncPropagatesDBErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action string
+		merged bool
+		getErr error
+		setErr error
+	}{
+		{name: "closed GetPR error", action: "closed", merged: true, getErr: errors.New("db read failed")},
+		{name: "closed SetPRState error", action: "closed", merged: true, setErr: errors.New("db write failed")},
+		{name: "reopened SetPRState error", action: "reopened", setErr: errors.New("db write failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAutoReviewFixture(t, true, "*")
+			initialState := "open"
+			if tc.action == "reopened" {
+				initialState = "closed"
+			}
+			f.db.PRs["acme/example/7"] = &db.PR{
+				ID: 7, RepoOwner: "acme", RepoName: "example", PRNumber: 7,
+				LastCommitSHA: autoReviewOldHead, Status: "completed",
+				Title: "Ready PR", Author: "alice", PRState: initialState,
+			}
+			f.p.db = &failingPRStateDB{MockDatabase: f.db, getErr: tc.getErr, setErr: tc.setErr}
+			var events []string
+			f.p.EventFunc = func(eventType string, payload interface{}) {
+				events = append(events, eventType)
+			}
+
+			d := readyDelivery(tc.action, autoReviewOldHead, false)
+			d.Merged = tc.merged
+			if tc.action == "closed" {
+				d.State = "closed"
+			}
+			err := f.p.HandleWebhookDelivery(context.Background(), d)
+			require.Error(t, err)
+			assert.Empty(t, events)
+		})
+	}
 }
 
 func TestWebhookLeavesIntentQueuedWhileAnotherReviewIsActive(t *testing.T) {

@@ -2155,6 +2155,15 @@ func (p *Poller) cleanupAndDetectOutdated(ctx context.Context) (removed int, out
 		// empty pr_state are backfilled here so the CI selection, which does
 		// not treat empty as open, stops guessing about them.
 		if !strings.EqualFold(pr.PRState, "open") {
+			current, getErr := p.db.GetPR(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+			if getErr != nil {
+				log.Printf("[STATE-SYNC] ERROR: failed to reload state for PR %s: %v", key, getErr)
+				continue
+			}
+			if current == nil || !strings.EqualFold(current.PRState, pr.PRState) {
+				log.Printf("[STATE-SYNC] PR %s state changed since the batch snapshot, not restoring it to open", key)
+				continue
+			}
 			if pr.PRState == "" {
 				log.Printf("[STATE-SYNC] PR %s is open on GitHub, backfilling empty pr_state", key)
 			} else {
