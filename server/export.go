@@ -25,8 +25,7 @@ type exportReader interface {
 // analysis, so admins never need the database credentials.
 // GET ?table=<name>&offset=<n>&limit=<n>; without table it lists the tables.
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !allowGetOrHead(w, r) {
 		return
 	}
 	user := auth.GetCurrentUser(r)

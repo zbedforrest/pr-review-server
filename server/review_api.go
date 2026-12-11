@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"pr-review-server/auth"
+	"pr-review-server/db"
 	"pr-review-server/gcs"
 	"pr-review-server/pkg/reviewer/payload"
 )
@@ -70,6 +71,10 @@ type reviewAPICounts struct {
 	Low      int `json:"low"`
 }
 
+type caseInsensitivePRLookup interface {
+	GetPRCaseInsensitive(owner, repo string, prNumber int) (*db.PR, error)
+}
+
 // handleGetReview serves GET /api/review/{owner}/{repo}/{pr}.
 //
 // Path:    /api/review/{owner}/{repo}/{pr}
@@ -86,6 +91,9 @@ type reviewAPICounts struct {
 // 404 when the PR is unknown / has no review / the pinned sha has no file,
 // 502 when storage is configured but unreachable.
 func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
+	if !allowGetOrHead(w, r) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 
 	user := auth.GetCurrentUser(r)
@@ -101,6 +109,11 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pr, err := s.db.GetPR(owner, repo, prNumber)
+	if err == nil && pr == nil {
+		if lookup, ok := s.db.(caseInsensitivePRLookup); ok {
+			pr, err = lookup.GetPRCaseInsensitive(owner, repo, prNumber)
+		}
+	}
 	if err != nil {
 		log.Printf("[API/review] db error %s/%s#%d: %v", owner, repo, prNumber, err)
 		http.Error(w, "Failed to look up PR", http.StatusInternalServerError)
@@ -113,8 +126,13 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "PR not found", http.StatusNotFound)
 			return
 		}
-		owner, repo = pr.RepoOwner, pr.RepoName
 		banner = closedPRBanner
+	}
+	if pr.RepoOwner != "" {
+		owner = pr.RepoOwner
+	}
+	if pr.RepoName != "" {
+		repo = pr.RepoName
 	}
 
 	inFlight := isInFlightStatus(pr.Status)
@@ -124,6 +142,7 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 	pinnedSHA := strings.TrimSpace(r.URL.Query().Get("sha"))
 	runID := strings.TrimSpace(r.URL.Query().Get("run_id"))
 	var filename string
+	pinnedRunPath := ""
 	if runID != "" {
 		if !isSafeRunID(runID) {
 			http.Error(w, "Invalid run_id", http.StatusBadRequest)
@@ -134,12 +153,48 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		filename = gcs.ReviewRunFileName(owner, repo, prNumber, pinnedSHA, runID)
+		// Run objects keep the owner/repo casing they were stored under, which can differ from the PR row.
+		if run, runErr := s.db.GetReviewRun(runID); runErr == nil && run != nil && run.HTMLPath != "" &&
+			strings.EqualFold(run.RepoOwner, owner) && strings.EqualFold(run.RepoName, repo) &&
+			run.PRNumber == prNumber && shaPrefixMatch(pinnedSHA, run.CommitSHA) {
+			filename = run.HTMLPath
+		}
 	} else if pinnedSHA != "" {
 		if !isSafeSHA(pinnedSHA) {
 			http.Error(w, "Invalid sha", http.StatusBadRequest)
 			return
 		}
-		filename = gcs.ReviewFileName(owner, repo, prNumber, pinnedSHA)
+		if isFullSHA(pinnedSHA) {
+			runs, err := s.db.ListReviewRuns(db.ReviewRunFilter{
+				RepoOwner: owner, RepoName: repo, PRNumber: prNumber,
+				CommitSHA: strings.ToLower(pinnedSHA), Status: db.ReviewRunStatusCompleted, Limit: 20,
+			})
+			if err != nil {
+				log.Printf("[API/review] list review runs error %s/%s#%d: %v", owner, repo, prNumber, err)
+			} else {
+				var fallbackPath string
+				for _, run := range runs {
+					if run.HTMLPath == "" {
+						continue
+					}
+					if run.PublicationStatus == "published" {
+						filename = run.HTMLPath
+						pinnedRunPath = run.HTMLPath
+						break
+					}
+					if fallbackPath == "" {
+						fallbackPath = run.HTMLPath
+					}
+				}
+				if filename == "" && fallbackPath != "" {
+					filename = fallbackPath
+					pinnedRunPath = fallbackPath
+				}
+			}
+		}
+		if filename == "" {
+			filename = gcs.ReviewFileName(owner, repo, prNumber, pinnedSHA)
+		}
 	} else {
 		filename = pr.ReviewHTMLPath
 	}
@@ -185,7 +240,7 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 	// Defense-in-depth path-traversal guard, mirroring handleReviewFromGCS.
 	cleaned := filepath.Clean(filename)
 	cleanedSlash := filepath.ToSlash(cleaned)
-	trustedRunPath := strings.HasPrefix(cleanedSlash, "runs/") && (runID != "" || (pinnedSHA == "" && filename == pr.ReviewHTMLPath) || filename == restored)
+	trustedRunPath := strings.HasPrefix(cleanedSlash, "runs/") && (runID != "" || (pinnedSHA == "" && filename == pr.ReviewHTMLPath) || filename == restored || (pinnedRunPath != "" && filename == pinnedRunPath))
 	if strings.Contains(cleanedSlash, "..") || filepath.IsAbs(cleaned) || (!trustedRunPath && strings.ContainsRune(cleanedSlash, '/')) {
 		http.Error(w, "Invalid review path", http.StatusBadRequest)
 		return
@@ -222,38 +277,13 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ?format=html keeps the raw HTML escape hatch for humans / debugging.
-	// Everything else returns the structured payload.
-	if wantHTML {
+	if wantHTML && pinnedSHA == "" {
 		if banner != "" {
 			html = withBanner(html, fmt.Sprintf(banner, shortSHA(commitSHAFromFilename(filename))))
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(html) // nolint:errcheck
 		return
-	}
-
-	reviewSHA := pinnedSHA
-	if reviewSHA == "" {
-		reviewSHA = commitSHAFromFilename(filename)
-	}
-	resp := reviewAPIResponse{
-		Owner:        owner,
-		Repo:         repo,
-		PRNumber:     prNumber,
-		PRStatus:     pr.Status,
-		IsInFlight:   inFlight,
-		ErrorMessage: pr.ErrorMessage,
-		CommitSHA:    reviewSHA,
-		HeadSHA:      pr.LastCommitSHA,
-		IsStale:      !shaPrefixMatch(reviewSHA, pr.LastCommitSHA),
-		GeneratedAt:  pr.LastReviewedAt,
-		ReviewPath:   filename,
-		ReviewURL:    buildReviewURL(r, filename),
-		Counts: reviewAPICounts{
-			Critical: pr.CriticalCount,
-			Medium:   pr.MediumCount,
-			Low:      pr.LowCount,
-		},
 	}
 
 	// Try to load the structured findings sidecar. If absent (review predates
@@ -277,43 +307,76 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var sidecar *payload.Payload
 	if sidecarErr == nil {
 		pl, err := payload.Decode(sidecarBytes)
 		if err != nil {
 			log.Printf("[API/review] malformed sidecar %s: %v", sidecarName, err)
 		} else {
-			// For an unpinned request, prefer the sidecar's full commit SHA while
-			// retaining the path-derived short SHA when no sidecar is available.
-			if pinnedSHA == "" && pl.CommitSHA != "" {
-				reviewSHA = pl.CommitSHA
-				resp.CommitSHA = reviewSHA
-				resp.IsStale = !shaPrefixMatch(reviewSHA, pr.LastCommitSHA)
-			}
-			resp.Findings = pl.Findings
-			resp.SchemaVersion = pl.SchemaVersion
-			resp.ReviewRun = pl.ReviewRun
-			if pl.ReviewRun != nil {
-				if pl.ReviewRun.HTMLPath != "" {
-					resp.RunReviewURL = buildReviewURL(r, pl.ReviewRun.HTMLPath)
-				}
-				if pl.ReviewRun.JSONPath != "" {
-					resp.RunFindingsURL = buildReviewURL(r, pl.ReviewRun.JSONPath)
-				}
-			}
-			resp.Counts = reviewAPICounts{
-				Critical: pl.Counts.Critical,
-				Medium:   pl.Counts.Medium,
-				Low:      pl.Counts.Low,
-			}
-			if pl.ReviewRun != nil && !pl.ReviewRun.CompletedAt.IsZero() {
-				completedAt := pl.ReviewRun.CompletedAt
-				resp.GeneratedAt = &completedAt
-			}
-			resp.FindingsAvailable = true
+			sidecar = &pl
 		}
 	} else if !errors.Is(sidecarErr, errReviewNotFound) {
 		// Non-not-found sidecar error: log but don't fail. HTML view still works.
 		log.Printf("[API/review] sidecar fetch error for %s: %v", sidecarName, sidecarErr)
+	}
+
+	reviewSHA := s.servedReviewSHA(pr, owner, repo, prNumber, filename, runID, sidecar)
+	if pinnedSHA != "" && !pinnedSHAMatches(pinnedSHA, reviewSHA) {
+		http.Error(w, "Review file not found", http.StatusNotFound)
+		return
+	}
+
+	if wantHTML {
+		if banner != "" {
+			html = withBanner(html, fmt.Sprintf(banner, shortSHA(reviewSHA)))
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(html) // nolint:errcheck
+		return
+	}
+
+	resp := reviewAPIResponse{
+		Owner:        owner,
+		Repo:         repo,
+		PRNumber:     prNumber,
+		PRStatus:     pr.Status,
+		IsInFlight:   inFlight,
+		ErrorMessage: pr.ErrorMessage,
+		CommitSHA:    reviewSHA,
+		HeadSHA:      pr.LastCommitSHA,
+		IsStale:      !shaPrefixMatch(reviewSHA, pr.LastCommitSHA),
+		GeneratedAt:  pr.LastReviewedAt,
+		ReviewPath:   filename,
+		ReviewURL:    buildReviewURL(r, filename),
+		Counts: reviewAPICounts{
+			Critical: pr.CriticalCount,
+			Medium:   pr.MediumCount,
+			Low:      pr.LowCount,
+		},
+	}
+
+	if sidecar != nil {
+		resp.Findings = sidecar.Findings
+		resp.SchemaVersion = sidecar.SchemaVersion
+		resp.ReviewRun = sidecar.ReviewRun
+		if sidecar.ReviewRun != nil {
+			if sidecar.ReviewRun.HTMLPath != "" {
+				resp.RunReviewURL = buildReviewURL(r, sidecar.ReviewRun.HTMLPath)
+			}
+			if sidecar.ReviewRun.JSONPath != "" {
+				resp.RunFindingsURL = buildReviewURL(r, sidecar.ReviewRun.JSONPath)
+			}
+		}
+		resp.Counts = reviewAPICounts{
+			Critical: sidecar.Counts.Critical,
+			Medium:   sidecar.Counts.Medium,
+			Low:      sidecar.Counts.Low,
+		}
+		if sidecar.ReviewRun != nil && !sidecar.ReviewRun.CompletedAt.IsZero() {
+			completedAt := sidecar.ReviewRun.CompletedAt
+			resp.GeneratedAt = &completedAt
+		}
+		resp.FindingsAvailable = true
 	}
 
 	// ?format=md returns the compact, coding-agent-optimized Markdown export as
@@ -480,6 +543,57 @@ func shaPrefixMatch(a, b string) bool {
 		return strings.HasPrefix(b, a)
 	}
 	return strings.HasPrefix(a, b)
+}
+
+func pinnedSHAMatches(pin, served string) bool {
+	if pin == "" {
+		return true
+	}
+	if served == "" {
+		return false
+	}
+	pin = strings.ToLower(pin)
+	served = strings.ToLower(served)
+	if isFullSHA(pin) {
+		return pin == served
+	}
+	return shaPrefixMatch(pin, served)
+}
+
+func runIDFromFilename(filename string) string {
+	if !strings.HasSuffix(filename, ".html") {
+		return ""
+	}
+	trimmed := strings.TrimSuffix(filepath.ToSlash(filename), ".html")
+	segments := strings.Split(trimmed, "/")
+	if len(segments) == 6 && segments[0] == "runs" && isSafeRunID(segments[5]) {
+		return segments[5]
+	}
+	return ""
+}
+
+func (s *Server) servedReviewSHA(pr *db.PR, owner, repo string, prNumber int, filename, runID string, sidecar *payload.Payload) string {
+	if sidecar != nil && sidecar.CommitSHA != "" {
+		return sidecar.CommitSHA
+	}
+	fileRunID := runID
+	if fileRunID == "" {
+		fileRunID = runIDFromFilename(filename)
+	}
+	if fileRunID != "" {
+		if run, err := s.db.GetReviewRun(fileRunID); err == nil && run != nil &&
+			strings.EqualFold(run.RepoOwner, owner) && strings.EqualFold(run.RepoName, repo) &&
+			run.PRNumber == prNumber && run.CommitSHA != "" {
+			return run.CommitSHA
+		}
+	}
+	fileSHA := commitSHAFromFilename(filename)
+	if pr != nil && pr.Status == "completed" && pr.ReviewHTMLPath != "" &&
+		filename == filepath.Clean(pr.ReviewHTMLPath) && pr.LastCommitSHA != "" &&
+		(fileSHA == "" || shaPrefixMatch(strings.ToLower(fileSHA), strings.ToLower(pr.LastCommitSHA))) {
+		return pr.LastCommitSHA
+	}
+	return fileSHA
 }
 
 // isSafeSHA validates a user-supplied ?sha= value: hex chars only, length 4-64.

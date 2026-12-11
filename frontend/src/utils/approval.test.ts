@@ -13,6 +13,11 @@ describe('approval scope', () => {
     const prs = [pr(), pr({ number: 2, draft: true }), pr({ number: 3, hidden: true }), pr({ number: 4, is_mine: true }), pr({ number: 5, pr_state: 'closed' }), pr({ number: 6, repo: 'other' })];
     expect(approvalScope(prs, { repos: ['acme/example'] }).map(p => p.number)).toEqual([1, 2]);
   });
+  it('accepts 64-character SHA-256 commit ids and rejects invalid lengths', () => {
+    const sha256 = 'a'.repeat(64);
+    const prs = [pr({ number: 1, commit_sha: sha256 }), pr({ number: 2, commit_sha: 'a'.repeat(41) })];
+    expect(approvalScope(prs, {}).map(p => p.number)).toEqual([1]);
+  });
 });
 describe('candidate freshness', () => {
   it('removes expired and failed candidates from positive counts', () => {

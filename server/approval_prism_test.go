@@ -181,3 +181,27 @@ func TestApprovalPRismReusesAnImmutableSidecarAlreadyRead(t *testing.T) {
 		t.Fatalf("second collection did not reuse the sidecar: %+v %v", sources, err)
 	}
 }
+
+func TestApprovalPRismAcceptsSHA256CommitSHA(t *testing.T) {
+	sha := strings.Repeat("a", 64)
+	target := approval.Target{Owner: "acme", Repo: "example", Number: 7, ExpectedHeadSHA: sha}
+	run := db.ReviewRun{RunID: "run-sha256", RepoOwner: "acme", RepoName: "example", PRNumber: 7, CommitSHA: sha, Status: db.ReviewRunStatusCompleted, AcceptedAt: time.Unix(1, 0), UpdatedAt: time.Unix(2, 0)}
+	run.JSONPath = gcs.ReviewRunJSONFileName(run.RepoOwner, run.RepoName, run.PRNumber, sha, run.RunID)
+	history := &approvalRunHistoryFixture{runs: []db.ReviewRun{run}}
+	s := &Server{db: history, cfg: &config.Config{ReviewsDir: t.TempDir()}}
+	pl := payload.Payload{SchemaVersion: "2", Owner: "acme", Repo: "example", PRNumber: 7, CommitSHA: sha, ReviewRun: &payload.ReviewRunInfo{RunID: run.RunID, JSONPath: run.JSONPath, CompletedAt: time.Unix(2, 0)}, Findings: []payload.Finding{{ID: "f1", File: "file.go", Line: 12, Comment: "missing validation", State: "confirmed", Active: true}}}
+	writeApprovalSidecar(t, s, run.JSONPath, pl)
+
+	sources, evidence, concerns, endpoints, err := s.collectApprovalPRism(context.Background(), target)
+	if err != nil {
+		t.Fatalf("collectApprovalPRism rejected 64-char SHA: %v", err)
+	}
+	if len(sources) != 1 || sources[0].RevisionRelation != "current" || len(evidence) != 2 || len(concerns) != 1 || concerns[0].OriginalRevision != sha {
+		t.Fatalf("unexpected result: sources=%+v evidence=%+v concerns=%+v", sources, evidence, concerns)
+	}
+	for _, endpoint := range endpoints {
+		if !endpoint.Complete {
+			t.Fatalf("incomplete %+v", endpoint)
+		}
+	}
+}

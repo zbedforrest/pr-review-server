@@ -63,3 +63,34 @@ func TestAgentLink_RejectsMissingOrUnsafeParams(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, w.Code, "query %q", q)
 	}
 }
+
+func TestAgentLink_RejectsUnicodeWhitespaceAndControlCharsInFindingID(t *testing.T) {
+	badRunes := []struct {
+		name string
+		r    rune
+	}{
+		{"nbsp", '\u00a0'},
+		{"nel", '\u0085'},
+		{"em_space", '\u2003'},
+		{"line_sep", '\u2028'},
+		{"ideographic_space", '\u3000'},
+		{"nul", '\u0000'},
+		{"esc", '\u001b'},
+		{"del", '\u007f'},
+		{"apc", '\u009f'},
+		{"zwsp", '\u200b'},
+		{"rlo", '\u202e'},
+	}
+	for _, tc := range badRunes {
+		fid := "a" + string(tc.r) + "b.go:1:abc123def456"
+		q := "?" + url.Values{
+			"o": {"acme"},
+			"r": {"example"},
+			"n": {"1"},
+			"f": {fid},
+			"p": {"a.go"},
+		}.Encode()
+		w := doAgentLink(t, q)
+		assert.Equal(t, http.StatusBadRequest, w.Code, "case %s (%U)", tc.name, tc.r)
+	}
+}

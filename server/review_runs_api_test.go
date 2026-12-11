@@ -273,6 +273,110 @@ func TestCreateReviewRunPersistsResolvedConfigAndIdempotency(t *testing.T) {
 	assert.Contains(t, conflictRecorder.Body.String(), "idempotency_key_reused")
 }
 
+func TestCreateReviewRunIdempotencyHashIncludesPublish(t *testing.T) {
+	headSHA := "0123456789abcdef0123456789abcdef01234567"
+	s, _, apiPoller, userID := newReviewAPIServer(t, githubPRResponse(headSHA))
+
+	bodyTrue := `{"target":{"owner":"acme","repo":"example","pull_request":42},"publish":true}`
+	req1 := addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(bodyTrue)), *userID)
+	req1.Header.Set("Idempotency-Key", "publish-check-1")
+	w1 := httptest.NewRecorder()
+	s.handleReviewRuns(w1, req1)
+	require.Equal(t, http.StatusAccepted, w1.Code, w1.Body.String())
+	require.Len(t, apiPoller.jobs, 1)
+
+	bodyOmitted := `{"target":{"owner":"acme","repo":"example","pull_request":42}}`
+	reqReplay := addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(bodyOmitted)), *userID)
+	reqReplay.Header.Set("Idempotency-Key", "publish-check-1")
+	wReplay := httptest.NewRecorder()
+	s.handleReviewRuns(wReplay, reqReplay)
+	assert.Equal(t, http.StatusAccepted, wReplay.Code, wReplay.Body.String())
+	assert.Equal(t, "true", wReplay.Header().Get("Idempotency-Replayed"))
+
+	bodyFalse := `{"target":{"owner":"acme","repo":"example","pull_request":42},"publish":false}`
+	reqConflict := addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(bodyFalse)), *userID)
+	reqConflict.Header.Set("Idempotency-Key", "publish-check-1")
+	wConflict := httptest.NewRecorder()
+	s.handleReviewRuns(wConflict, reqConflict)
+	assert.Equal(t, http.StatusConflict, wConflict.Code, wConflict.Body.String())
+	assert.Contains(t, wConflict.Body.String(), "idempotency_key_reused")
+	assert.Len(t, apiPoller.jobs, 1)
+}
+
+func TestCreateReviewRunIdempotencyReplaysLegacyV1Hash(t *testing.T) {
+	headSHA := "0123456789abcdef0123456789abcdef01234567"
+	s, database, apiPoller, userID := newReviewAPIServer(t, githubPRResponse(headSHA))
+
+	legacyBody, err := json.Marshal(struct {
+		Version int                   `json:"version"`
+		Target  createReviewRunTarget `json:"target"`
+		Config  runconfig.Overrides   `json:"config"`
+	}{
+		Version: 1,
+		Target:  createReviewRunTarget{Owner: "acme", Repo: "example", PullRequest: 42},
+	})
+	require.NoError(t, err)
+	legacyHash := sha256Hex(string(legacyBody))
+
+	now := time.Now().UTC()
+	effectiveJSON, err := json.Marshal(apiPoller.defaults)
+	require.NoError(t, err)
+	require.NoError(t, database.CreateReviewRun(&db.ReviewRun{
+		RunID:               "run-00000000000000000000000000000042",
+		RepoOwner:           "acme",
+		RepoName:            "example",
+		PRNumber:            42,
+		CommitSHA:           headSHA,
+		RequestedByUserID:   userID,
+		TriggerSource:       "api_v1",
+		Status:              db.ReviewRunStatusQueued,
+		RequestedConfigJSON: "{}",
+		EffectiveConfigJSON: string(effectiveJSON),
+		ConfigSourcesJSON:   "{}",
+		ConfigHash:          "hash",
+		ConfigSchemaVersion: 1,
+		Profile:             "full",
+		AcceptedAt:          now,
+		QueuedAt:            now,
+		IdempotencyScope:    "user:" + strconv.Itoa(*userID),
+		IdempotencyKeyHash:  sha256Hex("legacy-v1-key"),
+		RequestHash:         legacyHash,
+	}))
+
+	retryReq := addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(`{"target":{"owner":"acme","repo":"example","pull_request":42}}`)), *userID)
+	retryReq.Header.Set("Idempotency-Key", "legacy-v1-key")
+	retryRec := httptest.NewRecorder()
+	s.handleReviewRuns(retryRec, retryReq)
+	require.Equal(t, http.StatusAccepted, retryRec.Code, retryRec.Body.String())
+	assert.Equal(t, "true", retryRec.Header().Get("Idempotency-Replayed"))
+	var replayed reviewRunResponse
+	require.NoError(t, json.Unmarshal(retryRec.Body.Bytes(), &replayed))
+	assert.Equal(t, "run-00000000000000000000000000000042", replayed.RunID)
+	assert.Empty(t, apiPoller.jobs)
+
+	diffReq := addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(`{"target":{"owner":"acme","repo":"example","pull_request":99}}`)), *userID)
+	diffReq.Header.Set("Idempotency-Key", "legacy-v1-key")
+	diffRec := httptest.NewRecorder()
+	s.handleReviewRuns(diffRec, diffReq)
+	assert.Equal(t, http.StatusConflict, diffRec.Code, diffRec.Body.String())
+	assert.Contains(t, diffRec.Body.String(), "idempotency_key_reused")
+
+	trueReq := addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(`{"target":{"owner":"acme","repo":"example","pull_request":42},"publish":true}`)), *userID)
+	trueReq.Header.Set("Idempotency-Key", "legacy-v1-key")
+	trueRec := httptest.NewRecorder()
+	s.handleReviewRuns(trueRec, trueReq)
+	require.Equal(t, http.StatusAccepted, trueRec.Code, trueRec.Body.String())
+	assert.Equal(t, "true", trueRec.Header().Get("Idempotency-Replayed"))
+	assert.Empty(t, apiPoller.jobs)
+
+	falseReq := addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(`{"target":{"owner":"acme","repo":"example","pull_request":42},"publish":false}`)), *userID)
+	falseReq.Header.Set("Idempotency-Key", "legacy-v1-key")
+	falseRec := httptest.NewRecorder()
+	s.handleReviewRuns(falseRec, falseReq)
+	assert.Equal(t, http.StatusConflict, falseRec.Code, falseRec.Body.String())
+	assert.Contains(t, falseRec.Body.String(), "idempotency_key_reused")
+}
+
 func TestCreateReviewRunStrictInputAndRejectedRequestsHaveNoPRSideEffects(t *testing.T) {
 	headSHA := "0123456789abcdef0123456789abcdef01234567"
 	s, database, apiPoller, userID := newReviewAPIServer(t, githubPRResponse(headSHA))
@@ -548,4 +652,198 @@ func insertReviewAPIRun(t *testing.T, database db.Database, apiPoller *reviewAPI
 		LeaseHolder: "internal-worker", IdempotencyScope: "user:999", IdempotencyKeyHash: runID,
 		RequestHash: "hidden-request-hash",
 	}))
+}
+
+func TestInFlightReviewRunKeepsReportLinks(t *testing.T) {
+	for i, status := range []string{db.ReviewRunStatusQueued, db.ReviewRunStatusRunning} {
+		t.Run(status, func(t *testing.T) {
+			s, database, apiPoller, userID := newReviewAPIServer(t, githubPRResponse("0123456789abcdef0123456789abcdef01234567"))
+			runID := fmt.Sprintf("run-5000000000000000000000000000000%d", i+1)
+			insertReviewAPIRun(t, database, apiPoller, runID, time.Date(2026, 8, 19, 12, 0, i, 0, time.UTC))
+			require.NoError(t, database.PatchReviewRun(runID, db.ReviewRunPatch{Status: &status}))
+
+			req := addReviewAPIUser(httptest.NewRequest(http.MethodGet, reviewRunsPathPrefix+runID, nil), *userID)
+			rec := httptest.NewRecorder()
+			s.handleReviewRunByID(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+			var got reviewRunResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+			assert.NotEmpty(t, got.Links.Review)
+			assert.NotEmpty(t, got.Links.Findings)
+		})
+	}
+}
+
+func TestFailedReviewRunOmitsReportLinksAndExposesFailureCause(t *testing.T) {
+	s, database, apiPoller, userID := newReviewAPIServer(t, githubPRResponse("0123456789abcdef0123456789abcdef01234567"))
+	acceptedAt := time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		runID        string
+		terminalCode string
+		failureStage string
+		wantMessage  string
+	}{
+		{
+			runID:        "run-40000000000000000000000000000001",
+			terminalCode: "wall_clock_timeout",
+			failureStage: "agent",
+			wantMessage:  "the review agent timed out before finishing",
+		},
+		{
+			runID:        "run-40000000000000000000000000000002",
+			terminalCode: "fallback_failed",
+			failureStage: "fallback",
+			wantMessage:  "first-pass finders failed and the backup review agent failed",
+		},
+		{
+			runID:        "run-40000000000000000000000000000003",
+			terminalCode: "fallback_timeout",
+			failureStage: "fallback",
+			wantMessage:  "first-pass finders failed and the backup review agent timed out",
+		},
+		{
+			runID:        "run-40000000000000000000000000000004",
+			terminalCode: "agent_error",
+			failureStage: "agent",
+			wantMessage:  "the review agent failed to produce a review",
+		},
+		{
+			runID:        "run-40000000000000000000000000000005",
+			terminalCode: "checkout_failed",
+			failureStage: "checkout",
+			wantMessage:  "the repository could not be checked out (the base branch may have been deleted)",
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.terminalCode, func(t *testing.T) {
+			insertReviewAPIRun(t, database, apiPoller, tc.runID, acceptedAt.Add(time.Duration(i)*time.Second))
+			status := db.ReviewRunStatusFailed
+			code := tc.terminalCode
+			stage := tc.failureStage
+			summary := "internal failure detail"
+			require.NoError(t, database.PatchReviewRun(tc.runID, db.ReviewRunPatch{
+				Status: &status, TerminalCode: &code, FailureStage: &stage, ErrorSummary: &summary,
+			}))
+
+			req := addReviewAPIUser(httptest.NewRequest(http.MethodGet, reviewRunsPathPrefix+tc.runID, nil), *userID)
+			rec := httptest.NewRecorder()
+			s.handleReviewRunByID(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+			var got reviewRunResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+			require.NotNil(t, got.Failure)
+			assert.Equal(t, tc.terminalCode, got.Failure.Code)
+			assert.Equal(t, tc.failureStage, got.Failure.Stage)
+			assert.Equal(t, tc.wantMessage, got.Failure.Message)
+			assert.Equal(t, reviewRunsPathPrefix+tc.runID, got.Links.Self)
+			assert.Empty(t, got.Links.Review)
+			assert.Empty(t, got.Links.Findings)
+			assert.NotContains(t, rec.Body.String(), `"review":`)
+			assert.NotContains(t, rec.Body.String(), `"findings":`)
+		})
+	}
+
+	require.NoError(t, database.SetPRGeneratingForReviewRun(
+		"acme", "widgets", 42,
+		"0123456789abcdef0123456789abcdef01234567",
+		"Title", "alice", nil, false,
+		"run-40000000000000000000000000000001",
+	))
+	projected, err := database.SetPRErrorForReviewRun("acme", "widgets", 42, "run-40000000000000000000000000000001", "raw error")
+	require.NoError(t, err)
+	require.True(t, projected)
+	resp := s.getPRResponseForUser(*userID, "acme", "widgets", 42)
+	require.NotNil(t, resp)
+	assert.Equal(t, "wall_clock_timeout", resp.FailureCode)
+	assert.Equal(t, "the review agent timed out before finishing", resp.FailureMessage)
+
+	projected, err = database.SetPRErrorIfNoLiveReview("acme", "widgets", 42, "invalid deployment review defaults")
+	require.NoError(t, err)
+	require.True(t, projected)
+	noRunResp := s.getPRResponseForUser(*userID, "acme", "widgets", 42)
+	require.NotNil(t, noRunResp)
+	assert.Empty(t, noRunResp.FailureCode)
+	assert.Empty(t, noRunResp.FailureMessage)
+	assert.Equal(t, "invalid deployment review defaults", noRunResp.ErrorMessage)
+}
+
+type countingFailureBatchDB struct {
+	db.Database
+	batchGetter reviewRunBatchGetter
+	batchCalls  int
+	listCalls   int
+}
+
+func (c *countingFailureBatchDB) GetReviewRunsByIDs(runIDs []string) (map[string]*db.ReviewRun, error) {
+	c.batchCalls++
+	return c.batchGetter.GetReviewRunsByIDs(runIDs)
+}
+
+func (c *countingFailureBatchDB) ListReviewRuns(filter db.ReviewRunFilter) ([]db.ReviewRun, error) {
+	c.listCalls++
+	return c.Database.ListReviewRuns(filter)
+}
+
+func TestHandleGetPRsBatchesFailureRunLookupByProjectionRunID(t *testing.T) {
+	s, database, apiPoller, userID := newReviewAPIServer(t, githubPRResponse("0123456789abcdef0123456789abcdef01234567"))
+	acceptedAt := time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC)
+
+	insertWithCode := func(runID string, prNum int, code string, at time.Time) {
+		insertReviewAPIRun(t, database, apiPoller, runID, at)
+		status := db.ReviewRunStatusFailed
+		stage := "agent"
+		require.NoError(t, database.PatchReviewRun(runID, db.ReviewRunPatch{
+			Status: &status, TerminalCode: &code, FailureStage: &stage,
+		}))
+		require.NoError(t, database.SetPRGeneratingForReviewRun(
+			"acme", "widgets", prNum,
+			"0123456789abcdef0123456789abcdef01234567",
+			"Title", "alice", nil, false,
+			runID,
+		))
+		projected, err := database.SetPRErrorForReviewRun("acme", "widgets", prNum, runID, "raw error")
+		require.NoError(t, err)
+		require.True(t, projected)
+		pr, err := database.GetPR("acme", "widgets", prNum)
+		require.NoError(t, err)
+		require.NoError(t, database.EnsureUserPRView(*userID, pr.ID, false))
+	}
+
+	insertWithCode("run-41000000000000000000000000000001", 101, "wall_clock_timeout", acceptedAt)
+	insertWithCode("run-41000000000000000000000000000002", 102, "fallback_timeout", acceptedAt.Add(time.Second))
+
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: "acme", RepoName: "widgets", PRNumber: 103,
+		LastCommitSHA: "0123456789abcdef0123456789abcdef01234567",
+		Status:        "error",
+		ErrorMessage:  "invalid deployment review defaults",
+	}))
+	pr103, err := database.GetPR("acme", "widgets", 103)
+	require.NoError(t, err)
+	require.NoError(t, database.EnsureUserPRView(*userID, pr103.ID, false))
+
+	counting := &countingFailureBatchDB{Database: database, batchGetter: database}
+	s.db = counting
+
+	req := addReviewAPIUser(httptest.NewRequest(http.MethodGet, "/api/prs", nil), *userID)
+	rec := httptest.NewRecorder()
+	s.handleGetPRs(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	assert.Equal(t, 1, counting.batchCalls, "errored PRs must be resolved in one batched query")
+	assert.Zero(t, counting.listCalls, "PR list must not query ListReviewRuns per errored PR")
+
+	var prs []PRResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &prs))
+	byNumber := make(map[int]PRResponse, len(prs))
+	for _, pr := range prs {
+		byNumber[pr.Number] = pr
+	}
+	assert.Equal(t, "wall_clock_timeout", byNumber[101].FailureCode)
+	assert.Equal(t, "fallback_timeout", byNumber[102].FailureCode)
+	assert.Empty(t, byNumber[103].FailureCode)
+	assert.Equal(t, "invalid deployment review defaults", byNumber[103].ErrorMessage)
 }

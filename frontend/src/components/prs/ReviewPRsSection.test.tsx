@@ -11,6 +11,7 @@ import {
 
 const usePRsMock = vi.fn();
 const useCurrentUserMock = vi.fn();
+const useStatusMock = vi.fn();
 const useTelemetryMock = vi.fn();
 
 vi.mock('@/hooks/usePRs', () => ({
@@ -19,6 +20,10 @@ vi.mock('@/hooks/usePRs', () => ({
 
 vi.mock('@/hooks/useCurrentUser', () => ({
   useCurrentUser: () => useCurrentUserMock(),
+}));
+
+vi.mock('@/hooks/useStatus', () => ({
+  useStatus: () => useStatusMock(),
 }));
 
 vi.mock('@/hooks/useTelemetry', () => ({
@@ -86,6 +91,9 @@ describe('ReviewPRsSection', () => {
     useCurrentUserMock.mockReturnValue({
       data: { github_username: 'alice' },
     });
+    useStatusMock.mockReturnValue({
+      data: { polling_enabled: true },
+    });
   });
 
   afterEach(() => {
@@ -103,6 +111,33 @@ describe('ReviewPRsSection', () => {
     });
 
     expect(track).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the syncing banner when there are no PRs and polling is enabled', () => {
+    useTelemetryMock.mockReturnValue({ track: vi.fn() });
+    useStatusMock.mockReturnValue({ data: { polling_enabled: true } });
+
+    const { getByText } = render(<ReviewPRsSection />);
+
+    expect(getByText('Syncing your PRs...')).toBeTruthy();
+  });
+
+  it('hides the syncing banner when polling is disabled on the server', () => {
+    useTelemetryMock.mockReturnValue({ track: vi.fn() });
+    useStatusMock.mockReturnValue({ data: { polling_enabled: false } });
+
+    const { queryByText } = render(<ReviewPRsSection />);
+
+    expect(queryByText('Syncing your PRs...')).toBeNull();
+  });
+
+  it('hides the syncing banner until server status confirms polling is enabled', () => {
+    useTelemetryMock.mockReturnValue({ track: vi.fn() });
+    useStatusMock.mockReturnValue({ data: undefined });
+
+    const { queryByText } = render(<ReviewPRsSection />);
+
+    expect(queryByText('Syncing your PRs...')).toBeNull();
   });
 
   it('applies search, team, and repo filters as an intersection for review PRs', () => {

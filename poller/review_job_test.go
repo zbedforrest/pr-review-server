@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"pr-review-server/db"
 	"pr-review-server/gcs"
 	"pr-review-server/github"
+	"pr-review-server/pkg/reviewer/ensemble"
 	"pr-review-server/pkg/reviewer/llm"
 	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/runconfig"
@@ -2551,5 +2553,341 @@ func TestLocalReviewAliasPreservesImmutableRunHistory(t *testing.T) {
 	pr.ReviewHTMLPath = "legacy-custom-review.html"
 	if got := localReviewAlias(*pr); got != pr.ReviewHTMLPath {
 		t.Fatalf("localReviewAlias(legacy path) = %q, want %q", got, pr.ReviewHTMLPath)
+	}
+}
+
+type shownReview struct {
+	pr         db.PR
+	confidence int
+}
+
+// completedReviewWithNewerSupersededRun leaves the PR row showing a completed,
+// scored review by runID, plus a newer superseded completed run for the same
+// head that the row never showed.
+func completedReviewWithNewerSupersededRun(t *testing.T, p *Poller, database *MockDatabase, runID string) shownReview {
+	t.Helper()
+	job := reviewJobWithoutAgent(t, runID)
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		LastCommitSHA: job.PR.CommitSHA, Status: "pending", Author: job.PR.Author,
+	}))
+	require.NoError(t, p.ProcessReviewJob(context.Background(), job))
+	waitForReviewJob(t, p, job)
+
+	row, err := database.GetPR(job.PR.Owner, job.PR.Repo, job.PR.Number)
+	require.NoError(t, err)
+	require.Equal(t, "completed", row.Status)
+	require.Equal(t, runID, row.ReviewRunID)
+	require.NotEmpty(t, row.ReviewHTMLPath)
+	require.NotEmpty(t, row.ReviewRunJSON)
+	require.Equal(t, 1, row.CriticalCount)
+	require.NotNil(t, row.MergeConfidence)
+
+	database.mu.Lock()
+	superseded := *database.ReviewRuns[runID]
+	superseded.RunID = runID[:len(runID)-1] + "f"
+	superseded.AcceptedAt = superseded.AcceptedAt.Add(time.Minute)
+	superseded.PublicationStatus = "superseded"
+	superseded.CriticalCount, superseded.MediumCount, superseded.LowCount = 0, 4, 6
+	superseded.Verdict = "approve"
+	database.ReviewRuns[superseded.RunID] = &superseded
+	database.mu.Unlock()
+
+	return shownReview{pr: *row, confidence: *row.MergeConfidence}
+}
+
+func assertRowShows(t *testing.T, database *MockDatabase, want shownReview) {
+	t.Helper()
+	got, err := database.GetPR(want.pr.RepoOwner, want.pr.RepoName, want.pr.PRNumber)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "completed", got.Status)
+	assert.Empty(t, got.ErrorMessage)
+	assert.Nil(t, got.GeneratingSince)
+	assert.Equal(t, want.pr.ReviewRunID, got.ReviewRunID)
+	assert.Equal(t, want.pr.ReviewHTMLPath, got.ReviewHTMLPath)
+	assert.Equal(t, want.pr.ReviewRunJSON, got.ReviewRunJSON)
+	assert.Equal(t, want.pr.CriticalCount, got.CriticalCount)
+	assert.Equal(t, want.pr.MediumCount, got.MediumCount)
+	assert.Equal(t, want.pr.LowCount, got.LowCount)
+	assert.Equal(t, want.pr.ReviewVerdict, got.ReviewVerdict)
+	assert.Equal(t, want.pr.ModelFallback, got.ModelFallback)
+	assert.Equal(t, want.pr.LastReviewedAt, got.LastReviewedAt)
+	require.NotNil(t, got.MergeConfidence)
+	assert.Equal(t, want.confidence, *got.MergeConfidence)
+}
+
+func TestForcedReReviewFailurePreservesCompletedPR(t *testing.T) {
+	database := NewMockDatabase()
+	gen := scoredReviewGenerator()
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), gen)
+	shown := completedReviewWithNewerSupersededRun(t, p, database, "run-51000000000000000000000000000001")
+
+	retryJob := reviewJobWithoutAgent(t, "run-51000000000000000000000000000002")
+	gen.Results[fmt.Sprintf("%s/%s/%d", retryJob.PR.Owner, retryJob.PR.Repo, retryJob.PR.Number)] = struct {
+		Result *ReviewResult
+		Err    error
+	}{Err: errors.New("provider error on forced re-review")}
+	require.NoError(t, p.ProcessReviewJob(context.Background(), retryJob))
+	waitForReviewJob(t, p, retryJob)
+
+	failedRun, err := database.GetReviewRun(retryJob.RunID)
+	require.NoError(t, err)
+	require.NotNil(t, failedRun)
+	assert.Equal(t, db.ReviewRunStatusFailed, failedRun.Status)
+	assert.Contains(t, failedRun.ErrorSummary, "provider error on forced re-review")
+	assertRowShows(t, database, shown)
+}
+
+func TestForcedReReviewTimeoutPreservesCompletedPR(t *testing.T) {
+	database := NewMockDatabase()
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), scoredReviewGenerator())
+	shown := completedReviewWithNewerSupersededRun(t, p, database, "run-52000000000000000000000000000001")
+
+	retryJob := reviewJobWithoutAgent(t, "run-52000000000000000000000000000002")
+	shownBeforeClaim, err := p.claimPRForReviewRun(retryJob)
+	require.NoError(t, err)
+	execution, err := p.beginReviewExecution(retryJob)
+	require.NoError(t, err)
+	execution.ShownBeforeClaim = shownBeforeClaim
+
+	timedOutCtx, cancel := context.WithCancelCause(context.Background())
+	cancel(errReviewRunBudgetExceeded)
+	assert.True(t, p.finishInterruptedReviewExecution(execution, timedOutCtx, "execution", context.DeadlineExceeded))
+
+	timedOutRun, err := database.GetReviewRun(retryJob.RunID)
+	require.NoError(t, err)
+	require.NotNil(t, timedOutRun)
+	assert.Equal(t, db.ReviewRunStatusTimedOut, timedOutRun.Status)
+	assert.Equal(t, "run_timeout", timedOutRun.TerminalCode)
+	assertRowShows(t, database, shown)
+}
+
+func TestForcedReReviewFailureLeavesRowReclaimedByAnotherRun(t *testing.T) {
+	database := NewMockDatabase()
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), scoredReviewGenerator())
+	completedReviewWithNewerSupersededRun(t, p, database, "run-54000000000000000000000000000001")
+
+	retryJob := reviewJobWithoutAgent(t, "run-54000000000000000000000000000002")
+	retryJob.PR.CommitSHA = strings.ToUpper(retryJob.PR.CommitSHA)
+	shownBeforeClaim, err := p.claimPRForReviewRun(retryJob)
+	require.NoError(t, err)
+	require.NotNil(t, shownBeforeClaim)
+	execution, err := p.beginReviewExecution(retryJob)
+	require.NoError(t, err)
+	execution.ShownBeforeClaim = shownBeforeClaim
+
+	laterRunID := "run-54000000000000000000000000000003"
+	require.NoError(t, database.SetPRGeneratingForReviewRun(
+		retryJob.PR.Owner, retryJob.PR.Repo, retryJob.PR.Number, retryJob.PR.CommitSHA,
+		retryJob.PR.Title, retryJob.PR.Author, nil, false, laterRunID,
+	))
+
+	timedOutCtx, cancel := context.WithCancelCause(context.Background())
+	cancel(errReviewRunBudgetExceeded)
+	assert.True(t, p.finishInterruptedReviewExecution(execution, timedOutCtx, "execution", context.DeadlineExceeded))
+
+	got, err := database.GetPR(retryJob.PR.Owner, retryJob.PR.Repo, retryJob.PR.Number)
+	require.NoError(t, err)
+	assert.Equal(t, "generating", got.Status)
+	assert.NotNil(t, got.GeneratingSince)
+	assert.Nil(t, got.MergeConfidence)
+	database.mu.RLock()
+	assert.Equal(t, laterRunID, database.ProjectionRunIDs[prDBKey(retryJob.PR.Owner, retryJob.PR.Repo, retryJob.PR.Number)])
+	database.mu.RUnlock()
+}
+
+func TestFailedReviewOfNewHeadDoesNotRestoreEarlierHeadReview(t *testing.T) {
+	database := NewMockDatabase()
+	gen := scoredReviewGenerator()
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), gen)
+
+	job := reviewJobWithoutAgent(t, "run-53000000000000000000000000000001")
+	earlierHead := "9999999999999999999999999999999999999999"
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		LastCommitSHA: "8888888888888888888888888888888888888888", Status: "completed", Author: job.PR.Author,
+		ReviewHTMLPath: gcs.ReviewFileName(job.PR.Owner, job.PR.Repo, job.PR.Number, earlierHead),
+		ReviewRunID:    "run-53000000000000000000000000000000",
+		ReviewRunJSON:  `{"run_id":"run-53000000000000000000000000000000"}`,
+	}))
+	gen.Results[fmt.Sprintf("%s/%s/%d", job.PR.Owner, job.PR.Repo, job.PR.Number)] = struct {
+		Result *ReviewResult
+		Err    error
+	}{Err: errors.New("provider error")}
+	require.NoError(t, p.ProcessReviewJob(context.Background(), job))
+	waitForReviewJob(t, p, job)
+
+	got, err := database.GetPR(job.PR.Owner, job.PR.Repo, job.PR.Number)
+	require.NoError(t, err)
+	assert.Equal(t, job.PR.CommitSHA, got.LastCommitSHA)
+	assert.Equal(t, "error", got.Status)
+}
+
+func TestFailedReviewDoesNotRestoreAReviewTheLedgerCannotTieToTheHead(t *testing.T) {
+	database := NewMockDatabase()
+	gen := scoredReviewGenerator()
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), gen)
+
+	job := reviewJobWithoutAgent(t, "run-53000000000000000000000000000011")
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		LastCommitSHA: job.PR.CommitSHA, Status: "completed", Author: job.PR.Author,
+		ReviewHTMLPath: gcs.ReviewFileName(job.PR.Owner, job.PR.Repo, job.PR.Number, "9999999999999999999999999999999999999999"),
+		ReviewRunID:    "run-53000000000000000000000000000010",
+	}))
+	gen.Results[fmt.Sprintf("%s/%s/%d", job.PR.Owner, job.PR.Repo, job.PR.Number)] = struct {
+		Result *ReviewResult
+		Err    error
+	}{Err: errors.New("provider error")}
+	require.NoError(t, p.ProcessReviewJob(context.Background(), job))
+	waitForReviewJob(t, p, job)
+
+	got, err := database.GetPR(job.PR.Owner, job.PR.Repo, job.PR.Number)
+	require.NoError(t, err)
+	assert.Equal(t, "error", got.Status)
+}
+
+func TestFailedReviewRunRecordsSpecificTerminalCodeAndStage(t *testing.T) {
+	cases := []struct {
+		name      string
+		runID     string
+		err       error
+		wantCode  string
+		wantStage string
+	}{
+		{
+			name:      "wall clock timeout",
+			runID:     "run-50000000000000000000000000000010",
+			err:       fmt.Errorf("agent review: agent: %w (6m0s)", service.ErrAgentWallClockTimeout),
+			wantCode:  "wall_clock_timeout",
+			wantStage: "agent",
+		},
+		{
+			name:      "fallback config failure",
+			runID:     "run-50000000000000000000000000000011",
+			err:       fmt.Errorf("agent review: %w: fallback config invalid", errEnsembleTooFewValid),
+			wantCode:  "fallback_failed",
+			wantStage: "fallback",
+		},
+		{
+			name:      "fallback timeout",
+			runID:     "run-50000000000000000000000000000014",
+			err:       fmt.Errorf("agent review: %w: fallback failed: %w (8m0s)", errEnsembleTooFewValid, service.ErrAgentWallClockTimeout),
+			wantCode:  "fallback_timeout",
+			wantStage: "fallback",
+		},
+		{
+			name:      "checkout failure",
+			runID:     "run-50000000000000000000000000000015",
+			err:       fmt.Errorf("agent review: agent: %w: exit status 128", service.ErrCloneFailed),
+			wantCode:  "checkout_failed",
+			wantStage: "checkout",
+		},
+		{
+			name:      "fallback checkout failure",
+			runID:     "run-50000000000000000000000000000016",
+			err:       fmt.Errorf("agent review: %w: fallback failed: agent: %w: exit status 128", errEnsembleTooFewValid, service.ErrCloneFailed),
+			wantCode:  "checkout_failed",
+			wantStage: "checkout",
+		},
+		{
+			name:      "max turns exceeded",
+			runID:     "run-50000000000000000000000000000012",
+			err:       errors.New("agent review: agent: max-turns limit reached (60)"),
+			wantCode:  "max_turns_exceeded",
+			wantStage: "agent",
+		},
+		{
+			name:      "provider quota exhausted",
+			runID:     "run-50000000000000000000000000000013",
+			err:       errors.New("agent review: agent: CLI reported error in stream: API Error: 400 usage limits reached"),
+			wantCode:  "provider_quota_exhausted",
+			wantStage: "agent",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			database := NewMockDatabase()
+			generator := NewMockReviewGenerator()
+			job := customReviewJob(t, tc.runID)
+			generator.Results["acme/widgets/7"] = struct {
+				Result *ReviewResult
+				Err    error
+			}{Err: tc.err}
+			p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), generator)
+			require.NoError(t, database.UpsertPR(&db.PR{
+				RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+				LastCommitSHA: job.PR.CommitSHA, Status: "generating",
+			}))
+
+			require.NoError(t, p.ProcessReviewJob(context.Background(), job))
+			waitForReviewJob(t, p, job)
+			run, err := database.GetReviewRun(job.RunID)
+			require.NoError(t, err)
+			require.NotNil(t, run)
+			assert.Equal(t, db.ReviewRunStatusFailed, run.Status)
+			assert.Equal(t, tc.wantCode, run.TerminalCode)
+			assert.Equal(t, tc.wantStage, run.FailureStage)
+		})
+	}
+}
+
+func TestProviderModelUsesIncludesFailedSpend(t *testing.T) {
+	exec := &reviewExecution{}
+	exec.recordProviderAttempt(service.ProviderAttemptEvent{
+		Stage: "quality_gate", InvocationNumber: 1, AttemptNumber: 1,
+		Provider: "anthropic", RequestedModel: "judge", Status: "failed", CostUSD: 0.10,
+	})
+	exec.recordProviderAttempt(service.ProviderAttemptEvent{
+		Stage: "quality_gate", InvocationNumber: 1, AttemptNumber: 2,
+		Provider: "anthropic", RequestedModel: "judge", Status: "completed", CostUSD: 0.50,
+	})
+	exec.recordProviderAttempt(service.ProviderAttemptEvent{
+		Stage: "verify", InvocationNumber: 1, AttemptNumber: 1,
+		Provider: "openrouter", RequestedModel: "verifier", Status: "failed", CostUSD: 0.08,
+	})
+	exec.recordProviderAttempt(service.ProviderAttemptEvent{
+		Stage: "rewrite", InvocationNumber: 1, AttemptNumber: 1,
+		Provider: "anthropic", RequestedModel: "rewriter", Status: "failed", CostUSD: 0,
+	})
+
+	models := exec.providerModelUses()
+	require.Len(t, models, 2)
+	assert.Equal(t, "verify", models[0].Stage)
+	assert.InDelta(t, 0.08, models[0].CostUSD, 1e-9)
+	assert.Equal(t, "quality_gate", models[1].Stage)
+	assert.InDelta(t, 0.60, models[1].CostUSD, 1e-9)
+}
+
+func TestAuxAttemptEventClassifiesWallClockTimeout(t *testing.T) {
+	now := time.Now().UTC()
+	cfg := service.AgentConfig{Backend: service.AgentBackendClaude, Model: "m1", Effort: "low"}
+	timeoutErr := fmt.Errorf("stage: wall-clock timeout (5s): %w", context.DeadlineExceeded)
+	genericErr := errors.New("boom")
+
+	expiredCtx, cancel := context.WithDeadline(context.Background(), now.Add(-time.Second))
+	defer cancel()
+	assert.True(t, isWallClockTimeout(context.Background(), timeoutErr))
+	assert.True(t, isWallClockTimeout(expiredCtx, genericErr))
+	assert.False(t, isWallClockTimeout(context.Background(), genericErr))
+
+	cases := []struct {
+		name  string
+		event service.ProviderAttemptEvent
+	}{
+		{"quality_gate", qualityGateAttemptEvent(cfg, 1, nil, now, now, timeoutErr, true)},
+		{"rewrite", rewriteAttemptEvent(cfg, nil, now, now, timeoutErr, true)},
+		{"verify", verifyPacketAttemptEvent("m1", llm.Call{}, now, now, timeoutErr, true)},
+		{"verify_agent", verifyAgentAttemptEvent(cfg, service.EscalationResult{}, now, now, timeoutErr, true)},
+		{"ensemble_merge", ensembleMergeAttemptEvent("m1", 1, ensemble.MergeResult{AuthorErr: "timeout", AuthorTimedOut: true}, now, now, true)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, "failed", tc.event.Status)
+			assert.Equal(t, "wall_clock_timeout", tc.event.StopReason)
+			assert.Equal(t, "deadline_exceeded", tc.event.ErrorCode)
+		})
 	}
 }

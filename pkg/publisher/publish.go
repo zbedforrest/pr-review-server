@@ -411,7 +411,10 @@ func (p *Publisher) postInline(ctx context.Context, r Round, sel Selection, prio
 // row for this round. The caller writes that row after every other ledger
 // write: HeadPublished reads it as proof the round completed.
 func (p *Publisher) writeSummary(ctx context.Context, r Round, sel Selection, summaryRow *db.PublishedFinding, now time.Time, rep *Report) (*db.PublishedFinding, error) {
-	summary := RenderSummary(r, sel)
+	summary, d := renderSummary(r, sel)
+	if r.RoundNumber > 1 && rep != nil {
+		rep.StillOpen, rep.Fixed = d.StillOpen, d.Fixed
+	}
 	summaryLedger := &db.PublishedFinding{
 		RepoOwner: r.Owner, RepoName: r.Repo, PRNumber: r.Number,
 		Kind: db.PublishedKindSummary, Fingerprint: summaryFingerprint,
@@ -524,13 +527,13 @@ func (p *Publisher) RefreshSummary(ctx context.Context, r Round) error {
 	if err != nil {
 		return fmt.Errorf("read summary comment: %w", err)
 	}
-	found, current, shownFixed := false, "", 0
+	found, current := false, ""
+	var priorDiff roundDiff
+	hasPriorDiff := false
 	for _, c := range existing {
 		if c.ID == summaryRow.CommentID {
 			found, current = true, c.Body
-			if d, ok := parseSinceLastReview(c.Body); ok {
-				shownFixed = d.Fixed
-			}
+			priorDiff, hasPriorDiff = parseSinceLastReview(c.Body)
 		}
 	}
 	if !found {
@@ -543,13 +546,21 @@ func (p *Publisher) RefreshSummary(ctx context.Context, r Round) error {
 	// A refresh makes no transition, so a root the verifier refuted stays
 	// listed until a round withdraws it.
 	r.Findings = append(r.Findings, sortedFindings(refuted)...)
+	for i := range r.Findings {
+		if row, ok := rows[r.Findings[i].ID]; ok && row.State == db.PublishedStateOpen && row.Severity != "" {
+			r.Findings[i].Severity = row.Severity
+		}
+	}
 	d := r.ledgerTransitions()
+	if hasPriorDiff && d.New+d.StillOpen == len(r.currentFindings()) && priorDiff.New+priorDiff.StillOpen == d.New+d.StillOpen {
+		d.New, d.StillOpen = priorDiff.New, priorDiff.StillOpen
+	}
 	r.fixedRows = fixedInRound(r.Previous, r.RoundNumber)
 	d.Fixed = len(r.fixedRows)
 	if d.Fixed == 0 {
 		// Rows fixed before fixed rows recorded their round (and legacy
 		// resolved rows) cannot be named; keep the count the summary showed.
-		d.Fixed = shownFixed
+		d.Fixed = priorDiff.Fixed
 	}
 	r.transitions = &d
 	body := RenderSummary(r, Selection{})

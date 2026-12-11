@@ -286,6 +286,9 @@ func startOpenRouterPin(cfg *config.Config) {
 	}
 	cfg.OpenRouterBaseURL = local
 	log.Printf("[CONFIG] OpenRouter provider preferences for %s*: only=%v order=%v ignore=%v (via %s)", prefs.Match, prefs.Only, prefs.Order, prefs.Ignore, local)
+	if len(prefs.Only) == 1 {
+		log.Printf("[CONFIG] WARNING: OPENROUTER_PROVIDER_ONLY pins a single provider (%s) with no fallback: rate limits or outages on that provider will fail matching requests", prefs.Only[0])
+	}
 }
 
 type serviceRevisionRecorder interface {

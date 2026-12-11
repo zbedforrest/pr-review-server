@@ -41,6 +41,7 @@ type PR struct {
 	ModelFallback    bool   // latest review ran on a fallback model, not the requested one
 	ReviewRunID      string // opaque ID for the latest review execution
 	ReviewRunJSON    string // structured model/run metadata for the latest review
+	ProjectionRunID  string // run ID that owns the current PR status projection
 	// Review importance counts
 	CriticalCount int // Number of CRITICAL importance comments
 	MediumCount   int // Number of MEDIUM importance comments
@@ -369,6 +370,7 @@ type Database interface {
 	SetPRGeneratingForReviewRun(owner, repo string, prNumber int, commitSHA, title, author string, createdAt *time.Time, draft bool, runID string) error
 	SetPRAgentReviewingForReviewRun(owner, repo string, prNumber int, runID string) (bool, error)
 	SetPRErrorForReviewRun(owner, repo string, prNumber int, runID, message string) (bool, error)
+	RestorePRCompletedSnapshotForReviewRun(runID string, snapshot *PR) (bool, error)
 	SetPRErrorIfNoLiveReview(owner, repo string, prNumber int, message string) (bool, error)
 	MarkPRCompletedForReviewRun(owner, repo string, prNumber int, projectionRunID, reviewRunID, commitSHA, reviewPath string, critical, medium, low int, verdict string, modelFallback bool, reviewRunJSON string) (bool, error)
 	RestorePRCompletedFromCacheForReviewRun(owner, repo string, prNumber int, projectionRunID, reviewRunID, commitSHA, reviewPath string, critical, medium, low int, verdict string, modelFallback bool, reviewRunJSON string, inFlightStaleBefore time.Time) (bool, error)
@@ -583,6 +585,7 @@ type WebhookDelivery struct {
 	Title      string
 	Draft      bool
 	State      string
+	Merged     bool
 	ReceivedAt time.Time
 }
 

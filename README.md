@@ -83,6 +83,7 @@ The most common ones:
 | `AGENT_CLONE_CACHE_MAX_GB` | No | Cap on the repo clone caches under `AGENT_CLONE_ROOT_DIR`; least recently used idle caches are evicted past it. `0` (default) is unlimited |
 | `OPENROUTER_API_KEY` | OpenRouter backend | Authenticates Codex requests routed through OpenRouter |
 | `ENSEMBLE_MAX_AGENTS` | No | Concurrent agent processes the `lite` ensemble may run per server (default 25) |
+| `ENSEMBLE_FINDER_ALERT_FLOOR`, `ENSEMBLE_FINDER_ALERT_MIN_SAMPLES`, `ENSEMBLE_FINDER_ALERT_WINDOW_MINUTES`, `ENSEMBLE_FINDER_ALERT_COOLDOWN_MINUTES` | No | Slack alert when the ensemble finder success rate drops below the floor (default `0.5`; `0` disables the check) with at least min samples (`10`) in the sliding window (`60` minutes), at most once per cooldown (`60` minutes) |
 | `AGENT_PREWARM_REPOS` | No | Comma-separated `owner/repo` clone caches built at startup; unset warms the five most-reviewed repos |
 | `NEW_RELIC_ACCOUNT_ID`, `NEW_RELIC_LICENSE_KEY` or `NEW_RELIC_INSERT_KEY`, `NEW_RELIC_REGION` | No | Also send the telemetry events to New Relic (region `US` or `EU`). The events (`PrismReviewRun`, `PrismEnsembleRun`, `PrismLlmRequest`) are always written to stdout as one JSON object per line, which Cloud Logging indexes as structured fields |
 | `REVIEW_AGENT_MODELS_*`, `REVIEW_AGENT_EFFORTS_*` | No | Per-backend allowlists for authenticated review API callers |
@@ -98,7 +99,7 @@ The most common ones:
 | `HEALTH_JOB_TOKEN` | No | Enables `POST /api/health/daily` for a scheduler (header `X-Prism-Job-Token`); the report is stored and readable at `GET /api/health/daily` (`?format=md`) |
 | `GRADER_ENABLED` | No | `true` lets `POST /api/health/grade` (same job token) grade posted comments on the audit rubric for the health report's comment quality line; off by default |
 | `OPENROUTER_PROVIDER_ORDER`, `OPENROUTER_PROVIDER_IGNORE`, `OPENROUTER_PROVIDER_MATCH` | No | OpenRouter provider preferences (comma-separated provider slugs, fallbacks allowed) for models starting with the match prefix (`deepseek/`); applied by a loopback proxy started at boot |
-| `OPENROUTER_PROVIDER_ONLY` | No | Restricts the same models to the listed providers or endpoint tags (for example `fireworks` or `fireworks/spot`) with fallbacks off: a request fails when none of them can serve it, and a Lite review with too few valid runs then falls back to the Lite (Claude) profile. |
+| `OPENROUTER_PROVIDER_ONLY` | No | Restricts the same models to the listed providers or endpoint tags (for example `fireworks` or `fireworks/spot`) with fallbacks off: a request fails when none of them can serve it, and a Lite review with too few valid runs then falls back to the Lite (Claude) profile. Naming a single entry logs a startup warning because there is no provider fallback. |
 | `LITE_ENSEMBLE_MODEL`, `LITE_ENSEMBLE_EFFORT` | No | OpenRouter model and reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`) of the Lite ensemble runs. Default `deepseek/deepseek-v4.1-flash` at `high`. |
 | `GRADER_MODEL`, `GRADER_DAILY_BUDGET_USD`, `GRADER_MAX_ITEMS`, `GRADER_WALL_CLOCK_SEC`, `GRADER_MAX_TURNS` | No | Grader judge model (`claude-fable-5-1`), spend cap per UTC day (`20`), comments per run (`60`), and per-PR agent limits (`900`, `120`) |
 | `QUALITY_GATE`, `QUALITY_GATE_DAILY_BUDGET_USD` | No | Pre-publish quality gate for Lite (ensemble) reviews, including their fallback run: `off` (default), `shadow` (grade every finding about to post with the grader rubric and log `[GATE]` decisions) or `on` (a BAD grade keeps the finding off GitHub; a BAD CRITICAL posts as a LOW note; gate errors publish as before). Spend cap per UTC day (`40`) |
@@ -114,7 +115,7 @@ The most common ones:
 | `LITE_CURRENT_IMPACT_FAILURES` | No | Default off. `true` tells lite finders that a failure, timeout, retry, partial write or race reachable with the merged code is `current_impact`, and that `future_condition_only` needs a further change this PR does not make. Read from the process env |
 | `PUBLISH_PR_MUTE` | No | Default `true`: a PR author mutes PRism on one PR with `@<handle> stop` in the conversation or a thumbs-down on the sticky summary; the mute is a flag on the summary ledger row, acknowledged with a reaction only, and `@<handle> review` from the author lifts it. `false` ignores both |
 | `AUTO_REVIEW_SYNC_DEBOUNCE_SEC` | No | Default `120` (two minutes): a pushed head waits at least this long before its automatic review is admitted, so a burst of pushes reviews the last head once; it is admitted on the first poll after the window, so up to one `POLLING_INTERVAL` later. `0` admits every push at once |
-| `AUTO_REVIEW_SKIP_UNCHANGED_DIFF` | No | Default `true`: a push whose PR diff has the patch-id of the last automatically reviewed head (a merge from the base branch, a rebase, an amended message) is settled without a review and counted as `reviews_skipped_unchanged_diff` on the daily health report. `false` reviews every push |
+| `AUTO_REVIEW_SKIP_UNCHANGED_DIFF` | No | Default `false`: every push is reviewed. `true` settles a push whose PR diff has the patch-id of the last automatically reviewed head (a merge from the base branch, a rebase, an amended message) without a review and counts it as `reviews_skipped_unchanged_diff` on the daily health report. The patch-id covers the PR diff only, not the base branch |
 | `AUTO_REVIEW_DAILY_ROUND_CAP` | No | Default `true`: a PR gets at most `auto_review_daily_round_cap` automatic rounds per UTC day (setting, default 4; 0 removes the bound); a later push that day is settled as `skipped: daily round cap`, counted as `reviews_skipped_daily_round_cap` on the daily health report, and the sticky summary's footer says "Further pushes today are reviewed on request". Manual reviews (`@<handle> review`, generate-review, the dashboard) never count and are never capped. `false` admits every push |
 | `AGENT_PRIOR_FINDINGS` | No | Default off: `true` adds a "findings already raised on this PR" block to the review agent prompt, built from the PR's publication ledger (state, severity, file and lines, headline, author verdicts, under labels `P-1`, `P-2`, ...), and lets the finding contract carry `prior_id` (this finding restates that earlier one) and `relates_to` (distinct, builds on those). References to anything not shown are dropped before the finding is stored |
 | `PUBLISH_RENDER_HYGIENE` | No | Default `true`: the renderer strips a confidence label ("Low;", "Medium:") and any internal finding label (`A-1`, `FP-2`) from the sentences under a comment's badge, titles a comment that opens with a compliment by its first sentence that reports something, holds a praise-only finding and a design opinion that admits no impact and calls itself a preference, drops the "Source: PRism · Both" footer, names the folded notes on the "Since last review" line and skips a summary refresh that would change nothing. `false` restores the previous rendering |
@@ -210,12 +211,12 @@ Pushes are held for `AUTO_REVIEW_SYNC_DEBOUNCE_SEC` (default 120 s, two
 minutes) and admitted on the first poll after the window, so the effective
 hold is the window plus up to one `POLLING_INTERVAL`, and a burst of pushes
 reviews only the last head. The window restarts on every push, so a PR pushed
-to more often than the window is reviewed once the pushes pause. A push that
-leaves the PR diff's patch-id unchanged (merging the base branch, rebasing,
-amending a message, or changing only trailing whitespace; indentation changes
-count as real changes) is settled without a review
-(`AUTO_REVIEW_SKIP_UNCHANGED_DIFF`); the intent records the reason as
-`skipped: diff unchanged since <sha>`.
+to more often than the window is reviewed once the pushes pause. Every push
+is reviewed by default. With `AUTO_REVIEW_SKIP_UNCHANGED_DIFF=true`, a push
+that leaves the PR diff's patch-id unchanged (merging the base branch,
+rebasing, amending a message, or changing only trailing whitespace, while
+indentation changes count as real changes) is settled without a review, and
+the intent records the reason as `skipped: diff unchanged since <sha>`.
 
 A PR gets at most `auto_review_daily_round_cap` automatic rounds per UTC day
 from pushes (admin settings page, Publishing section; default 4, 0 removes

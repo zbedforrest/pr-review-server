@@ -147,6 +147,10 @@ spec:
           value: google-vertex
         - name: MENTION_PUBLISH_DRAFTS
           value: 'true'
+        - name: REPLY_JEV_VERDICTS
+          value: 'true'
+        - name: PUBLISH_JEV_DUPLICATE_SHADOW
+          value: 'true'
         - name: QUALITY_GATE
           value: on
         - name: PUBLISH_REWRITE
@@ -170,7 +174,7 @@ spec:
         - name: LITE_ENSEMBLE_EFFORT
           value: xhigh
         - name: OPENROUTER_PROVIDER_ONLY
-          value: digitalocean
+          value: digitalocean,fireworks
         - name: DATABASE_URL
           valueFrom:
             secretKeyRef:

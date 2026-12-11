@@ -84,6 +84,37 @@ func (g *GormDB) SetPRErrorForReviewRun(owner, repo string, prNumber int, runID,
 	return result.RowsAffected == 1, nil
 }
 
+// RestorePRCompletedSnapshotForReviewRun writes back the completed review a PR
+// row showed before runID claimed it. It applies only while runID still holds
+// the row in an in-flight state on the snapshot's head.
+func (g *GormDB) RestorePRCompletedSnapshotForReviewRun(runID string, snapshot *PR) (bool, error) {
+	if runID == "" || snapshot == nil {
+		return false, fmt.Errorf("restore PR completed snapshot: run ID and snapshot are required")
+	}
+	var mergeConfidence any
+	if snapshot.MergeConfidence != nil {
+		mergeConfidence = *snapshot.MergeConfidence
+	}
+	result := g.db.Model(&PRModel{}).
+		Where("repo_owner = ? AND repo_name = ? AND pr_number = ? AND projection_run_id = ?", snapshot.RepoOwner, snapshot.RepoName, snapshot.PRNumber, runID).
+		Where("status IN ?", []string{"generating", "agent_reviewing"}).
+		Where("LOWER(last_commit_sha) = LOWER(?)", snapshot.LastCommitSHA).
+		Updates(map[string]any{
+			"status": "completed", "review_path": snapshot.ReviewHTMLPath,
+			"projection_run_id": snapshot.ProjectionRunID,
+			"last_reviewed_at":  snapshot.LastReviewedAt, "generating_since": nil,
+			"critical_count": snapshot.CriticalCount, "medium_count": snapshot.MediumCount,
+			"low_count": snapshot.LowCount, "review_verdict": snapshot.ReviewVerdict,
+			"model_fallback": snapshot.ModelFallback, "review_run_id": snapshot.ReviewRunID,
+			"review_run_json": snapshot.ReviewRunJSON, "merge_confidence": mergeConfidence,
+			"error_message": snapshot.ErrorMessage,
+		})
+	if result.Error != nil {
+		return false, fmt.Errorf("restore PR completed snapshot for run %s: %w", runID, result.Error)
+	}
+	return result.RowsAffected == 1, nil
+}
+
 // SetPRErrorIfNoLiveReview records an admission/dispatch failure only when the
 // target PR has no queued or live-leased run. The target-wide predicate covers
 // newly accepted work before its run ID claims the mutable PR projection.
@@ -101,7 +132,7 @@ func (g *GormDB) SetPRErrorIfNoLiveReview(owner, repo string, prNumber int, mess
 			       (review_runs.status = ? AND (review_runs.lease_expires_at IS NULL OR review_runs.lease_expires_at > ?)))
 		)`, ReviewRunStatusQueued, ReviewRunStatusRunning, now).
 		Updates(map[string]any{
-			"status": "error", "error_message": message, "last_reviewed_at": now, "generating_since": nil,
+			"status": "error", "error_message": message, "last_reviewed_at": now, "generating_since": nil, "projection_run_id": "",
 		})
 	if result.Error != nil {
 		return false, fmt.Errorf("set PR error without live review: %w", result.Error)
@@ -276,6 +307,20 @@ func (g *GormDB) RestorePRCompletedFromCacheForReviewRun(owner, repo string, prN
 	return result.RowsAffected == 1, nil
 }
 
+func (g *GormDB) UpdatePRReviewRunJSONForRun(owner, repo string, prNumber int, runID, reviewRunJSON string) (bool, error) {
+	if owner == "" || repo == "" || prNumber <= 0 || runID == "" || reviewRunJSON == "" {
+		return false, nil
+	}
+	result := g.db.Model(&PRModel{}).
+		Where("repo_owner = ? AND repo_name = ? AND pr_number = ? AND review_run_id = ?", owner, repo, prNumber, runID).
+		Where("(projection_run_id = ? OR projection_run_id IS NULL OR projection_run_id = '')", runID).
+		Update("review_run_json", reviewRunJSON)
+	if result.Error != nil {
+		return false, fmt.Errorf("update PR review_run_json for run %s: %w", runID, result.Error)
+	}
+	return result.RowsAffected == 1, nil
+}
+
 func (g *GormDB) CreateReviewRun(run *ReviewRun) error {
 	if run == nil {
 		return fmt.Errorf("create review run: run is nil")
@@ -338,6 +383,22 @@ func (g *GormDB) GetReviewRun(runID string) (*ReviewRun, error) {
 	}
 	run := reviewRunFromModel(model)
 	return &run, nil
+}
+
+func (g *GormDB) GetReviewRunsByIDs(runIDs []string) (map[string]*ReviewRun, error) {
+	out := make(map[string]*ReviewRun, len(runIDs))
+	if len(runIDs) == 0 {
+		return out, nil
+	}
+	var models []ReviewRunModel
+	if err := g.db.Where("run_id IN ?", runIDs).Find(&models).Error; err != nil {
+		return nil, fmt.Errorf("get review runs by ids: %w", err)
+	}
+	for _, model := range models {
+		run := reviewRunFromModel(model)
+		out[run.RunID] = &run
+	}
+	return out, nil
 }
 
 func (g *GormDB) GetReviewRunByIdempotency(scope, keyHash string) (*ReviewRun, error) {
@@ -837,6 +898,11 @@ func (g *GormDB) ListReviewStageAttempts(runID string) ([]ReviewStageAttempt, er
 				WHEN 'classification_summary' THEN 20
 				WHEN 'summary' THEN 30
 				WHEN 'agent' THEN 40
+				WHEN 'ensemble_merge' THEN 45
+				WHEN 'verify' THEN 50
+				WHEN 'verify_agent' THEN 55
+				WHEN 'quality_gate' THEN 60
+				WHEN 'rewrite' THEN 70
 				ELSE 90
 			END ASC,
 			invocation_number ASC, attempt_number ASC,

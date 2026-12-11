@@ -44,6 +44,13 @@ const DefaultAgentPrepBudget = 4 * time.Minute
 // before the agent spawns; the run's terminal code is derived from it.
 var ErrCloneTimeout = errors.New("clone_timeout")
 
+// ErrCloneFailed is wrapped when the repository cannot be cloned or checked
+// out, so the run failed before any model was called.
+var ErrCloneFailed = errors.New("clone")
+
+// ErrAgentWallClockTimeout is wrapped when the agent's wall-clock deadline expires.
+var ErrAgentWallClockTimeout = errors.New("wall-clock timeout")
+
 // AgentConfig holds runtime knobs for a single agent-review invocation.
 type AgentConfig struct {
 	// SharedCheckout is a worktree of the PR head prepared by the caller (see
@@ -290,11 +297,11 @@ func RunAgentReview(
 		// the live base, which is what the pin keeps out.
 		if err := warmPinnedCache(ctx, agentCfg.CloneRootDir, owner, repo, defaultBranch, prNumber, commitSHA, agentCfg.GitHubToken, *agentCfg.BasePin); err != nil {
 			log.Printf("%s pinned cache init FAILED after %s: %v", logPrefix, time.Since(prepStart), err)
-			return nil, fmt.Errorf("agent: clone: %w", err)
+			return nil, fmt.Errorf("agent: %w: %w", ErrCloneFailed, err)
 		}
 	} else if _, err := ensureAgentCache(ctx, agentCfg.CloneRootDir, owner, repo, defaultBranch, agentCfg.GitHubToken, logPrefix); err != nil {
 		log.Printf("%s cache init FAILED after %s: %v", logPrefix, time.Since(prepStart), err)
-		return nil, fmt.Errorf("agent: clone: %w", err)
+		return nil, fmt.Errorf("agent: %w: %w", ErrCloneFailed, err)
 	}
 	prepBudget := agentCfg.PrepBudget
 	if prepBudget <= 0 {
@@ -312,7 +319,7 @@ func RunAgentReview(
 		if prepCtx.Err() == context.DeadlineExceeded {
 			return nil, fmt.Errorf("agent: %w: prep budget (%s) exhausted during clone: %v", ErrCloneTimeout, prepBudget, err)
 		}
-		return nil, fmt.Errorf("agent: clone: %w", err)
+		return nil, fmt.Errorf("agent: %w: %w", ErrCloneFailed, err)
 	}
 	// Remove the per-run worktree once we're done with it. On Cloud Run the
 	// clones live on /tmp (= memory), so leaking a per-review worktree on
@@ -547,16 +554,20 @@ func RunAgentReview(
 		logRemovable = true
 	}
 
-	if parseErr != nil {
-		// Turn-cap hit or parse error — subprocess already killed inside parser.
+	if parseErr != nil && strings.Contains(parseErr.Error(), "max-turns") {
 		persistFailureLog()
 		return nil, fmt.Errorf("agent: %w (%s; stderr: %s)", parseErr, usage, redact(stderrBuf))
 	}
 
 	if runCtx.Err() == context.DeadlineExceeded {
 		persistFailureLog()
-		return nil, fmt.Errorf("agent: wall-clock timeout (%s; %s; stderr: %s)",
-			wallClock, usage, redact(stderrBuf))
+		return nil, fmt.Errorf("agent: %w (%s; %s; stderr: %s)",
+			ErrAgentWallClockTimeout, wallClock, usage, redact(stderrBuf))
+	}
+
+	if parseErr != nil {
+		persistFailureLog()
+		return nil, fmt.Errorf("agent: %w (%s; stderr: %s)", parseErr, usage, redact(stderrBuf))
 	}
 
 	// The stream error outranks the exit status: the CLI reports API failures

@@ -110,7 +110,9 @@ type Poller struct {
 	ghClient         GitHubClient
 	ghClientConcrete *github.Client // Concrete client for reviewer service (which uses a different interface)
 	gcsClient        *gcs.Client
-	alerts           *alerts.Slack             // nil = failures are only logged
+	alerts           *alerts.Slack // nil = failures are only logged
+	finderHealthOnce sync.Once
+	finderHealth     *finderHealthTracker
 	bugMemory        *service.BugMemoryLibrary // nil = feature off
 	storage          ReviewStorage             // Optional: for testing. If nil, uses gcsClient/local storage
 	reviewGenerator  ReviewGenerator           // Optional: for testing. If nil, uses real reviewer service
@@ -423,12 +425,18 @@ func New(cfg *config.Config, database db.Database, ghClient *github.Client, gcsC
 	verify.DemoteMediumNotWorth = cfg.VerifyDemoteMedium
 	verify.HoldStatedIntentNotes = cfg.VerifyHoldStatedIntent
 	p := &Poller{
-		cfg:               cfg,
-		db:                database,
-		ghClient:          ghClient,
-		ghClientConcrete:  ghClient,
-		gcsClient:         gcsClient,
-		alerts:            alerts.NewSlack(os.Getenv(alerts.WebhookEnv)),
+		cfg:              cfg,
+		db:               database,
+		ghClient:         ghClient,
+		ghClientConcrete: ghClient,
+		gcsClient:        gcsClient,
+		alerts:           alerts.NewSlack(os.Getenv(alerts.WebhookEnv)),
+		finderHealth: newFinderHealthTracker(
+			cfg.EnsembleFinderAlertFloor,
+			cfg.EnsembleFinderAlertMinSamples,
+			time.Duration(cfg.EnsembleFinderAlertWindowMinutes)*time.Minute,
+			time.Duration(cfg.EnsembleFinderAlertCooldownMinutes)*time.Minute,
+		),
 		legacyLedger:      publisher.LegacyLedgerFromEnv(),
 		threadsOff:        !publisher.ThreadResolutionFromEnv(),
 		externalOff:       !publisher.ExternalReconcileFromEnv(),
@@ -492,7 +500,7 @@ func (p *Poller) executableAvailable(name string) bool {
 
 // loadBugMemory loads the optional pattern library at startup. Fail-open by
 // design: a missing env is feature-off with an info log; a set-but-broken
-// source is an error log and feature-off — never a failed boot or review.
+// source is an error or warning log and feature-off - never a failed boot or review.
 // Benchmark arms that REQUIRE memory verify the startup log line instead.
 func (p *Poller) loadBugMemory() {
 	var data []byte
@@ -506,7 +514,11 @@ func (p *Poller) loadBugMemory() {
 			return
 		}
 		data = b
-	case p.cfg.BugMemoryObject != "" && p.gcsClient != nil:
+	case p.cfg.BugMemoryObject != "":
+		if p.gcsClient == nil || p.gcsClient.BucketName() == "" {
+			log.Printf("[BUGMEM] WARN: BUG_MEMORY_OBJECT=%q configured without GCS bucket - bug memory OFF", p.cfg.BugMemoryObject)
+			return
+		}
 		src = "gs://" + p.gcsClient.BucketName() + "/" + p.cfg.BugMemoryObject
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -1561,6 +1573,9 @@ func (p *Poller) GetPollingInterval() time.Duration {
 
 // GetSecondsUntilNextPoll calculates accurate countdown based on ticker timing
 func (p *Poller) GetSecondsUntilNextPoll() int {
+	if p.cfg.DisablePolling {
+		return 0
+	}
 	p.pollTimeMutex.RLock()
 	tickerStart := p.tickerStartTime
 	p.pollTimeMutex.RUnlock()
@@ -2120,6 +2135,14 @@ func (p *Poller) cleanupAndDetectOutdated(ctx context.Context) (removed int, out
 			if !recheckOK || active {
 				if active {
 					log.Printf("[CLEANUP] PR %s gained an active review during cleanup — retaining its projection", key)
+					prState := strings.ToLower(state.State)
+					if prState != "" && prState != pr.PRState {
+						if err := p.db.SetPRState(pr.RepoOwner, pr.RepoName, pr.PRNumber, prState); err != nil {
+							log.Printf("[CLEANUP] WARN: could not persist state %q for retained PR %s: %v", prState, key, err)
+						} else {
+							p.broadcastPRUpdate(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+						}
+					}
 				}
 				continue
 			}
@@ -2147,15 +2170,23 @@ func (p *Poller) cleanupAndDetectOutdated(ctx context.Context) (removed int, out
 		// empty pr_state are backfilled here so the CI selection, which does
 		// not treat empty as open, stops guessing about them.
 		if !strings.EqualFold(pr.PRState, "open") {
-			if pr.PRState == "" {
-				log.Printf("[STATE-SYNC] PR %s is open on GitHub, backfilling empty pr_state", key)
-			} else {
-				log.Printf("[STATE-SYNC] PR %s re-opened on GitHub, restoring pr_state to open", key)
-			}
-			if err := p.db.SetPRState(pr.RepoOwner, pr.RepoName, pr.PRNumber, "open"); err != nil {
-				log.Printf("[STATE-SYNC] ERROR: failed to restore state for PR %s: %v", key, err)
-			} else {
-				p.broadcastPRUpdate(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+			current, getErr := p.db.GetPR(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+			switch {
+			case getErr != nil:
+				log.Printf("[STATE-SYNC] ERROR: failed to reload state for PR %s: %v", key, getErr)
+			case current == nil || !strings.EqualFold(current.PRState, pr.PRState):
+				log.Printf("[STATE-SYNC] PR %s state changed since the batch snapshot, not restoring it to open", key)
+			default:
+				if pr.PRState == "" {
+					log.Printf("[STATE-SYNC] PR %s is open on GitHub, backfilling empty pr_state", key)
+				} else {
+					log.Printf("[STATE-SYNC] PR %s re-opened on GitHub, restoring pr_state to open", key)
+				}
+				if err := p.db.SetPRState(pr.RepoOwner, pr.RepoName, pr.PRNumber, "open"); err != nil {
+					log.Printf("[STATE-SYNC] ERROR: failed to restore state for PR %s: %v", key, err)
+				} else {
+					p.broadcastPRUpdate(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+				}
 			}
 		}
 
@@ -4024,9 +4055,10 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 	}
 
 	// Set status to generating
-	if err := p.db.SetPRGeneratingForReviewRun(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA, pr.Title, pr.Author, pr.CreatedAt, pr.Draft, job.RunID); err != nil {
-		log.Printf("[BATCH] ERROR: Failed to set generating status for %s/%s#%d: %v", pr.Owner, pr.Repo, pr.Number, err)
-		p.rejectQueuedReviewJob(job, db.ReviewRunStatusFailed, "pr_state_failed", "dispatch", err)
+	shownBeforeClaim, claimErr := p.claimPRForReviewRun(job)
+	if claimErr != nil {
+		log.Printf("[BATCH] ERROR: Failed to set generating status for %s/%s#%d: %v", pr.Owner, pr.Repo, pr.Number, claimErr)
+		p.rejectQueuedReviewJob(job, db.ReviewRunStatusFailed, "pr_state_failed", "dispatch", claimErr)
 		return
 	}
 	p.broadcastPRUpdate(pr.Owner, pr.Repo, pr.Number)
@@ -4049,7 +4081,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 			}
 		}
 		if projectBeginError {
-			if _, setErr := p.db.SetPRErrorForReviewRun(pr.Owner, pr.Repo, pr.Number, job.RunID, beginErr.Error()); setErr != nil {
+			if _, setErr := p.projectReviewRunError(job, shownBeforeClaim, beginErr.Error()); setErr != nil {
 				log.Printf("[REVIEWER] WARNING: failed to persist begin error for PR %d: %v", pr.Number, setErr)
 			}
 			p.broadcastPRUpdate(pr.Owner, pr.Repo, pr.Number)
@@ -4057,6 +4089,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 		return
 	}
 	execution.AgentSlotReserved = agentSlotReserved
+	execution.ShownBeforeClaim = shownBeforeClaim
 	execution.QueueWait = queueWait
 	execution.Profile = p.describeProfile(job.Config.Effective)
 	execStart := execution.AttemptStartedAt
@@ -4064,6 +4097,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 
 	// Generate review using mock interface (testing) or real service
 	var err error
+	var failedStage string
 	var reviewResult *ReviewResult
 	if p.reviewGenerator != nil {
 		// Use mock generator for testing
@@ -4088,12 +4122,17 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 		})
 		if fetchErr != nil {
 			err = fetchErr
+			failedStage = "fetch"
 		} else {
 			reviewResult, err = p.runAgentStage(prCtx, execution, inputs)
+			if err != nil {
+				failedStage = "agent"
+			}
 		}
 	} else if firstPassClient, firstPassInfo, firstPassErr := p.firstPassClientForRun(job.Config.Effective.FirstPass); firstPassErr != nil {
 		releaseFirstPassSlot()
 		err = fmt.Errorf("initialize first-pass provider for run %s: %w", job.RunID, firstPassErr)
+		failedStage = "provider_init"
 	} else {
 		// Use real reviewer service
 		reviewCfg := service.PerformReviewConfig{
@@ -4116,8 +4155,12 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 		releaseFirstPassSlot()
 		if svcErr != nil {
 			err = svcErr
+			failedStage = "first_pass"
 		} else if job.Config.Effective.Agent.Enabled {
 			reviewResult, err = p.runAgentStage(prCtx, execution, result)
+			if err != nil {
+				failedStage = "agent"
+			}
 		} else {
 			// Legacy HTML report path.
 			applyProfileHeader(result, execution)
@@ -4165,14 +4208,10 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 				p.finishReviewExecution(execution, db.ReviewRunPatch{Status: &status, TerminalCode: &terminalCode, FailureStage: &failureStage, ErrorSummary: &errorSummary})
 			} else {
 				status := db.ReviewRunStatusFailed
-				terminalCode := "review_failed"
-				if errors.Is(err, service.ErrCloneTimeout) {
-					terminalCode = "clone_timeout"
-				}
-				failureStage := "generation"
+				terminalCode, failureStage := classifyReviewFailure(err, failedStage)
 				errorSummary := err.Error()
 				if p.finishReviewExecution(execution, db.ReviewRunPatch{Status: &status, TerminalCode: &terminalCode, FailureStage: &failureStage, ErrorSummary: &errorSummary}) {
-					projected, setErr := p.db.SetPRErrorForReviewRun(pr.Owner, pr.Repo, pr.Number, job.RunID, err.Error())
+					projected, setErr := p.projectReviewRunError(job, shownBeforeClaim, err.Error())
 					if setErr != nil {
 						log.Printf("[REVIEWER] WARNING: failed to persist error status for PR %d: %v", pr.Number, setErr)
 					} else if !projected {
@@ -4218,7 +4257,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 			errorSummary := cause.Error()
 			finished := p.finishReviewExecution(execution, db.ReviewRunPatch{Status: &status, TerminalCode: &terminalCode, FailureStage: &failureStage, ErrorSummary: &errorSummary})
 			if finished {
-				projected, setErr := p.db.SetPRErrorForReviewRun(pr.Owner, pr.Repo, pr.Number, job.RunID, cause.Error())
+				projected, setErr := p.projectReviewRunError(job, shownBeforeClaim, cause.Error())
 				if setErr != nil {
 					log.Printf("[REVIEWER] WARNING: failed to persist error status for PR %d: %v", pr.Number, setErr)
 				} else if !projected {

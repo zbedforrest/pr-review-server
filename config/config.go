@@ -94,7 +94,11 @@ type Config struct {
 	AgentPinBase         bool   // review against a fix-free checkout pinned at the PR's own base (benchmarks)
 	// EnsembleMaxAgents caps concurrent ensemble agent processes per server,
 	// on top of the one agent slot each ensemble review holds.
-	EnsembleMaxAgents int
+	EnsembleMaxAgents                  int
+	EnsembleFinderAlertFloor           float64
+	EnsembleFinderAlertMinSamples      int
+	EnsembleFinderAlertWindowMinutes   int
+	EnsembleFinderAlertCooldownMinutes int
 	// EnsembleVerify is the repo-evidence verifier's mode for ensemble
 	// reviews: off, shadow (decisions recorded, nothing applied) or on. On
 	// marks decisions applied; what posts changes only with the publisher
@@ -477,14 +481,20 @@ func Load() *Config {
 		FirstPassThinking:        strings.ToLower(strings.TrimSpace(os.Getenv("FIRST_PASS_THINKING"))),
 		FirstPassCacheStaggerSec: getNonNegativeEnvIntOrDefault("FIRST_PASS_CACHE_STAGGER_SEC", defaultFirstPassCacheStaggerSec),
 
-		AgenticReviews:              os.Getenv("AGENTIC_REVIEWS") == "true",
-		AgentCloneRootDir:           getEnvOrDefault("AGENT_CLONE_ROOT_DIR", "./data/agent-clones"),
-		AgentLogsDir:                getEnvOrDefault("AGENT_LOGS_DIR", "./data/agent-logs"),
-		AgentWallClockSec:           agentWallClockSec,
-		AgentMaxTurns:               agentMaxTurns,
-		AgentMaxConcurrent:          getEnvIntOrDefault("AGENT_MAX_CONCURRENT", 2),
-		AgentCloneCacheMaxGB:        getEnvIntOrDefault("AGENT_CLONE_CACHE_MAX_GB", 0),
-		EnsembleMaxAgents:           getEnvIntOrDefault("ENSEMBLE_MAX_AGENTS", 25),
+		AgenticReviews:       os.Getenv("AGENTIC_REVIEWS") == "true",
+		AgentCloneRootDir:    getEnvOrDefault("AGENT_CLONE_ROOT_DIR", "./data/agent-clones"),
+		AgentLogsDir:         getEnvOrDefault("AGENT_LOGS_DIR", "./data/agent-logs"),
+		AgentWallClockSec:    agentWallClockSec,
+		AgentMaxTurns:        agentMaxTurns,
+		AgentMaxConcurrent:   getEnvIntOrDefault("AGENT_MAX_CONCURRENT", 2),
+		AgentCloneCacheMaxGB: getEnvIntOrDefault("AGENT_CLONE_CACHE_MAX_GB", 0),
+		EnsembleMaxAgents:    getEnvIntOrDefault("ENSEMBLE_MAX_AGENTS", 25),
+
+		EnsembleFinderAlertFloor:           getEnvRateOrDefault("ENSEMBLE_FINDER_ALERT_FLOOR", 0.5),
+		EnsembleFinderAlertMinSamples:      getPositiveEnvIntOrDefault("ENSEMBLE_FINDER_ALERT_MIN_SAMPLES", 10),
+		EnsembleFinderAlertWindowMinutes:   getPositiveEnvIntOrDefault("ENSEMBLE_FINDER_ALERT_WINDOW_MINUTES", 60),
+		EnsembleFinderAlertCooldownMinutes: getPositiveEnvIntOrDefault("ENSEMBLE_FINDER_ALERT_COOLDOWN_MINUTES", 60),
+
 		EnsembleVerify:              verifyMode(os.Getenv("ENSEMBLE_VERIFY")),
 		VerifyModel:                 getEnvOrDefault("VERIFY_MODEL", "anthropic/claude-fable-5.1"),
 		VerifyWallClockSec:          getPositiveEnvIntOrDefault("VERIFY_WALL_CLOCK_SEC", 180),
@@ -580,7 +590,7 @@ func Load() *Config {
 		PublishNoInlinePRBudget:     !getEnvBoolOrDefault("PUBLISH_INLINE_PR_BUDGET", true),
 		PublishNoPRMute:             !getEnvBoolOrDefault("PUBLISH_PR_MUTE", true),
 		AutoReviewSyncDebounceSec:   getNonNegativeEnvIntOrDefault("AUTO_REVIEW_SYNC_DEBOUNCE_SEC", defaultAutoReviewSyncDebounceSec),
-		AutoReviewSkipUnchangedDiff: getEnvBoolOrDefault("AUTO_REVIEW_SKIP_UNCHANGED_DIFF", true),
+		AutoReviewSkipUnchangedDiff: getEnvBoolOrDefault("AUTO_REVIEW_SKIP_UNCHANGED_DIFF", false),
 		AutoReviewNoDailyRoundCap:   !getEnvBoolOrDefault("AUTO_REVIEW_DAILY_ROUND_CAP", true),
 	}
 }
@@ -665,6 +675,15 @@ func getEnvFloatOrDefault(key string, defaultValue float64) float64 {
 		log.Printf("[CONFIG] %s=%q is not a number, keeping the default %g", key, value, defaultValue)
 	}
 	return defaultValue
+}
+
+func getEnvRateOrDefault(key string, defaultValue float64) float64 {
+	v := getEnvFloatOrDefault(key, defaultValue)
+	if v < 0 || v > 1 {
+		log.Printf("[CONFIG] %s=%g is outside [0, 1], keeping the default %g", key, v, defaultValue)
+		return defaultValue
+	}
+	return v
 }
 
 func getEnvIntOrDefault(key string, defaultValue int) int {

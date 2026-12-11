@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -71,4 +74,193 @@ func TestBuildStatusSnapshot_IncludesCurrentStatusAndAbsoluteTimes(t *testing.T)
 	assert.Equal(t, 1, snapshot.RecentCompletions[0].Number)
 	assert.Equal(t, "owner/repo", snapshot.RecentCompletions[0].Repo)
 	assert.NotEmpty(t, snapshot.RecentCompletions[0].ReviewedAt)
+}
+
+func TestHandleStatus_ReportsPollingEnabled(t *testing.T) {
+	server, database := newTestServer(t, "status-user")
+	defer database.Close()
+
+	fetchStatusJSON := func() map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+		server.handleStatus(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+		return payload
+	}
+
+	assert.Equal(t, true, fetchStatusJSON()["polling_enabled"])
+
+	server.cfg.DisablePolling = true
+	assert.Equal(t, false, fetchStatusJSON()["polling_enabled"])
+}
+
+func TestBuildStatusSnapshot_RecentCompletionsOrderedByMostRecentAttempt(t *testing.T) {
+	server, database := newTestServer(t, "status-user")
+	defer database.Close()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	created1 := now.Add(-4 * time.Hour)
+	created2 := now.Add(-3 * time.Hour)
+	created3 := now.Add(-2 * time.Hour)
+	created4 := now.Add(-1 * time.Hour)
+	created5 := now.Add(-10 * time.Minute)
+
+	reviewed1 := now.Add(-30 * time.Minute)
+	reviewed2 := now.Add(-1 * time.Minute)
+	reviewed3 := now.Add(-10 * time.Minute)
+	reviewed4 := now.Add(-5 * time.Minute)
+	reviewed5 := now.Add(-20 * time.Minute)
+
+	for _, pr := range []*db.PR{
+		{
+			RepoOwner:      "acme",
+			RepoName:       "example",
+			PRNumber:       1,
+			LastCommitSHA:  "sha-1",
+			Status:         "completed",
+			CreatedAt:      &created1,
+			LastReviewedAt: &reviewed1,
+		},
+		{
+			RepoOwner:      "acme",
+			RepoName:       "example",
+			PRNumber:       2,
+			LastCommitSHA:  "sha-2",
+			Status:         "completed",
+			CreatedAt:      &created2,
+			LastReviewedAt: &reviewed2,
+		},
+		{
+			RepoOwner:      "acme",
+			RepoName:       "example",
+			PRNumber:       3,
+			LastCommitSHA:  "sha-3",
+			Status:         "completed",
+			CreatedAt:      &created3,
+			LastReviewedAt: &reviewed3,
+		},
+		{
+			RepoOwner:      "acme",
+			RepoName:       "example",
+			PRNumber:       4,
+			LastCommitSHA:  "sha-4",
+			Status:         "completed",
+			CreatedAt:      &created4,
+			LastReviewedAt: &reviewed4,
+		},
+		{
+			RepoOwner:      "acme",
+			RepoName:       "example",
+			PRNumber:       5,
+			LastCommitSHA:  "sha-5",
+			Status:         "completed",
+			CreatedAt:      &created5,
+			LastReviewedAt: &reviewed5,
+		},
+	} {
+		require.NoError(t, database.UpsertPR(pr))
+	}
+
+	snapshot, err := server.buildStatusSnapshot(context.Background())
+	require.NoError(t, err)
+	require.Len(t, snapshot.RecentCompletions, 3)
+
+	assert.Equal(t, []int{2, 4, 3}, []int{
+		snapshot.RecentCompletions[0].Number,
+		snapshot.RecentCompletions[1].Number,
+		snapshot.RecentCompletions[2].Number,
+	})
+}
+
+func TestHandleReviewerHealth_UsesMostRecentAttempts(t *testing.T) {
+	t.Run("recent completions override older errors", func(t *testing.T) {
+		server, database := newTestServer(t, "status-user")
+		defer database.Close()
+		server.cfg.GeminiAPIKey = "test-key"
+
+		now := time.Now().UTC().Truncate(time.Second)
+		created1 := now.Add(-4 * time.Hour)
+		created2 := now.Add(-3 * time.Hour)
+		created3 := now.Add(-2 * time.Hour)
+		created4 := now.Add(-1 * time.Hour)
+
+		reviewed1 := now.Add(-3 * time.Hour)
+		reviewed2 := now.Add(-2 * time.Hour)
+		reviewed3 := now.Add(-5 * time.Minute)
+		reviewed4 := now.Add(-1 * time.Minute)
+
+		for _, pr := range []*db.PR{
+			{RepoOwner: "acme", RepoName: "example", PRNumber: 1, LastCommitSHA: "s1", Status: "error", CreatedAt: &created1, LastReviewedAt: &reviewed1},
+			{RepoOwner: "acme", RepoName: "example", PRNumber: 2, LastCommitSHA: "s2", Status: "error", CreatedAt: &created2, LastReviewedAt: &reviewed2},
+			{RepoOwner: "acme", RepoName: "example", PRNumber: 3, LastCommitSHA: "s3", Status: "completed", CreatedAt: &created3, LastReviewedAt: &reviewed3},
+			{RepoOwner: "acme", RepoName: "example", PRNumber: 4, LastCommitSHA: "s4", Status: "completed", CreatedAt: &created4, LastReviewedAt: &reviewed4},
+		} {
+			require.NoError(t, database.UpsertPR(pr))
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/reviewer-health", nil)
+		rec := httptest.NewRecorder()
+		server.handleReviewerHealth(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		assert.Equal(t, true, body["healthy"])
+		assert.Equal(t, "show_columns", body["recommendation"])
+	})
+
+	t.Run("most recent failed attempt marks unhealthy regardless of creation order", func(t *testing.T) {
+		server, database := newTestServer(t, "status-user")
+		defer database.Close()
+		server.cfg.GeminiAPIKey = "test-key"
+
+		now := time.Now().UTC().Truncate(time.Second)
+		createdOldest := now.Add(-4 * time.Hour)
+		createdMiddle := now.Add(-20 * time.Minute)
+		createdNewest := now.Add(-10 * time.Minute)
+
+		reviewedOlder1 := now.Add(-15 * time.Minute)
+		reviewedMostRecent := now.Add(-1 * time.Minute)
+		reviewedOlder2 := now.Add(-10 * time.Minute)
+
+		for _, pr := range []*db.PR{
+			{RepoOwner: "acme", RepoName: "example", PRNumber: 10, LastCommitSHA: "s10", Status: "completed", CreatedAt: &createdOldest, LastReviewedAt: &reviewedOlder1},
+			{RepoOwner: "acme", RepoName: "example", PRNumber: 11, LastCommitSHA: "s11", Status: "error", CreatedAt: &createdMiddle, LastReviewedAt: &reviewedMostRecent},
+			{RepoOwner: "acme", RepoName: "example", PRNumber: 12, LastCommitSHA: "s12", Status: "completed", CreatedAt: &createdNewest, LastReviewedAt: &reviewedOlder2},
+		} {
+			require.NoError(t, database.UpsertPR(pr))
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/reviewer-health", nil)
+		rec := httptest.NewRecorder()
+		server.handleReviewerHealth(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		assert.Equal(t, false, body["healthy"])
+		assert.Equal(t, "Most recent review attempt failed", body["reason"])
+	})
+}
+
+func TestHandleStatus_OmitsNextPollWhenPollingDisabled(t *testing.T) {
+	server, database := newTestServer(t, "status-user")
+	defer database.Close()
+
+	server.SetPoller(newReviewAPITestPoller(database))
+	server.cfg.DisablePolling = true
+
+	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	rec := httptest.NewRecorder()
+	server.handleStatus(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	assert.Nil(t, body["seconds_until_next_poll"])
+	assert.Nil(t, body["next_poll_at_unix"])
 }

@@ -592,6 +592,19 @@ func TestGormDB_SetPRGeneratingForReviewRun_ClearsMergeConfidence(t *testing.T) 
 	assert.Nil(t, fetched.MergeConfidence)
 }
 
+func TestGormDB_SetPRGenerating_ClearsMergeConfidenceOnSameHead(t *testing.T) {
+	db := newTestDB(t)
+	defer db.Close()
+
+	completedPRWithConfidence(t, db, 1, "abc123", 5)
+	require.NoError(t, db.SetPRGeneratingForReviewRun("owner", "repo", 1, "abc123", "Title", "alice", nil, false, "run-000000000000000000000000000000c1"))
+	assert.Nil(t, mergeConfidenceOf(t, db, 1))
+
+	completedPRWithConfidence(t, db, 2, "abc123", 5)
+	require.NoError(t, db.SetPRGenerating("owner", "repo", 2, "abc123", "Title", "alice", nil, false))
+	assert.Nil(t, mergeConfidenceOf(t, db, 2))
+}
+
 func TestGormDB_GetPR_MergeConfidenceRoundTrip(t *testing.T) {
 	db := newTestDB(t)
 	defer db.Close()
@@ -2306,4 +2319,35 @@ func TestGormDB_SetSetting_CanClearToEmpty(t *testing.T) {
 	got, err := db.GetSetting("publish_enabled_authors")
 	require.NoError(t, err)
 	assert.Equal(t, "", got, "an empty value must overwrite the previous one")
+}
+
+func TestGormDB_GetPRCaseInsensitive(t *testing.T) {
+	db := newTestDB(t)
+	defer db.Close()
+
+	require.NoError(t, db.UpsertPR(&PR{RepoOwner: "Acme", RepoName: "Example", PRNumber: 7, Status: "generating"}))
+
+	exactMiss, err := db.GetPR("acme", "example", 7)
+	require.NoError(t, err)
+	assert.Nil(t, exactMiss)
+
+	got, err := db.GetPRCaseInsensitive("acme", "EXAMPLE", 7)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "Acme", got.RepoOwner)
+	assert.Equal(t, "Example", got.RepoName)
+	assert.Equal(t, "generating", got.Status)
+
+	require.NoError(t, db.UpsertPR(&PR{RepoOwner: "acme", RepoName: "example", PRNumber: 7, Status: "completed"}))
+	for _, query := range [][2]string{
+		{"ACME", "EXAMPLE"},
+		{"Acme", "Example"},
+		{"acme", "example"},
+	} {
+		newest, err := db.GetPRCaseInsensitive(query[0], query[1], 7)
+		require.NoError(t, err)
+		require.NotNil(t, newest)
+		assert.Equal(t, "acme", newest.RepoOwner, "query %v", query)
+		assert.Equal(t, "completed", newest.Status, "query %v", query)
+	}
 }

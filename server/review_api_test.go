@@ -378,7 +378,7 @@ func TestReviewAPI_unpinned_missing_canonical_falls_back_to_immutable_run(t *tes
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	assert.Equal(t, htmlPath, resp.ReviewPath)
-	assert.Equal(t, "def5678", resp.CommitSHA)
+	assert.Equal(t, sha, resp.CommitSHA)
 
 	w = doReviewAPIGet(t, server, user, target+"?sha=aaaaaaa")
 	assert.Equal(t, http.StatusNotFound, w.Code, "a different pinned commit must not use the latest run")
@@ -748,5 +748,260 @@ func TestHandleReviewFromGCS_JSONSidecarContentType(t *testing.T) {
 		if strings.Contains(tc.path, "/runs/") {
 			assert.Contains(t, w.Header().Get("Cache-Control"), "immutable")
 		}
+	}
+}
+
+func TestReviewAPI_pin_by_full_sha_rejects_prefix_collision_and_reports_served_sha(t *testing.T) {
+	server, database, user, dir := newReviewAPITestServer(t)
+
+	const (
+		fullA = "abcdef0111111111111111111111111111111111"
+		fullB = "abcdef0222222222222222222222222222222222"
+	)
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner:     "acme",
+		RepoName:      "example",
+		PRNumber:      35,
+		LastCommitSHA: fullA,
+		Status:        "pending",
+	}))
+	filename := writeReviewFile(t, dir, "acme", "example", 35, "abcdef0", "<html>review A</html>")
+	writeSidecarFile(t, dir, filename, payload.Payload{
+		SchemaVersion: "1",
+		Owner:         "acme",
+		Repo:          "example",
+		PRNumber:      35,
+		CommitSHA:     fullA,
+		Findings:      []payload.Finding{{Severity: "low", File: "a.go", Line: 1, Comment: "from A"}},
+	})
+	require.NoError(t, database.MarkPRCompleted("acme", "example", 35, fullA, filename, 0, 0, 1, "", false))
+
+	for _, suffix := range []string{"", "&format=html", "&format=md"} {
+		w := doReviewAPIGet(t, server, user, "/api/review/acme/example/35?sha="+fullB+suffix)
+		assert.Equal(t, http.StatusNotFound, w.Code, "colliding full sha must 404 (suffix=%q)", suffix)
+	}
+
+	w := doReviewAPIGet(t, server, user, "/api/review/acme/example/35?sha="+fullA)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var exact reviewAPIResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &exact))
+	assert.Equal(t, fullA, exact.CommitSHA)
+	require.Len(t, exact.Findings, 1)
+	assert.Equal(t, "from A", exact.Findings[0].Comment)
+
+	w = doReviewAPIGet(t, server, user, "/api/review/acme/example/35?sha=abcdef0")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var short reviewAPIResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &short))
+	assert.Equal(t, fullA, short.CommitSHA, "short pin must report the sha of the review actually served")
+
+	const legacyFull = "1234567111111111111111111111111111111111"
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner:     "acme",
+		RepoName:      "example",
+		PRNumber:      36,
+		LastCommitSHA: legacyFull,
+		Status:        "pending",
+	}))
+	legacyFile := writeReviewFile(t, dir, "acme", "example", 36, "1234567", "<html>legacy</html>")
+	require.NoError(t, database.MarkPRCompleted("acme", "example", 36, legacyFull, legacyFile, 0, 0, 0, "", false))
+
+	w = doReviewAPIGet(t, server, user, "/api/review/acme/example/36?sha=1234567222222222222222222222222222222222")
+	assert.Equal(t, http.StatusNotFound, w.Code)
+
+	w = doReviewAPIGet(t, server, user, "/api/review/acme/example/36?sha=123456722222")
+	assert.Equal(t, http.StatusNotFound, w.Code)
+
+	for _, pin := range []string{legacyFull, "123456711111", "1234567"} {
+		w = doReviewAPIGet(t, server, user, "/api/review/acme/example/36?sha="+pin)
+		require.Equal(t, http.StatusOK, w.Code, "pin=%s body=%s", pin, w.Body.String())
+		var legacy reviewAPIResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &legacy))
+		assert.Equal(t, legacyFull, legacy.CommitSHA, "pin=%s", pin)
+	}
+
+	w = doReviewAPIGet(t, server, user, "/api/review/acme/example/36?sha="+legacyFull+"&format=html")
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+func TestReviewAPI_pin_by_full_sha_prefers_published_run_over_superseded(t *testing.T) {
+	server, database, user, dir := newReviewAPITestServer(t)
+
+	const (
+		fullSHA = "abcdef0111111111111111111111111111111111"
+		runPub  = "run-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		runSup  = "run-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	base := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	pubHTML := storeCompletedRun(t, database, dir, "acme", "example", 38, fullSHA, runPub, "<html><body>published</body></html>", base)
+	pubStatus := "published"
+	require.NoError(t, database.PatchReviewRun(runPub, db.ReviewRunPatch{PublicationStatus: &pubStatus}))
+	writeSidecarFile(t, dir, pubHTML, payload.Payload{
+		SchemaVersion: "1", Owner: "acme", Repo: "example", PRNumber: 38, CommitSHA: fullSHA,
+		Findings: []payload.Finding{{Severity: "low", File: "p.go", Line: 1, Comment: "published run"}},
+	})
+
+	supHTML := storeCompletedRun(t, database, dir, "acme", "example", 38, fullSHA, runSup, "<html><body>superseded</body></html>", base.Add(time.Hour))
+	supStatus := "superseded"
+	require.NoError(t, database.PatchReviewRun(runSup, db.ReviewRunPatch{PublicationStatus: &supStatus}))
+	writeSidecarFile(t, dir, supHTML, payload.Payload{
+		SchemaVersion: "1", Owner: "acme", Repo: "example", PRNumber: 38, CommitSHA: fullSHA,
+		Findings: []payload.Finding{{Severity: "low", File: "s.go", Line: 2, Comment: "superseded run"}},
+	})
+
+	canonical := writeReviewFile(t, dir, "acme", "example", 38, "abcdef0", "<html><body>published</body></html>")
+	writeSidecarFile(t, dir, canonical, payload.Payload{
+		SchemaVersion: "1", Owner: "acme", Repo: "example", PRNumber: 38, CommitSHA: fullSHA,
+		Findings: []payload.Finding{{Severity: "low", File: "p.go", Line: 1, Comment: "published run"}},
+	})
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: "acme", RepoName: "example", PRNumber: 38, LastCommitSHA: fullSHA, Status: "pending",
+	}))
+	require.NoError(t, database.MarkPRCompleted("acme", "example", 38, fullSHA, canonical, 0, 0, 1, "", false))
+
+	w := doReviewAPIGet(t, server, user, "/api/review/acme/example/38?sha="+fullSHA)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var resp reviewAPIResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, pubHTML, resp.ReviewPath)
+	require.Len(t, resp.Findings, 1)
+	assert.Equal(t, "published run", resp.Findings[0].Comment)
+}
+
+func TestReviewAPI_pin_by_full_sha_and_run_id_rejects_mismatched_sha(t *testing.T) {
+	server, database, user, dir := newReviewAPITestServer(t)
+
+	const (
+		fullA  = "abcdef0111111111111111111111111111111111"
+		fullB  = "abcdef0222222222222222222222222222222222"
+		runIDA = "run-11111111111111111111111111111111"
+		runIDB = "run-22222222222222222222222222222222"
+	)
+	base := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	htmlA := storeCompletedRun(t, database, dir, "acme", "example", 37, fullA, runIDA, "<html><body>A</body></html>", base)
+	writeSidecarFile(t, dir, htmlA, payload.Payload{
+		SchemaVersion: "1", Owner: "acme", Repo: "example", PRNumber: 37, CommitSHA: fullA,
+		Findings: []payload.Finding{{Severity: "low", File: "a.go", Line: 1, Comment: "run A"}},
+	})
+	htmlB := storeCompletedRun(t, database, dir, "acme", "example", 37, fullB, runIDB, "<html><body>B</body></html>", base.Add(time.Hour))
+	writeSidecarFile(t, dir, htmlB, payload.Payload{
+		SchemaVersion: "1", Owner: "acme", Repo: "example", PRNumber: 37, CommitSHA: fullB,
+		Findings: []payload.Finding{{Severity: "low", File: "b.go", Line: 2, Comment: "run B"}},
+	})
+	canonical := writeReviewFile(t, dir, "acme", "example", 37, "abcdef0", "<html><body>B</body></html>")
+	writeSidecarFile(t, dir, canonical, payload.Payload{
+		SchemaVersion: "1", Owner: "acme", Repo: "example", PRNumber: 37, CommitSHA: fullB,
+		Findings: []payload.Finding{{Severity: "low", File: "b.go", Line: 2, Comment: "run B"}},
+	})
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner: "acme", RepoName: "example", PRNumber: 37, LastCommitSHA: fullB, Status: "pending",
+	}))
+	require.NoError(t, database.MarkPRCompleted("acme", "example", 37, fullB, canonical, 0, 0, 1, "", false))
+
+	w := doReviewAPIGet(t, server, user, "/api/review/acme/example/37?sha="+fullB+"&run_id="+runIDA)
+	assert.Equal(t, http.StatusNotFound, w.Code, "run_id for commit A must not match full sha for commit B")
+
+	w = doReviewAPIGet(t, server, user, "/api/review/acme/example/37?sha="+fullA)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var respA reviewAPIResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &respA))
+	assert.Equal(t, fullA, respA.CommitSHA)
+	require.Len(t, respA.Findings, 1)
+	assert.Equal(t, "run A", respA.Findings[0].Comment)
+}
+
+func TestReviewAPI_abbreviated_pin_longer_than_legacy_filename_sha_is_served(t *testing.T) {
+	server, database, user, dir := newReviewAPITestServer(t)
+
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner:     "acme",
+		RepoName:      "example",
+		PRNumber:      39,
+		LastCommitSHA: "fedcba9111111111111111111111111111111111",
+		Status:        "pending",
+	}))
+	writeReviewFile(t, dir, "acme", "example", 39, "7654321", "<html>older commit</html>")
+
+	w := doReviewAPIGet(t, server, user, "/api/review/acme/example/39?sha=7654321aaaaa")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var resp reviewAPIResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, "7654321", resp.CommitSHA)
+}
+
+func TestReviewEndpoints_MethodNotAllowed(t *testing.T) {
+	server, database, user, dir := newReviewAPITestServer(t)
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner:     "acme",
+		RepoName:      "example",
+		PRNumber:      1,
+		LastCommitSHA: "abc1234",
+		Status:        "pending",
+	}))
+	require.NoError(t, database.MarkPRCompleted("acme", "example", 1, "abc1234", "acme_example_1_abc1234.html", 0, 0, 0, "approve", false))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "acme_example_1_abc1234.html"), []byte("<html></html>"), 0o644))
+
+	endpoints := []struct {
+		name    string
+		path    string
+		handler http.HandlerFunc
+	}{
+		{"api_review", "/api/review/acme/example/1", server.handleGetReview},
+		{"reviews_file", "/reviews/acme_example_1_abc1234.html", server.handleReviewFromGCS},
+		{"reviewer_health", "/api/reviewer-health", server.handleReviewerHealth},
+		{"api_prs", "/api/prs", server.handleGetPRs},
+		{"api_status", "/api/status", server.handleStatus},
+		{"api_user", "/api/user", server.handleGetUser},
+		{"api_telemetry_stats", "/api/telemetry/stats", server.handleTelemetryStats},
+	}
+	for _, ep := range endpoints {
+		t.Run(ep.name+"_HEAD", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodHead, ep.path, nil)
+			req = addUserToRequest(req, user)
+			w := httptest.NewRecorder()
+			ep.handler(w, req)
+
+			assert.Equal(t, http.StatusOK, w.Code)
+		})
+		for _, method := range []string{http.MethodPost, http.MethodDelete} {
+			t.Run(ep.name+"_"+method, func(t *testing.T) {
+				req := httptest.NewRequest(method, ep.path, nil)
+				req = addUserToRequest(req, user)
+				w := httptest.NewRecorder()
+				ep.handler(w, req)
+
+				assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
+				assert.Equal(t, "GET, HEAD", w.Header().Get("Allow"))
+			})
+		}
+	}
+}
+
+func TestHandleReviewFromGCS_InvalidAndNonFilePathsReturn4xx(t *testing.T) {
+	server, _, _, dir := newReviewAPITestServer(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "runs", "acme"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "acme_example_1_abc1234.html"), []byte("<html></html>"), 0o644))
+
+	cases := []struct {
+		name     string
+		path     string
+		wantCode int
+	}{
+		{"directory", "/reviews/runs", http.StatusNotFound},
+		{"nested directory", "/reviews/runs/acme", http.StatusNotFound},
+		{"dot directory", "/reviews/.", http.StatusBadRequest},
+		{"file as directory", "/reviews/acme_example_1_abc1234.html/child", http.StatusNotFound},
+		{"over-long name", "/reviews/" + strings.Repeat("a", 300) + ".html", http.StatusBadRequest},
+		{"nul byte", "/reviews/acme\x00example.html", http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/reviews/placeholder", nil)
+			req.URL.Path = tc.path
+			w := httptest.NewRecorder()
+			server.handleReviewFromGCS(w, req)
+
+			assert.Equal(t, tc.wantCode, w.Code, "body=%q", w.Body.String())
+		})
 	}
 }

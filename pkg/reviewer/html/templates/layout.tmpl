@@ -401,13 +401,21 @@
         }
 
         function openHeldIndex(behavior) {
-            const group = document.getElementById('held-back');
+            const group = document.querySelector('details.held-index#held-back, details.held-back#held-back');
             if (!group) return;
             if (group.tagName === 'DETAILS') group.open = true;
             group.scrollIntoView({ behavior: behavior, block: 'start' });
         }
 
         function focusCommentFromHash(behavior) {
+            let fragment = location.hash.slice(1);
+            try { fragment = decodeURIComponent(fragment); } catch (e) { /* keep the raw fragment */ }
+            const target = fragment ? document.getElementById(fragment) : null;
+            const descriptionFold = target && target.closest('details.pr-description-fold');
+            if (descriptionFold) {
+                descriptionFold.open = true;
+                target.scrollIntoView({ behavior: behavior, block: 'start' });
+            }
             if (location.hash === '#held-back') {
                 highlightComment(-1);
                 openHeldIndex(behavior);
@@ -467,7 +475,7 @@
             }
         });
 
-        const help = document.getElementById('help-tooltip');
+        const help = document.querySelector('body > #help-tooltip');
         const helpDismissedKey = 'prism-report-help-dismissed';
         let helpDismissed = false;
         try { helpDismissed = localStorage.getItem(helpDismissedKey) === '1'; } catch (e) { /* storage blocked: show the box */ }

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -165,7 +166,7 @@ func (a *Auth) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	state := r.URL.Query().Get("state")
-	if state != stateCookie.Value {
+	if state == "" || state != stateCookie.Value {
 		log.Printf("[AUTH] Invalid state: expected %s, got %s", stateCookie.Value, state)
 		http.Error(w, "Invalid state", http.StatusBadRequest)
 		return
@@ -190,6 +191,10 @@ func (a *Auth) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	token, err := a.oauthConfig.Exchange(r.Context(), code)
 	if err != nil {
 		log.Printf("[AUTH] Token exchange failed: %v", err)
+		if isInvalidOAuthCodeError(err) {
+			http.Error(w, "Invalid or expired authorization code", http.StatusBadRequest)
+			return
+		}
 		http.Error(w, "Failed to exchange token", http.StatusInternalServerError)
 		return
 	}
@@ -285,6 +290,14 @@ func (a *Auth) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[AUTH] Session created for user %s", ghUser.Login)
 
 	http.Redirect(w, r, consumeReturnTo(w, r), http.StatusTemporaryRedirect)
+}
+
+func isInvalidOAuthCodeError(err error) bool {
+	var re *oauth2.RetrieveError
+	if !errors.As(err, &re) {
+		return false
+	}
+	return re.ErrorCode == "bad_verification_code" || re.ErrorCode == "invalid_grant"
 }
 
 // consumeReturnTo clears the return-to cookie and returns where a fresh login

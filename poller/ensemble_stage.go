@@ -41,6 +41,7 @@ type EnsembleRun struct {
 	Invocation    int     `json:"invocation"`
 	Status        string  `json:"status"` // valid, valid_unmerged, parse_fallback, failed, cancelled
 	Error         string  `json:"error,omitempty"`
+	ErrorClass    string  `json:"error_class,omitempty"`
 	DurationMS    int64   `json:"duration_ms"`
 	Findings      int     `json:"findings"`
 	CostUSD       float64 `json:"cost_usd"`
@@ -84,6 +85,7 @@ type EnsembleReport struct {
 type ensembleOutcome struct {
 	invocation int
 	relaunch   bool
+	invoked    bool
 	review     *service.AgentReview
 	err        error
 	started    time.Time
@@ -91,6 +93,9 @@ type ensembleOutcome struct {
 }
 
 var errEnsembleTooFewValid = errors.New("ensemble: too few valid runs")
+
+// ensembleErrorClassCheckout marks a run that failed before a model was called.
+const ensembleErrorClassCheckout = "checkout"
 
 // runEnsembleAgent runs one agent of an ensemble, runFallbackAgent the
 // fallback profile's single agent, and prepareEnsembleCheckout makes the
@@ -108,36 +113,39 @@ func (p *Poller) runEnsembleStage(ctx context.Context, execution *reviewExecutio
 	pr := execution.Job.PR
 	ens := execution.Job.Config.Effective.Ensemble
 	started := time.Now()
-	review, report, err := p.runEnsembleAgents(ctx, ens, base, pr.Owner, pr.Repo, result.BaseRef, pr.Number, pr.CommitSHA)
+	review, report, err := p.runEnsembleAgentsForExecution(ctx, execution, ens, base, pr.Owner, pr.Repo, result.BaseRef, pr.Number, pr.CommitSHA)
 	defer func() { execution.Ensemble = &report }()
+	p.recordEnsembleFinderOutcomes(report.Runs, base.Model)
 	if errors.Is(err, errEnsembleTooFewValid) {
 		report.StopReason, report.Fallback = "fallback", ens.FallbackProfile
 		logEnsembleReport(pr.Owner, pr.Repo, pr.Number, report)
 		fallback, ferr := p.ensembleFallbackConfig(execution.Job.Config, base)
 		if ferr != nil {
-			return nil, fmt.Errorf("ensemble fallback: %w", ferr)
+			return nil, fmt.Errorf("%w: fallback config: %w", errEnsembleTooFewValid, ferr)
 		}
+		fallback.Invocation = report.Launched + 1
 		out, runErr := runFallbackAgent(ctx, fallback, p.agentSpawner, pr.Owner, pr.Repo, result.BaseRef, pr.Number, pr.CommitSHA, result.Comments)
-		if runErr == nil {
-			out.CostUSD += report.TotalCostUSD
-			out.DurationMS = time.Since(started).Milliseconds()
-			if runconfig.LiteHygieneEnabled() && ens.MinSupportCritical > 1 {
-				report.Merge.Report.SupportDowngraded += capLoneRunCriticals(out.Comments)
-			}
-			if g := p.qualityGateReview(ctx, execution, base, result, out); g != nil {
-				report.Gate = g
-				if g.Mode == gateModeOn {
-					out.CostUSD += g.CostUSD
-				}
-			}
-			if r := p.rewriteReview(ctx, execution, base, out); r != nil {
-				report.Rewrite = r
-				if r.Mode == gateModeOn {
-					out.CostUSD += r.CostUSD
-				}
+		if runErr != nil {
+			return nil, fmt.Errorf("%w: fallback failed: %w", errEnsembleTooFewValid, runErr)
+		}
+		out.CostUSD += report.TotalCostUSD
+		out.DurationMS = time.Since(started).Milliseconds()
+		if runconfig.LiteHygieneEnabled() && ens.MinSupportCritical > 1 {
+			report.Merge.Report.SupportDowngraded += capLoneRunCriticals(out.Comments)
+		}
+		if g := p.qualityGateReview(ctx, execution, base, result, out); g != nil {
+			report.Gate = g
+			if g.Mode == gateModeOn {
+				out.CostUSD += g.CostUSD
 			}
 		}
-		return out, runErr
+		if r := p.rewriteReview(ctx, execution, base, out); r != nil {
+			report.Rewrite = r
+			if r.Mode == gateModeOn {
+				out.CostUSD += r.CostUSD
+			}
+		}
+		return out, nil
 	}
 	if err != nil {
 		return nil, err
@@ -223,6 +231,10 @@ func (p *Poller) ensembleFallbackConfig(run runconfig.Snapshot, base service.Age
 }
 
 func (p *Poller) runEnsembleAgents(ctx context.Context, ens *runconfig.Ensemble, base service.AgentConfig, owner, repo, baseRef string, number int, sha string) (*service.AgentReview, EnsembleReport, error) {
+	return p.runEnsembleAgentsForExecution(ctx, nil, ens, base, owner, repo, baseRef, number, sha)
+}
+
+func (p *Poller) runEnsembleAgentsForExecution(ctx context.Context, execution *reviewExecution, ens *runconfig.Ensemble, base service.AgentConfig, owner, repo, baseRef string, number int, sha string) (*service.AgentReview, EnsembleReport, error) {
 	start := time.Now()
 	// One read-only worktree serves every run (the OpenRouter agents run in
 	// a read-only sandbox). If it cannot be made, each run clones its own.
@@ -252,11 +264,17 @@ func (p *Poller) runEnsembleAgents(ctx context.Context, ens *runconfig.Ensemble,
 				select {
 				case p.ensembleSlots <- struct{}{}:
 					defer func() { <-p.ensembleSlots }()
+					// select can pick a free slot even when the context is already done
+					if err := runCtx.Err(); err != nil {
+						o.err = err
+						return
+					}
 				case <-runCtx.Done():
 					o.err = runCtx.Err()
 					return
 				}
 			}
+			o.invoked = true
 			cfg := base
 			cfg.Invocation = invocation
 			o.review, o.err = runEnsembleAgent(runCtx, cfg, p.agentSpawner, owner, repo, baseRef, number, sha, nil)
@@ -304,10 +322,14 @@ wait:
 		}
 	}
 	report.QuorumMS = time.Since(start).Milliseconds()
+	parentDeadline := report.StopReason != "quorum" && report.StopReason != "straggler_cutoff" &&
+		(errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(context.Cause(ctx), errReviewRunBudgetExceeded))
 	cancelled := map[int]bool{}
 	for inv, cancel := range cancels {
 		if !containsInvocation(all, inv) {
-			cancelled[inv] = true
+			if !parentDeadline {
+				cancelled[inv] = true
+			}
 			cancel()
 		}
 	}
@@ -318,47 +340,90 @@ wait:
 		valid = valid[:ens.Quorum]
 	}
 	if len(valid) < ens.MinValid {
-		report.Runs, report.TotalCostUSD = ensembleRuns(all, nil, cancelled)
+		report.Runs, report.TotalCostUSD = ensembleRuns(all, nil, cancelled, parentDeadline)
 		if ctx.Err() != nil {
 			return nil, report, ctx.Err()
 		}
 		return nil, report, errEnsembleTooFewValid
 	}
 	report.Merged = len(valid)
-	report.Runs, report.TotalCostUSD = ensembleRuns(all, valid, cancelled)
+	report.Runs, report.TotalCostUSD = ensembleRuns(all, valid, cancelled, parentDeadline)
 	runs := make([][]types.LineComment, len(valid))
 	for i, o := range valid {
 		runs[i] = o.review.Comments
 	}
-	merge, model := p.mergeEnsemble(ctx, ens, runs)
+	merge, model, mergeCost := p.mergeEnsemble(ctx, execution, ens, runs)
 	report.Merge, report.MergeModel = merge, model
-	report.TotalCostUSD += merge.Call.CostUSD
+	report.TotalCostUSD += mergeCost
 	return ensembleReview(valid, merge, report, time.Since(start)), report, nil
 }
 
 // mergeEnsemble merges with the configured model, then the fallback model,
-// then deterministically; it returns the result and the model that wrote it.
-func (p *Poller) mergeEnsemble(ctx context.Context, ens *runconfig.Ensemble, runs [][]types.LineComment) (ensemble.MergeResult, string) {
+// then deterministically; it returns the result, the model that wrote it, and
+// the combined cost of all author calls attempted.
+func (p *Poller) mergeEnsemble(ctx context.Context, execution *reviewExecution, ens *runconfig.Ensemble, runs [][]types.LineComment) (ensemble.MergeResult, string, float64) {
 	opts := ensemble.Options{}
 	if runconfig.LiteHygieneEnabled() {
 		opts.MinSupportCritical = ens.MinSupportCritical
 	}
 	if p.cfg.OpenRouterAPIKey == "" {
-		return ensemble.Merge(ctx, runs, nil, opts), "deterministic"
+		return ensemble.Merge(ctx, runs, nil, opts), "deterministic", 0
 	}
 	var last ensemble.MergeResult
+	totalCost := 0.0
+	attempt := 0
 	for _, m := range []string{ens.MergeModel, ensembleFallbackMergeModel} {
 		if m == "" {
 			continue
 		}
+		attempt++
+		started := time.Now().UTC()
 		client := llm.NewOpenRouterClient(p.cfg.OpenRouterAPIKey, p.cfg.OpenRouterBaseURL, m, false)
 		last = ensemble.Merge(ctx, runs, &ensemble.LLMAuthor{Client: client, Model: m}, opts)
+		completed := time.Now().UTC()
+		totalCost += last.Call.CostUSD
+		if last.Method == "author" || last.AuthorErr != "" {
+			p.recordAuxStageAttempt(execution, true, ensembleMergeAttemptEvent(m, attempt, last, started, completed, last.AuthorTimedOut || isWallClockTimeout(ctx, nil)))
+		}
 		if last.Method == "author" || last.AuthorErr == "" {
-			return last, m
+			return last, m, totalCost
 		}
 		log.Printf("[ENSEMBLE] merge author %s failed: %s", m, last.AuthorErr)
 	}
-	return last, "deterministic"
+	return last, "deterministic", totalCost
+}
+
+func ensembleMergeAttemptEvent(model string, attemptNumber int, res ensemble.MergeResult, started, completed time.Time, timedOut bool) service.ProviderAttemptEvent {
+	requested := res.Call.RequestedModel
+	if requested == "" {
+		requested = model
+	}
+	durationMS := res.Call.Latency.Milliseconds()
+	if durationMS <= 0 {
+		durationMS = completed.Sub(started).Milliseconds()
+	}
+	event := service.ProviderAttemptEvent{
+		Stage: "ensemble_merge", InvocationNumber: 1, AttemptNumber: attemptNumber,
+		Provider: "openrouter", Backend: "openrouter_api",
+		RequestedModel: requested, ResolvedModel: requested,
+		PrimaryServedModel: res.Call.ServedModel,
+		InputTokens:        int64(res.Call.PromptTokens), OutputTokens: int64(res.Call.CompletionTokens),
+		TotalTokens: int64(res.Call.PromptTokens + res.Call.CompletionTokens),
+		CostUSD:     res.Call.CostUSD,
+		StartedAt:   &started, CompletedAt: &completed, DurationMS: durationMS,
+		Status: "completed", StopReason: "completed", MatcherVersion: "v1",
+	}
+	if res.AuthorErr != "" {
+		event.Status = "failed"
+		event.StopReason = "error"
+		event.ErrorCode = "ensemble_merge_failed"
+		event.ErrorSummary = res.AuthorErr
+		if timedOut {
+			event.StopReason = "wall_clock_timeout"
+			event.ErrorCode = "deadline_exceeded"
+		}
+	}
+	return event
 }
 
 // ensembleReview presents the merge as one agent's output. Run-level fields
@@ -412,7 +477,7 @@ func drainEnsemble(results <-chan ensembleOutcome, all []ensembleOutcome, pendin
 // the quorum ("valid_unmerged"), unparseable ("parse_fallback"), stopped by
 // the ensemble ("cancelled", whatever error the cancellation surfaced as),
 // or "failed".
-func ensembleRuns(all, merged []ensembleOutcome, cancelled map[int]bool) ([]EnsembleRun, float64) {
+func ensembleRuns(all, merged []ensembleOutcome, cancelled map[int]bool, parentDeadline bool) ([]EnsembleRun, float64) {
 	var runs []EnsembleRun
 	total := 0.0
 	for _, o := range all {
@@ -424,10 +489,13 @@ func ensembleRuns(all, merged []ensembleOutcome, cancelled map[int]bool) ([]Ense
 			r.Status = "parse_fallback"
 		case o.err == nil && o.review != nil:
 			r.Status = "valid_unmerged"
-		case cancelled[o.invocation] || errors.Is(o.err, context.Canceled):
+		case !o.invoked || cancelled[o.invocation] || (!parentDeadline && errors.Is(o.err, context.Canceled)):
 			r.Status = "cancelled"
 		default:
 			r.Status, r.Error = "failed", errString(o.err)
+			if errors.Is(o.err, service.ErrCloneFailed) || errors.Is(o.err, service.ErrCloneTimeout) {
+				r.ErrorClass = ensembleErrorClassCheckout
+			}
 		}
 		if o.review != nil {
 			r.Findings = len(o.review.Comments)

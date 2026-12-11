@@ -568,6 +568,35 @@ func (m *MockDatabase) SetPRErrorForReviewRun(owner, repo string, prNumber int, 
 	return true, nil
 }
 
+func (m *MockDatabase) RestorePRCompletedSnapshotForReviewRun(runID string, snapshot *db.PR) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := prDBKey(snapshot.RepoOwner, snapshot.RepoName, snapshot.PRNumber)
+	pr := m.PRs[key]
+	if pr == nil || m.ProjectionRunIDs[key] != runID || (pr.Status != "generating" && pr.Status != "agent_reviewing") || !strings.EqualFold(pr.LastCommitSHA, snapshot.LastCommitSHA) {
+		return false, nil
+	}
+	m.ProjectionRunIDs[key] = snapshot.ProjectionRunID
+	pr.Status = "completed"
+	pr.ReviewHTMLPath = snapshot.ReviewHTMLPath
+	pr.LastReviewedAt = snapshot.LastReviewedAt
+	pr.GeneratingSince = nil
+	pr.CriticalCount = snapshot.CriticalCount
+	pr.MediumCount = snapshot.MediumCount
+	pr.LowCount = snapshot.LowCount
+	pr.ReviewVerdict = snapshot.ReviewVerdict
+	pr.ModelFallback = snapshot.ModelFallback
+	pr.ReviewRunID = snapshot.ReviewRunID
+	pr.ReviewRunJSON = snapshot.ReviewRunJSON
+	pr.ErrorMessage = snapshot.ErrorMessage
+	pr.MergeConfidence = nil
+	if snapshot.MergeConfidence != nil {
+		score := *snapshot.MergeConfidence
+		pr.MergeConfidence = &score
+	}
+	return true, nil
+}
+
 func (m *MockDatabase) SetPRErrorIfNoLiveReview(owner, repo string, prNumber int, message string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -586,6 +615,8 @@ func (m *MockDatabase) SetPRErrorIfNoLiveReview(owner, repo string, prNumber int
 		pr.Status = "error"
 		pr.ErrorMessage = message
 		pr.GeneratingSince = nil
+		pr.ProjectionRunID = ""
+		delete(m.ProjectionRunIDs, key)
 		return true, nil
 	}
 	return false, nil
@@ -1949,6 +1980,18 @@ func (m *MockDatabase) ListReviewStageAttempts(runID string) ([]db.ReviewStageAt
 	return attempts, nil
 }
 
+func (m *MockDatabase) UpdatePRReviewRunJSONForRun(owner, repo string, prNumber int, runID, reviewRunJSON string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := prDBKey(owner, repo, prNumber)
+	pr, ok := m.PRs[key]
+	if !ok || pr == nil || pr.ReviewRunID != runID {
+		return false, nil
+	}
+	pr.ReviewRunJSON = reviewRunJSON
+	return true, nil
+}
+
 func (m *MockDatabase) Close() error {
 	return nil
 }
@@ -2141,10 +2184,11 @@ func cloneMockReviewResult(result *ReviewResult) *ReviewResult {
 // testConfig returns a minimal config for testing
 func testConfig() *config.Config {
 	return &config.Config{
-		GitHubUsername:  "testuser",
-		GitHubToken:     "test-token",
-		PollingInterval: time.Minute,
-		ReviewsDir:      "/tmp/test-reviews",
+		GitHubUsername:           "testuser",
+		GitHubToken:              "test-token",
+		PollingInterval:          time.Minute,
+		ReviewsDir:               "/tmp/test-reviews",
+		EnsembleFinderAlertFloor: defaultFinderAlertFloor,
 	}
 }
 

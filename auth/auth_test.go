@@ -198,6 +198,9 @@ func (m *MockDatabase) SetPRAgentReviewingForReviewRun(owner, repo string, prNum
 func (m *MockDatabase) SetPRErrorForReviewRun(owner, repo string, prNumber int, runID, message string) (bool, error) {
 	return true, nil
 }
+func (m *MockDatabase) RestorePRCompletedSnapshotForReviewRun(runID string, snapshot *db.PR) (bool, error) {
+	return true, nil
+}
 func (m *MockDatabase) SetPRErrorIfNoLiveReview(owner, repo string, prNumber int, message string) (bool, error) {
 	return true, nil
 }
@@ -516,6 +519,36 @@ func TestHandleCallback_StateMismatch_ReturnsBadRequest(t *testing.T) {
 	}
 }
 
+func TestHandleCallback_EmptyOrMissingState_ReturnsBadRequest(t *testing.T) {
+	for _, target := range []string{
+		"/auth/callback?state=&code=xyz",
+		"/auth/callback?code=xyz",
+	} {
+		mockDB := newMockDatabase()
+		auth := newTestAuth(mockDB)
+		tokenCalled := false
+		tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tokenCalled = true
+			http.Error(w, "unexpected token exchange", http.StatusInternalServerError)
+		}))
+		auth.oauthConfig.Endpoint.TokenURL = tokenServer.URL
+
+		req := httptest.NewRequest("GET", target, nil)
+		req.AddCookie(&http.Cookie{Name: StateCookieName, Value: ""})
+		w := httptest.NewRecorder()
+
+		auth.HandleCallback(w, req)
+		tokenServer.Close()
+
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: expected status %d, got %d", target, http.StatusBadRequest, w.Code)
+		}
+		if tokenCalled {
+			t.Errorf("%s: token endpoint should not be called when state is empty", target)
+		}
+	}
+}
+
 func TestHandleCallback_MissingCode_ReturnsBadRequest(t *testing.T) {
 	mockDB := newMockDatabase()
 	auth := newTestAuth(mockDB)
@@ -553,6 +586,83 @@ func TestHandleCallback_ClearsStateCookie(t *testing.T) {
 		}
 	}
 	t.Error("expected state cookie to be cleared")
+}
+
+func TestHandleCallback_InvalidOrExpiredCode_Returns4xx(t *testing.T) {
+	cases := []struct {
+		name        string
+		statusCode  int
+		contentType string
+		body        string
+		wantCode    int
+	}{
+		{
+			name:        "github 200 bad_verification_code form",
+			statusCode:  http.StatusOK,
+			contentType: "application/x-www-form-urlencoded",
+			body:        "error=bad_verification_code&error_description=The+code+passed+is+incorrect+or+expired.",
+			wantCode:    http.StatusBadRequest,
+		},
+		{
+			name:        "rfc6749 400 invalid_grant json",
+			statusCode:  http.StatusBadRequest,
+			contentType: "application/json",
+			body:        `{"error":"invalid_grant","error_description":"code expired"}`,
+			wantCode:    http.StatusBadRequest,
+		},
+		{
+			name:        "invalid_client stays 500",
+			statusCode:  http.StatusUnauthorized,
+			contentType: "application/json",
+			body:        `{"error":"invalid_client","error_description":"bad client credentials"}`,
+			wantCode:    http.StatusInternalServerError,
+		},
+		{
+			name:        "upstream 429 stays 500",
+			statusCode:  http.StatusTooManyRequests,
+			contentType: "text/plain",
+			body:        "rate limit exceeded",
+			wantCode:    http.StatusInternalServerError,
+		},
+		{
+			name:        "upstream 404 stays 500",
+			statusCode:  http.StatusNotFound,
+			contentType: "text/plain",
+			body:        "not found",
+			wantCode:    http.StatusInternalServerError,
+		},
+		{
+			name:        "upstream 503 stays 500",
+			statusCode:  http.StatusServiceUnavailable,
+			contentType: "text/plain",
+			body:        "service unavailable",
+			wantCode:    http.StatusInternalServerError,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mockDB := newMockDatabase()
+			a := newTestAuth(mockDB)
+			tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(tc.statusCode)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer tokenServer.Close()
+			a.oauthConfig.Endpoint.TokenURL = tokenServer.URL
+
+			req := httptest.NewRequest(http.MethodGet, "/auth/github/callback?state=abc&code=bogus", nil)
+			req.AddCookie(&http.Cookie{Name: StateCookieName, Value: "abc"})
+			w := httptest.NewRecorder()
+
+			a.HandleCallback(w, req)
+
+			if w.Code != tc.wantCode {
+				t.Fatalf("expected status %d, got %d (body=%q)", tc.wantCode, w.Code, w.Body.String())
+			}
+		})
+	}
 }
 
 // --- HandleLogout tests ---
