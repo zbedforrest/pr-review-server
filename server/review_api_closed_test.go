@@ -118,3 +118,53 @@ func TestReviewAPI_rejects_dot_segment_owner_without_a_PR_row(t *testing.T) {
 		assert.NotContains(t, w.Body.String(), "<html", target)
 	}
 }
+
+func TestReviewAPI_case_insensitive_owner_repo_keeps_in_flight_PR_open(t *testing.T) {
+	server, database, user, dir := newReviewAPITestServer(t)
+	base := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	storeCompletedRun(t, database, dir, "Acme", "Example", 55, "aaa1111deadbeef", "run-a0000000000000000000000000000000", "<html><body>prior</body></html>", base)
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner:     "Acme",
+		RepoName:      "Example",
+		PRNumber:      55,
+		LastCommitSHA: "bbb2222deadbeef",
+		Status:        "generating",
+	}))
+
+	w := doReviewAPIGet(t, server, user, "/api/review/acme/example/55")
+	require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+	var resp reviewAPIResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, "generating", resp.PRStatus)
+	assert.True(t, resp.IsInFlight)
+	assert.Equal(t, "Acme", resp.Owner)
+	assert.Equal(t, "Example", resp.Repo)
+}
+
+func TestReviewAPI_case_insensitive_owner_repo_serves_completed_PR(t *testing.T) {
+	server, database, user, dir := newReviewAPITestServer(t)
+	const (
+		sha   = "ccc3333deadbeef"
+		runID = "run-c0000000000000000000000000000000"
+	)
+	htmlPath := storeCompletedRun(t, database, dir, "Acme", "Example", 56, sha, runID, "<html><body>done</body></html>", time.Now().UTC())
+	runJSON, err := json.Marshal(map[string]string{
+		"run_id":    runID,
+		"html_path": htmlPath,
+		"json_path": gcs.ReviewRunJSONFileName("Acme", "Example", 56, sha, runID),
+	})
+	require.NoError(t, err)
+	require.NoError(t, database.UpsertPR(&db.PR{RepoOwner: "Acme", RepoName: "Example", PRNumber: 56, LastCommitSHA: sha, Status: "pending"}))
+	require.NoError(t, database.SetPRGeneratingForReviewRun("Acme", "Example", 56, sha, "t", "a", nil, false, runID))
+	projected, err := database.MarkPRCompletedForReviewRun("Acme", "Example", 56, runID, runID, sha, gcs.ReviewFileName("Acme", "Example", 56, sha), 0, 1, 0, "approve", false, string(runJSON))
+	require.NoError(t, err)
+	require.True(t, projected)
+
+	w := doReviewAPIGet(t, server, user, "/api/review/acme/EXAMPLE/56")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var resp reviewAPIResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, "completed", resp.PRStatus)
+	assert.Equal(t, "Acme", resp.Owner)
+	assert.Equal(t, "Example", resp.Repo)
+}

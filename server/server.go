@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"pr-review-server/auth"
@@ -1266,6 +1267,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReviewerHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	// Prevent caching of API responses
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
@@ -1636,6 +1642,10 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 
 // handleReactApp serves the embedded React production build with SPA routing support
 func (s *Server) handleReactApp(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+		writeV1Error(w, http.StatusNotFound, "not_found", "not found")
+		return
+	}
 	// Prevent caching of HTML
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
@@ -2115,16 +2125,25 @@ func (s *Server) getPRResponseForUser(userID int, owner, repo string, number int
 // handleReviewFromGCS serves review HTML files from GCS or local storage
 // URL format: /reviews/{filename}
 func (s *Server) handleReviewFromGCS(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	// Extract filename from path (remove /reviews/ prefix)
 	filename := strings.TrimPrefix(r.URL.Path, "/reviews/")
 	if filename == "" {
 		http.Error(w, "Review filename required", http.StatusBadRequest)
 		return
 	}
+	if strings.ContainsRune(filename, 0) {
+		http.Error(w, "Invalid filename", http.StatusBadRequest)
+		return
+	}
 
 	// Prevent path traversal attacks
 	cleaned := filepath.Clean(filename)
-	if strings.Contains(cleaned, "..") || filepath.IsAbs(cleaned) {
+	if cleaned == "." || strings.Contains(cleaned, "..") || filepath.IsAbs(cleaned) {
 		http.Error(w, "Invalid filename", http.StatusBadRequest)
 		return
 	}
@@ -2190,6 +2209,12 @@ func (s *Server) handleReviewFromGCS(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
+		} else if errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.ENOTDIR) {
+			http.Error(w, "Review not found", http.StatusNotFound)
+			return
+		} else if errors.Is(err, syscall.ENAMETOOLONG) {
+			http.Error(w, "Invalid filename", http.StatusBadRequest)
+			return
 		} else {
 			log.Printf("[LOCAL] Error reading review %s: %v", localPath, err)
 			http.Error(w, "Failed to fetch review", http.StatusInternalServerError)

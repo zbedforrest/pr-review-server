@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"pr-review-server/auth"
+	"pr-review-server/db"
 	"pr-review-server/gcs"
 	"pr-review-server/pkg/reviewer/payload"
 )
@@ -70,6 +71,10 @@ type reviewAPICounts struct {
 	Low      int `json:"low"`
 }
 
+type caseInsensitivePRLookup interface {
+	GetPRCaseInsensitive(owner, repo string, prNumber int) (*db.PR, error)
+}
+
 // handleGetReview serves GET /api/review/{owner}/{repo}/{pr}.
 //
 // Path:    /api/review/{owner}/{repo}/{pr}
@@ -86,6 +91,11 @@ type reviewAPICounts struct {
 // 404 when the PR is unknown / has no review / the pinned sha has no file,
 // 502 when storage is configured but unreachable.
 func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 
 	user := auth.GetCurrentUser(r)
@@ -100,7 +110,12 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pr, err := s.db.GetPR(owner, repo, prNumber)
+	var pr *db.PR
+	if lookup, ok := s.db.(caseInsensitivePRLookup); ok {
+		pr, err = lookup.GetPRCaseInsensitive(owner, repo, prNumber)
+	} else {
+		pr, err = s.db.GetPR(owner, repo, prNumber)
+	}
 	if err != nil {
 		log.Printf("[API/review] db error %s/%s#%d: %v", owner, repo, prNumber, err)
 		http.Error(w, "Failed to look up PR", http.StatusInternalServerError)
@@ -113,8 +128,13 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "PR not found", http.StatusNotFound)
 			return
 		}
-		owner, repo = pr.RepoOwner, pr.RepoName
 		banner = closedPRBanner
+	}
+	if pr.RepoOwner != "" {
+		owner = pr.RepoOwner
+	}
+	if pr.RepoName != "" {
+		repo = pr.RepoName
 	}
 
 	inFlight := isInFlightStatus(pr.Status)

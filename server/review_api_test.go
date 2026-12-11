@@ -750,3 +750,76 @@ func TestHandleReviewFromGCS_JSONSidecarContentType(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewEndpoints_MethodNotAllowed(t *testing.T) {
+	server, database, user, dir := newReviewAPITestServer(t)
+	require.NoError(t, database.UpsertPR(&db.PR{
+		RepoOwner:     "acme",
+		RepoName:      "example",
+		PRNumber:      1,
+		LastCommitSHA: "abc1234",
+		Status:        "pending",
+	}))
+	require.NoError(t, database.MarkPRCompleted("acme", "example", 1, "abc1234", "acme_example_1_abc1234.html", 0, 0, 0, "approve", false))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "acme_example_1_abc1234.html"), []byte("<html></html>"), 0o644))
+
+	endpoints := []struct {
+		name    string
+		path    string
+		handler http.HandlerFunc
+	}{
+		{"api_review", "/api/review/acme/example/1", server.handleGetReview},
+		{"reviews_file", "/reviews/acme_example_1_abc1234.html", server.handleReviewFromGCS},
+		{"reviewer_health", "/api/reviewer-health", server.handleReviewerHealth},
+	}
+	for _, ep := range endpoints {
+		t.Run(ep.name+"_HEAD", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodHead, ep.path, nil)
+			req = addUserToRequest(req, user)
+			w := httptest.NewRecorder()
+			ep.handler(w, req)
+
+			assert.Equal(t, http.StatusOK, w.Code)
+		})
+		for _, method := range []string{http.MethodPost, http.MethodDelete} {
+			t.Run(ep.name+"_"+method, func(t *testing.T) {
+				req := httptest.NewRequest(method, ep.path, nil)
+				req = addUserToRequest(req, user)
+				w := httptest.NewRecorder()
+				ep.handler(w, req)
+
+				assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
+				assert.Equal(t, "GET, HEAD", w.Header().Get("Allow"))
+			})
+		}
+	}
+}
+
+func TestHandleReviewFromGCS_InvalidAndNonFilePathsReturn4xx(t *testing.T) {
+	server, _, _, dir := newReviewAPITestServer(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "runs", "acme"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "acme_example_1_abc1234.html"), []byte("<html></html>"), 0o644))
+
+	cases := []struct {
+		name     string
+		path     string
+		wantCode int
+	}{
+		{"directory", "/reviews/runs", http.StatusNotFound},
+		{"nested directory", "/reviews/runs/acme", http.StatusNotFound},
+		{"dot directory", "/reviews/.", http.StatusBadRequest},
+		{"file as directory", "/reviews/acme_example_1_abc1234.html/child", http.StatusNotFound},
+		{"over-long name", "/reviews/" + strings.Repeat("a", 300) + ".html", http.StatusBadRequest},
+		{"nul byte", "/reviews/acme\x00example.html", http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/reviews/placeholder", nil)
+			req.URL.Path = tc.path
+			w := httptest.NewRecorder()
+			server.handleReviewFromGCS(w, req)
+
+			assert.Equal(t, tc.wantCode, w.Code, "body=%q", w.Body.String())
+		})
+	}
+}

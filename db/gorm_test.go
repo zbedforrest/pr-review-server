@@ -2307,3 +2307,28 @@ func TestGormDB_SetSetting_CanClearToEmpty(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "", got, "an empty value must overwrite the previous one")
 }
+
+func TestGormDB_GetPRCaseInsensitive(t *testing.T) {
+	db := newTestDB(t)
+	defer db.Close()
+
+	require.NoError(t, db.UpsertPR(&PR{RepoOwner: "Acme", RepoName: "Example", PRNumber: 7, Status: "generating"}))
+
+	exactMiss, err := db.GetPR("acme", "example", 7)
+	require.NoError(t, err)
+	assert.Nil(t, exactMiss)
+
+	got, err := db.GetPRCaseInsensitive("acme", "EXAMPLE", 7)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "Acme", got.RepoOwner)
+	assert.Equal(t, "Example", got.RepoName)
+	assert.Equal(t, "generating", got.Status)
+
+	require.NoError(t, db.UpsertPR(&PR{RepoOwner: "acme", RepoName: "example", PRNumber: 7, Status: "completed"}))
+	newest, err := db.GetPRCaseInsensitive("ACME", "EXAMPLE", 7)
+	require.NoError(t, err)
+	require.NotNil(t, newest)
+	assert.Equal(t, "acme", newest.RepoOwner)
+	assert.Equal(t, "completed", newest.Status)
+}
