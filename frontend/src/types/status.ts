@@ -46,7 +46,7 @@ export interface ServerStatus {
   recent_completions: RecentCompletion[];
   missing_metadata_count: number;
   timestamp: number;
-  seconds_until_next_poll: number;
+  seconds_until_next_poll: number | null;
   next_poll_at_unix: number | null;
   rate_limit: RateLimitInfo;
   webhook?: WebhookStatus;
