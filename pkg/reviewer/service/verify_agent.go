@@ -34,6 +34,8 @@ type VerifyAgentResult struct {
 	RequestedModel string
 	ServedModel    string
 	AssistantTurns int
+	InputTokens    int64
+	OutputTokens   int64
 	CostUSD        float64
 	DurationMS     int64
 }
@@ -133,12 +135,16 @@ func RunAgentVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 	redact := func(s string) string { return truncate(redactToken(s, credentialValue), 600) }
 	// A failed run still spent tokens; the result carries what the stream
 	// reported so callers can count it against the budget.
-	spent := &VerifyAgentResult{RequestedModel: runtime.model, CostUSD: parsed.costUSD, DurationMS: time.Since(started).Milliseconds()}
+	spent := &VerifyAgentResult{
+		RequestedModel: runtime.model, AssistantTurns: parsed.assistantTurns,
+		InputTokens: parsed.inputTokens, OutputTokens: parsed.outputTokens,
+		CostUSD: parsed.costUSD, DurationMS: time.Since(started).Milliseconds(),
+	}
 	switch {
 	case parseErr != nil && strings.Contains(parseErr.Error(), "max-turns"):
 		return spent, fmt.Errorf("verify agent: turn budget exhausted: %v", parseErr)
 	case runCtx.Err() == context.DeadlineExceeded:
-		return spent, fmt.Errorf("verify agent: wall-clock timeout (%s)", cfg.WallClock)
+		return spent, fmt.Errorf("verify agent: wall-clock timeout (%s): %w", cfg.WallClock, context.DeadlineExceeded)
 	case parseErr != nil:
 		return spent, fmt.Errorf("verify agent: %w (stderr: %s)", parseErr, redact(stderrBuf))
 	case parsed.streamErr != "":
@@ -158,6 +164,7 @@ func RunAgentVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 	succeeded = true
 	out := &VerifyAgentResult{
 		Decisions: decisions, RequestedModel: runtime.model, AssistantTurns: parsed.assistantTurns,
+		InputTokens: parsed.inputTokens, OutputTokens: parsed.outputTokens,
 		CostUSD: parsed.costUSD, DurationMS: time.Since(started).Milliseconds(),
 	}
 	out.ServedModel, _, _, _, _ = agentServingMetadata(runtime, parsed.servedModels)
@@ -191,13 +198,16 @@ func baseWorktree(ctx context.Context, cloneRoot, owner, repo, dir, sha string) 
 
 // EscalationResult is what EscalateVerify did.
 type EscalationResult struct {
-	Escalated     int
-	Batches       int
-	FailedBatches int
-	Decisions     map[string]int
-	CostUSD       float64
-	Model         string
-	DurationMS    int64
+	Escalated      int
+	Batches        int
+	FailedBatches  int
+	Decisions      map[string]int
+	AssistantTurns int
+	InputTokens    int64
+	OutputTokens   int64
+	CostUSD        float64
+	Model          string
+	DurationMS     int64
 }
 
 // AgentBatchParallel bounds how many escalation batches run at once.
@@ -265,6 +275,9 @@ func EscalateVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 			defer mu.Unlock()
 			if out != nil {
 				res.CostUSD += out.CostUSD
+				res.AssistantTurns += out.AssistantTurns
+				res.InputTokens += out.InputTokens
+				res.OutputTokens += out.OutputTokens
 			}
 			if runErr == nil && out == nil {
 				runErr = errors.New("verify agent: no result")
