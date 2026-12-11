@@ -2135,6 +2135,14 @@ func (p *Poller) cleanupAndDetectOutdated(ctx context.Context) (removed int, out
 			if !recheckOK || active {
 				if active {
 					log.Printf("[CLEANUP] PR %s gained an active review during cleanup — retaining its projection", key)
+					prState := strings.ToLower(state.State)
+					if prState != "" && prState != pr.PRState {
+						if err := p.db.SetPRState(pr.RepoOwner, pr.RepoName, pr.PRNumber, prState); err != nil {
+							log.Printf("[CLEANUP] WARN: could not persist state %q for retained PR %s: %v", prState, key, err)
+						} else {
+							p.broadcastPRUpdate(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+						}
+					}
 				}
 				continue
 			}
@@ -2162,15 +2170,23 @@ func (p *Poller) cleanupAndDetectOutdated(ctx context.Context) (removed int, out
 		// empty pr_state are backfilled here so the CI selection, which does
 		// not treat empty as open, stops guessing about them.
 		if !strings.EqualFold(pr.PRState, "open") {
-			if pr.PRState == "" {
-				log.Printf("[STATE-SYNC] PR %s is open on GitHub, backfilling empty pr_state", key)
-			} else {
-				log.Printf("[STATE-SYNC] PR %s re-opened on GitHub, restoring pr_state to open", key)
-			}
-			if err := p.db.SetPRState(pr.RepoOwner, pr.RepoName, pr.PRNumber, "open"); err != nil {
-				log.Printf("[STATE-SYNC] ERROR: failed to restore state for PR %s: %v", key, err)
-			} else {
-				p.broadcastPRUpdate(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+			current, getErr := p.db.GetPR(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+			switch {
+			case getErr != nil:
+				log.Printf("[STATE-SYNC] ERROR: failed to reload state for PR %s: %v", key, getErr)
+			case current == nil || !strings.EqualFold(current.PRState, pr.PRState):
+				log.Printf("[STATE-SYNC] PR %s state changed since the batch snapshot, not restoring it to open", key)
+			default:
+				if pr.PRState == "" {
+					log.Printf("[STATE-SYNC] PR %s is open on GitHub, backfilling empty pr_state", key)
+				} else {
+					log.Printf("[STATE-SYNC] PR %s re-opened on GitHub, restoring pr_state to open", key)
+				}
+				if err := p.db.SetPRState(pr.RepoOwner, pr.RepoName, pr.PRNumber, "open"); err != nil {
+					log.Printf("[STATE-SYNC] ERROR: failed to restore state for PR %s: %v", key, err)
+				} else {
+					p.broadcastPRUpdate(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+				}
 			}
 		}
 
@@ -4079,6 +4095,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 
 	// Generate review using mock interface (testing) or real service
 	var err error
+	var failedStage string
 	var reviewResult *ReviewResult
 	if p.reviewGenerator != nil {
 		// Use mock generator for testing
@@ -4103,12 +4120,17 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 		})
 		if fetchErr != nil {
 			err = fetchErr
+			failedStage = "fetch"
 		} else {
 			reviewResult, err = p.runAgentStage(prCtx, execution, inputs)
+			if err != nil {
+				failedStage = "agent"
+			}
 		}
 	} else if firstPassClient, firstPassInfo, firstPassErr := p.firstPassClientForRun(job.Config.Effective.FirstPass); firstPassErr != nil {
 		releaseFirstPassSlot()
 		err = fmt.Errorf("initialize first-pass provider for run %s: %w", job.RunID, firstPassErr)
+		failedStage = "provider_init"
 	} else {
 		// Use real reviewer service
 		reviewCfg := service.PerformReviewConfig{
@@ -4131,8 +4153,12 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 		releaseFirstPassSlot()
 		if svcErr != nil {
 			err = svcErr
+			failedStage = "first_pass"
 		} else if job.Config.Effective.Agent.Enabled {
 			reviewResult, err = p.runAgentStage(prCtx, execution, result)
+			if err != nil {
+				failedStage = "agent"
+			}
 		} else {
 			// Legacy HTML report path.
 			applyProfileHeader(result, execution)
@@ -4180,11 +4206,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 				p.finishReviewExecution(execution, db.ReviewRunPatch{Status: &status, TerminalCode: &terminalCode, FailureStage: &failureStage, ErrorSummary: &errorSummary})
 			} else {
 				status := db.ReviewRunStatusFailed
-				terminalCode := "review_failed"
-				if errors.Is(err, service.ErrCloneTimeout) {
-					terminalCode = "clone_timeout"
-				}
-				failureStage := "generation"
+				terminalCode, failureStage := classifyReviewFailure(err, failedStage)
 				errorSummary := err.Error()
 				if p.finishReviewExecution(execution, db.ReviewRunPatch{Status: &status, TerminalCode: &terminalCode, FailureStage: &failureStage, ErrorSummary: &errorSummary}) {
 					projected, setErr := p.db.SetPRErrorForReviewRun(pr.Owner, pr.Repo, pr.Number, job.RunID, err.Error())

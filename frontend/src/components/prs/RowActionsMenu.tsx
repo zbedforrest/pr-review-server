@@ -104,7 +104,7 @@ export function RowActionsMenu({
 
   const reviewInFlight =
     reviewPending || pr.status === 'generating' || pr.status === 'agent_reviewing';
-  const hasReview = !!pr.review_url;
+  const hasReview = pr.status === 'completed' && !!pr.review_url;
 
   const clearLeafTimers = useCallback(() => {
     if (leafOpenTimer.current) clearTimeout(leafOpenTimer.current);

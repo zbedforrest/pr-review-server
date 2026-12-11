@@ -138,7 +138,8 @@ func (p *Poller) pruneWebhookDeliveries() {
 // HandleWebhookDelivery turns one accepted pull_request delivery into intent
 // state before the delivery is acknowledged. Ready, opened-ready and pushed
 // heads record an intent and admit its review; draft conversion and closing
-// retire queued work for the PR. It returns an error only when the intent
+// retire queued work for the PR, and closing or reopening updates pr_state.
+// It returns an error when the intent, the retirement or the pr_state update
 // could not be recorded, so the caller can refuse the delivery and let a
 // redelivery try again.
 func (p *Poller) HandleWebhookDelivery(ctx context.Context, d db.WebhookDelivery) error {
@@ -150,7 +151,16 @@ func (p *Poller) HandleWebhookDelivery(ctx context.Context, d db.WebhookDelivery
 			return fmt.Errorf("delivery %s %s: supersede on %s: %w", d.DeliveryID, key, d.Action, err)
 		}
 		log.Printf("[AUTO-REVIEW] delivery=%s %s: %s superseded %d queued intent(s)", d.DeliveryID, key, d.Action, n)
+		if d.Action == "closed" {
+			prState := "closed"
+			if d.Merged {
+				prState = "merged"
+			}
+			return p.syncWebhookPRState(d, key, prState)
+		}
 		return nil
+	case "reopened":
+		return p.syncWebhookPRState(d, key, "open")
 	case "ready_for_review", "opened", "synchronize":
 	default:
 		log.Printf("[AUTO-REVIEW] delivery=%s %s: ignoring action %q", d.DeliveryID, key, d.Action)
@@ -229,6 +239,21 @@ func (p *Poller) HandleWebhookDelivery(ctx context.Context, d db.WebhookDelivery
 		}
 	}
 	p.admitAutoReviewIntent(ctx, intent, pr)
+	return nil
+}
+
+func (p *Poller) syncWebhookPRState(d db.WebhookDelivery, key, prState string) error {
+	existing, err := p.db.GetPR(d.RepoOwner, d.RepoName, d.PRNumber)
+	if err != nil {
+		return fmt.Errorf("delivery %s %s: load PR for %s state sync: %w", d.DeliveryID, key, prState, err)
+	}
+	if existing == nil || existing.PRState == prState {
+		return nil
+	}
+	if err := p.db.SetPRState(d.RepoOwner, d.RepoName, d.PRNumber, prState); err != nil {
+		return fmt.Errorf("delivery %s %s: set pr_state=%s: %w", d.DeliveryID, key, prState, err)
+	}
+	p.broadcastPRUpdate(d.RepoOwner, d.RepoName, d.PRNumber)
 	return nil
 }
 

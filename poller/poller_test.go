@@ -404,6 +404,131 @@ func TestCleanupAndDetectOutdated_KeepsMergedPRWithActiveReview(t *testing.T) {
 	}
 }
 
+type recheckActiveReviewDB struct {
+	*MockDatabase
+}
+
+func (r *recheckActiveReviewDB) ListReviewRuns(filter db.ReviewRunFilter) ([]db.ReviewRun, error) {
+	if filter.PRNumber > 0 && filter.Status == db.ReviewRunStatusQueued {
+		return []db.ReviewRun{{
+			RunID: "run-recheck", RepoOwner: filter.RepoOwner, RepoName: filter.RepoName, PRNumber: filter.PRNumber,
+			Status: db.ReviewRunStatusQueued, AcceptedAt: time.Now().UTC(),
+		}}, nil
+	}
+	return r.MockDatabase.ListReviewRuns(filter)
+}
+
+func TestCleanupAndDetectOutdated_PersistsMergedStateWhenActiveReviewAppearsOnRecheck(t *testing.T) {
+	mockGH := NewMockGitHubClient()
+	mockDB := NewMockDatabase()
+	mockDB.PRs["acme/example/1"] = &db.PR{
+		ID: 11, RepoOwner: "acme", RepoName: "example", PRNumber: 1,
+		Status: "completed", LastCommitSHA: "abc", PRState: "open",
+	}
+	mockGH.BatchGetPRStateResults = map[string]*github.PRState{
+		"acme/example/1": {Owner: "acme", Repo: "example", Number: 1, State: "MERGED", HeadRefOid: "abc"},
+	}
+
+	var events []string
+	poller := newTestPoller(mockGH, mockDB)
+	poller.db = &recheckActiveReviewDB{MockDatabase: mockDB}
+	poller.EventFunc = func(eventType string, _ interface{}) {
+		events = append(events, eventType)
+	}
+
+	removed, _, err := poller.cleanupAndDetectOutdated(context.Background())
+	if err != nil {
+		t.Fatalf("cleanupAndDetectOutdated returned error: %v", err)
+	}
+	if removed != 0 {
+		t.Fatalf("expected no removal, got %d", removed)
+	}
+	if got := mockDB.PRs["acme/example/1"].PRState; got != "merged" {
+		t.Fatalf("expected retained PR state to be persisted as merged, got %q", got)
+	}
+	if len(events) != 1 || events[0] != "pr_updated" {
+		t.Fatalf("expected pr_updated broadcast, got %v", events)
+	}
+}
+
+type hookBatchStateGHClient struct {
+	*MockGitHubClient
+	onBatch func()
+}
+
+func (h *hookBatchStateGHClient) BatchGetPRState(ctx context.Context, prs []github.PRInfo) (map[string]*github.PRState, error) {
+	if h.onBatch != nil {
+		h.onBatch()
+	}
+	return h.MockGitHubClient.BatchGetPRState(ctx, prs)
+}
+
+func TestCleanupAndDetectOutdated_DoesNotOverwriteMergedStateFromStaleSnapshot(t *testing.T) {
+	mockGH := NewMockGitHubClient()
+	mockDB := NewMockDatabase()
+	mockDB.PRs["acme/example/1"] = &db.PR{
+		ID: 12, RepoOwner: "acme", RepoName: "example", PRNumber: 1,
+		Status: "completed", LastCommitSHA: "abc", PRState: "",
+	}
+	mockGH.BatchGetPRStateResults = map[string]*github.PRState{
+		"acme/example/1": {Owner: "acme", Repo: "example", Number: 1, State: "OPEN", HeadRefOid: "abc"},
+	}
+
+	var events []string
+	poller := newTestPoller(mockGH, mockDB)
+	poller.ghClient = &hookBatchStateGHClient{
+		MockGitHubClient: mockGH,
+		onBatch: func() {
+			_ = mockDB.SetPRState("acme", "example", 1, "merged")
+		},
+	}
+	poller.EventFunc = func(eventType string, _ interface{}) {
+		events = append(events, eventType)
+	}
+
+	_, _, err := poller.cleanupAndDetectOutdated(context.Background())
+	if err != nil {
+		t.Fatalf("cleanupAndDetectOutdated returned error: %v", err)
+	}
+	if got := mockDB.PRs["acme/example/1"].PRState; got != "merged" {
+		t.Fatalf("expected PR state to remain merged, got %q", got)
+	}
+	if len(events) != 0 {
+		t.Fatalf("expected no broadcast when skipping stale restore, got %v", events)
+	}
+}
+
+func TestCleanupAndDetectOutdated_StaleStateSnapshotStillSyncsDraftAndOutdated(t *testing.T) {
+	mockGH := NewMockGitHubClient()
+	mockDB := NewMockDatabase()
+	mockDB.PRs["acme/example/1"] = &db.PR{
+		ID: 13, RepoOwner: "acme", RepoName: "example", PRNumber: 1,
+		Status: "completed", LastCommitSHA: "abc", PRState: "closed",
+	}
+	mockGH.BatchGetPRStateResults = map[string]*github.PRState{
+		"acme/example/1": {Owner: "acme", Repo: "example", Number: 1, State: "OPEN", HeadRefOid: "def", IsDraft: true},
+	}
+
+	poller := newTestPoller(mockGH, mockDB)
+	poller.ghClient = &hookBatchStateGHClient{
+		MockGitHubClient: mockGH,
+		onBatch: func() {
+			_ = mockDB.SetPRState("acme", "example", 1, "open")
+		},
+	}
+
+	_, outdated, err := poller.cleanupAndDetectOutdated(context.Background())
+	if err != nil {
+		t.Fatalf("cleanupAndDetectOutdated returned error: %v", err)
+	}
+	if outdated != 1 {
+		t.Fatalf("expected the new head to be detected as outdated, got %d", outdated)
+	}
+	if !mockDB.PRs["acme/example/1"].Draft {
+		t.Fatalf("expected draft state to be synced")
+	}
+}
+
 func TestRecordModelFallback_CreatesSystemUserAndEvent(t *testing.T) {
 	mockGH := NewMockGitHubClient()
 	mockDB := NewMockDatabase()
