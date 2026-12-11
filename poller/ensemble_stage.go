@@ -84,6 +84,7 @@ type EnsembleReport struct {
 type ensembleOutcome struct {
 	invocation int
 	relaunch   bool
+	invoked    bool
 	review     *service.AgentReview
 	err        error
 	started    time.Time
@@ -258,6 +259,7 @@ func (p *Poller) runEnsembleAgents(ctx context.Context, ens *runconfig.Ensemble,
 					return
 				}
 			}
+			o.invoked = true
 			cfg := base
 			cfg.Invocation = invocation
 			o.review, o.err = runEnsembleAgent(runCtx, cfg, p.agentSpawner, owner, repo, baseRef, number, sha, nil)
@@ -305,7 +307,8 @@ wait:
 		}
 	}
 	report.QuorumMS = time.Since(start).Milliseconds()
-	parentDeadline := errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(context.Cause(ctx), errReviewRunBudgetExceeded)
+	parentDeadline := report.StopReason != "quorum" && report.StopReason != "straggler_cutoff" &&
+		(errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(context.Cause(ctx), errReviewRunBudgetExceeded))
 	cancelled := map[int]bool{}
 	for inv, cancel := range cancels {
 		if !containsInvocation(all, inv) {
@@ -428,7 +431,7 @@ func ensembleRuns(all, merged []ensembleOutcome, cancelled map[int]bool, parentD
 			r.Status = "parse_fallback"
 		case o.err == nil && o.review != nil:
 			r.Status = "valid_unmerged"
-		case cancelled[o.invocation] || (!parentDeadline && errors.Is(o.err, context.Canceled)):
+		case !o.invoked || cancelled[o.invocation] || (!parentDeadline && errors.Is(o.err, context.Canceled)):
 			r.Status = "cancelled"
 		default:
 			r.Status, r.Error = "failed", errString(o.err)

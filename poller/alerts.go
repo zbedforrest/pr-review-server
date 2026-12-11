@@ -265,9 +265,7 @@ func (p *Poller) finderTracker() *finderHealthTracker {
 		window := defaultFinderAlertWindow
 		cooldown := defaultFinderAlertCooldown
 		if p.cfg != nil {
-			if p.cfg.EnsembleFinderAlertFloor > 0 {
-				floor = p.cfg.EnsembleFinderAlertFloor
-			}
+			floor = p.cfg.EnsembleFinderAlertFloor
 			if p.cfg.EnsembleFinderAlertMinSamples > 0 {
 				minSamples = p.cfg.EnsembleFinderAlertMinSamples
 			}

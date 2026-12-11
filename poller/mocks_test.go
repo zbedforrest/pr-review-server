@@ -2141,10 +2141,11 @@ func cloneMockReviewResult(result *ReviewResult) *ReviewResult {
 // testConfig returns a minimal config for testing
 func testConfig() *config.Config {
 	return &config.Config{
-		GitHubUsername:  "testuser",
-		GitHubToken:     "test-token",
-		PollingInterval: time.Minute,
-		ReviewsDir:      "/tmp/test-reviews",
+		GitHubUsername:           "testuser",
+		GitHubToken:              "test-token",
+		PollingInterval:          time.Minute,
+		ReviewsDir:               "/tmp/test-reviews",
+		EnsembleFinderAlertFloor: defaultFinderAlertFloor,
 	}
 }
 

@@ -651,3 +651,86 @@ func TestEnsembleFinderAlertDoesNotBlockReviewFallback(t *testing.T) {
 	unlock()
 	require.Eventually(t, func() bool { return delivered.Load() == 1 }, 2*time.Second, 10*time.Millisecond)
 }
+
+func TestEnsembleFinderSlotWaitersOnBudgetTimeoutStayCancelled(t *testing.T) {
+	hang := fakeRun{delay: time.Hour}
+	withFakeRuns(t, map[int]fakeRun{1: hang, 2: hang, 3: hang, 4: hang, 5: hang})
+
+	p := testPoller()
+	p.ensembleSlots = make(chan struct{}, 2)
+	p.finderHealth = newFinderHealthTracker(0.5, 5, time.Hour, time.Hour)
+	rec := recordAlerts(t, p)
+
+	budgetCtx, budgetCancel := context.WithTimeoutCause(context.Background(), 20*time.Millisecond, errReviewRunBudgetExceeded)
+	defer budgetCancel()
+	exec := &reviewExecution{Job: requestedLiteJob(t, "run-52000000000000000000000000000031", 1, 3)}
+	_, err := p.runEnsembleStage(budgetCtx, exec, p.agentConfigForExecution(exec, "tok"), &service.ReviewResult{})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Len(t, exec.Ensemble.Runs, 5)
+
+	counts := map[string]int{}
+	for _, r := range exec.Ensemble.Runs {
+		counts[r.Status]++
+	}
+	assert.Equal(t, 2, counts["failed"], "only runs that invoked the finder should count as failed")
+	assert.Equal(t, 3, counts["cancelled"], "slot waiters that never started should stay cancelled")
+	assert.Empty(t, rec.posts(), "never-started slot waiters must not push failures over minSamples")
+}
+
+func TestEnsembleQuorumStragglersStayCancelledOnBudgetRace(t *testing.T) {
+	origCheckout := prepareEnsembleCheckout
+	prepareEnsembleCheckout = func(context.Context, service.AgentConfig, string, string, string, int, string) (string, func() error, error) {
+		return "/tmp/fake-shared", func() error { return nil }, nil
+	}
+	t.Cleanup(func() { prepareEnsembleCheckout = origCheckout })
+
+	origAgent := runEnsembleAgent
+	t.Cleanup(func() { runEnsembleAgent = origAgent })
+
+	ens := ensembleCfg()
+	ens.Quorum = 1
+	ens.MinValid = 1
+
+	hitQuorum := false
+	for i := 0; i < 500 && !hitQuorum; i++ {
+		ctx, cancel := context.WithCancelCause(context.Background())
+		cancel(errReviewRunBudgetExceeded)
+		runEnsembleAgent = func(runCtx context.Context, cfg service.AgentConfig, _ service.Spawner, _, _, _ string, _ int, _ string, _ []types.LineComment) (*service.AgentReview, error) {
+			if cfg.Invocation == 1 {
+				return &service.AgentReview{Comments: finding("a.go", 10), RequestedModel: cfg.Model}, nil
+			}
+			time.Sleep(time.Millisecond)
+			return nil, runCtx.Err()
+		}
+		p := &Poller{cfg: testConfig()}
+		_, report, err := p.runEnsembleAgents(ctx, ens, service.AgentConfig{}, "acme", "example", "main", 1, "sha")
+		if report.StopReason != "quorum" {
+			continue
+		}
+		hitQuorum = true
+		require.NoError(t, err)
+		require.Len(t, report.Runs, 5)
+		for _, r := range report.Runs {
+			if r.Invocation == 1 {
+				assert.Equal(t, "valid", r.Status)
+			} else {
+				assert.Equal(t, "cancelled", r.Status, "straggler cancelled by quorum must not be labeled failed")
+			}
+		}
+	}
+	require.True(t, hitQuorum, "expected at least one quorum stop during budget race")
+}
+
+func TestFinderTrackerZeroFloorDisablesAlerts(t *testing.T) {
+	p := &Poller{cfg: &config.Config{EnsembleFinderAlertFloor: 0}}
+	rec := recordAlerts(t, p)
+
+	runs := make([]EnsembleRun, 10)
+	for i := range runs {
+		runs[i] = EnsembleRun{Status: "failed"}
+	}
+	p.recordEnsembleFinderOutcomes(runs, "deepseek/test")
+
+	assert.Equal(t, float64(0), p.finderTracker().floor)
+	assert.Never(t, func() bool { return len(rec.posts()) > 0 }, 50*time.Millisecond, 5*time.Millisecond)
+}
