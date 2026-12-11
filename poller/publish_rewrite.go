@@ -119,7 +119,7 @@ func (p *Poller) rewriteReview(ctx context.Context, execution *reviewExecution, 
 				defer func() { <-rewriteBackground }()
 				rctx, cancel := context.WithTimeout(context.Background(), cfg.WallClock)
 				defer cancel()
-				p.runRewrite(rctx, run, cfg, in, comments, index, &r, day, false)
+				p.runRewrite(rctx, execution, run, cfg, in, comments, index, &r, day, false)
 			}()
 			rep.Status = "pending"
 		default:
@@ -130,7 +130,7 @@ func (p *Poller) rewriteReview(ctx context.Context, execution *reviewExecution, 
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < cfg.WallClock {
 		return skip("deadline")
 	}
-	p.runRewrite(ctx, rewriteRunFn, cfg, in, review.Comments, index, rep, day, true)
+	p.runRewrite(ctx, execution, rewriteRunFn, cfg, in, review.Comments, index, rep, day, true)
 	return rep
 }
 
@@ -144,13 +144,16 @@ func rewriteInputItem(id string, c types.LineComment) rewrite.Item {
 
 // runRewrite runs the model and, when apply is set, records each rewrite on
 // its finding. Shadow runs pass copies and never apply, so they only log.
-func (p *Poller) runRewrite(ctx context.Context, run func(context.Context, service.AgentConfig, service.Spawner, service.RewriteInput) (*service.RewriteResult, error), cfg service.AgentConfig, in service.RewriteInput, comments []types.LineComment, index []int, rep *RewriteReport, day string, apply bool) {
+func (p *Poller) runRewrite(ctx context.Context, exec *reviewExecution, run func(context.Context, service.AgentConfig, service.Spawner, service.RewriteInput) (*service.RewriteResult, error), cfg service.AgentConfig, in service.RewriteInput, comments []types.LineComment, index []int, rep *RewriteReport, day string, apply bool) {
 	started := time.Now()
+	attemptStart := started.UTC()
 	res, err := run(ctx, cfg, p.agentSpawner, in)
+	attemptEnd := time.Now().UTC()
 	if res != nil {
 		rep.CostUSD = res.CostUSD
 		rewriteSpent(day, res.CostUSD)
 	}
+	p.recordAuxStageAttempt(exec, apply, rewriteAttemptEvent(cfg, res, attemptStart, attemptEnd, err, isWallClockTimeout(ctx, err)))
 	rep.DurationMS = time.Since(started).Milliseconds()
 	if err != nil {
 		rep.Status, rep.Error = "error", err.Error()
@@ -187,4 +190,36 @@ func logRewrite(in service.RewriteInput, rep RewriteReport, items []rewriteItem)
 		Items []rewriteItem `json:"items,omitempty"`
 	}{rep, items})
 	log.Printf("[REWRITE %s/%s#%d] %s", in.Owner, in.Repo, in.PRNumber, body)
+}
+
+func rewriteAttemptEvent(cfg service.AgentConfig, res *service.RewriteResult, started, completed time.Time, err error, timedOut bool) service.ProviderAttemptEvent {
+	event := service.ProviderAttemptEvent{
+		Stage: "rewrite", InvocationNumber: 1, AttemptNumber: 1,
+		Provider: providerForBackend(cfg.Backend), Backend: cfg.Backend,
+		RequestedModel: cfg.Model, ResolvedModel: cfg.Model, Effort: cfg.Effort,
+		StartedAt: &started, CompletedAt: &completed, DurationMS: completed.Sub(started).Milliseconds(),
+		Status: "completed", StopReason: "completed", MatcherVersion: "v1",
+	}
+	if res != nil {
+		event.PrimaryServedModel = res.Model
+		event.AssistantTurns = res.AssistantTurns
+		event.InputTokens = res.InputTokens
+		event.OutputTokens = res.OutputTokens
+		event.TotalTokens = res.InputTokens + res.OutputTokens
+		event.CostUSD = res.CostUSD
+		if res.DurationMS > 0 {
+			event.DurationMS = res.DurationMS
+		}
+	}
+	if err != nil {
+		event.Status = "failed"
+		event.StopReason = "error"
+		event.ErrorCode = "rewrite_failed"
+		event.ErrorSummary = err.Error()
+		if timedOut {
+			event.StopReason = "wall_clock_timeout"
+			event.ErrorCode = "deadline_exceeded"
+		}
+	}
+	return event
 }
