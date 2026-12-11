@@ -138,7 +138,8 @@ func (p *Poller) pruneWebhookDeliveries() {
 // HandleWebhookDelivery turns one accepted pull_request delivery into intent
 // state before the delivery is acknowledged. Ready, opened-ready and pushed
 // heads record an intent and admit its review; draft conversion and closing
-// retire queued work for the PR. It returns an error only when the intent
+// retire queued work for the PR, and closing or reopening updates pr_state.
+// It returns an error when the intent, the retirement or the pr_state update
 // could not be recorded, so the caller can refuse the delivery and let a
 // redelivery try again.
 func (p *Poller) HandleWebhookDelivery(ctx context.Context, d db.WebhookDelivery) error {

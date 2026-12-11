@@ -2156,23 +2156,22 @@ func (p *Poller) cleanupAndDetectOutdated(ctx context.Context) (removed int, out
 		// not treat empty as open, stops guessing about them.
 		if !strings.EqualFold(pr.PRState, "open") {
 			current, getErr := p.db.GetPR(pr.RepoOwner, pr.RepoName, pr.PRNumber)
-			if getErr != nil {
+			switch {
+			case getErr != nil:
 				log.Printf("[STATE-SYNC] ERROR: failed to reload state for PR %s: %v", key, getErr)
-				continue
-			}
-			if current == nil || !strings.EqualFold(current.PRState, pr.PRState) {
+			case current == nil || !strings.EqualFold(current.PRState, pr.PRState):
 				log.Printf("[STATE-SYNC] PR %s state changed since the batch snapshot, not restoring it to open", key)
-				continue
-			}
-			if pr.PRState == "" {
-				log.Printf("[STATE-SYNC] PR %s is open on GitHub, backfilling empty pr_state", key)
-			} else {
-				log.Printf("[STATE-SYNC] PR %s re-opened on GitHub, restoring pr_state to open", key)
-			}
-			if err := p.db.SetPRState(pr.RepoOwner, pr.RepoName, pr.PRNumber, "open"); err != nil {
-				log.Printf("[STATE-SYNC] ERROR: failed to restore state for PR %s: %v", key, err)
-			} else {
-				p.broadcastPRUpdate(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+			default:
+				if pr.PRState == "" {
+					log.Printf("[STATE-SYNC] PR %s is open on GitHub, backfilling empty pr_state", key)
+				} else {
+					log.Printf("[STATE-SYNC] PR %s re-opened on GitHub, restoring pr_state to open", key)
+				}
+				if err := p.db.SetPRState(pr.RepoOwner, pr.RepoName, pr.PRNumber, "open"); err != nil {
+					log.Printf("[STATE-SYNC] ERROR: failed to restore state for PR %s: %v", key, err)
+				} else {
+					p.broadcastPRUpdate(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+				}
 			}
 		}
 
