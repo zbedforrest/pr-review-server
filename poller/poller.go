@@ -2120,6 +2120,14 @@ func (p *Poller) cleanupAndDetectOutdated(ctx context.Context) (removed int, out
 			if !recheckOK || active {
 				if active {
 					log.Printf("[CLEANUP] PR %s gained an active review during cleanup — retaining its projection", key)
+					prState := strings.ToLower(state.State)
+					if prState != "" && prState != pr.PRState {
+						if err := p.db.SetPRState(pr.RepoOwner, pr.RepoName, pr.PRNumber, prState); err != nil {
+							log.Printf("[CLEANUP] WARN: could not persist state %q for retained PR %s: %v", prState, key, err)
+						} else {
+							p.broadcastPRUpdate(pr.RepoOwner, pr.RepoName, pr.PRNumber)
+						}
+					}
 				}
 				continue
 			}

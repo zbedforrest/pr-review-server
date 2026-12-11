@@ -331,6 +331,74 @@ func TestWebhookConvertedToDraftAndClosedSupersedeQueuedIntents(t *testing.T) {
 	}
 }
 
+func TestWebhookClosedMergedMarksPRMergedImmediately(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		merged    bool
+		wantState string
+	}{
+		{name: "merged", merged: true, wantState: "merged"},
+		{name: "closed without merge", merged: false, wantState: "closed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAutoReviewFixture(t, true, "*")
+			f.db.PRs["acme/example/7"] = &db.PR{
+				ID: 7, RepoOwner: "acme", RepoName: "example", PRNumber: 7,
+				LastCommitSHA: autoReviewOldHead, Status: "completed",
+				Title: "Ready PR", Author: "alice", PRState: "open",
+			}
+			var events []string
+			f.p.EventFunc = func(eventType string, payload interface{}) {
+				events = append(events, eventType)
+			}
+
+			d := readyDelivery("closed", autoReviewOldHead, false)
+			d.State = "closed"
+			d.Merged = tc.merged
+			require.NoError(t, f.p.HandleWebhookDelivery(context.Background(), d))
+
+			assert.Equal(t, tc.wantState, f.db.PRs["acme/example/7"].PRState)
+			assert.Equal(t, []string{"pr_updated"}, events)
+		})
+	}
+
+	t.Run("untracked PR does not broadcast", func(t *testing.T) {
+		f := newAutoReviewFixture(t, true, "*")
+		var events []string
+		f.p.EventFunc = func(eventType string, payload interface{}) {
+			events = append(events, eventType)
+		}
+
+		d := readyDelivery("closed", autoReviewOldHead, false)
+		d.State = "closed"
+		d.Merged = true
+		require.NoError(t, f.p.HandleWebhookDelivery(context.Background(), d))
+
+		assert.Empty(t, events)
+	})
+}
+
+func TestWebhookReopenedRestoresOpenStateImmediately(t *testing.T) {
+	f := newAutoReviewFixture(t, true, "*")
+	f.db.PRs["acme/example/7"] = &db.PR{
+		ID: 7, RepoOwner: "acme", RepoName: "example", PRNumber: 7,
+		LastCommitSHA: autoReviewOldHead, Status: "completed",
+		Title: "Ready PR", Author: "alice", PRState: "closed",
+	}
+	var events []string
+	f.p.EventFunc = func(eventType string, payload interface{}) {
+		events = append(events, eventType)
+	}
+
+	d := readyDelivery("reopened", autoReviewOldHead, false)
+	require.NoError(t, f.p.HandleWebhookDelivery(context.Background(), d))
+
+	assert.Equal(t, "open", f.db.PRs["acme/example/7"].PRState)
+	assert.Equal(t, []string{"pr_updated"}, events)
+	assert.Empty(t, f.intents(t))
+	assert.Empty(t, f.runs())
+}
+
 func TestWebhookLeavesIntentQueuedWhileAnotherReviewIsActive(t *testing.T) {
 	f := newAutoReviewFixture(t, true, "*")
 	rival := customReviewJob(t, "run-77700000000000000000000000000001")

@@ -404,6 +404,53 @@ func TestCleanupAndDetectOutdated_KeepsMergedPRWithActiveReview(t *testing.T) {
 	}
 }
 
+type recheckActiveReviewDB struct {
+	*MockDatabase
+}
+
+func (r *recheckActiveReviewDB) ListReviewRuns(filter db.ReviewRunFilter) ([]db.ReviewRun, error) {
+	if filter.PRNumber > 0 && filter.Status == db.ReviewRunStatusQueued {
+		return []db.ReviewRun{{
+			RunID: "run-recheck", RepoOwner: filter.RepoOwner, RepoName: filter.RepoName, PRNumber: filter.PRNumber,
+			Status: db.ReviewRunStatusQueued, AcceptedAt: time.Now().UTC(),
+		}}, nil
+	}
+	return r.MockDatabase.ListReviewRuns(filter)
+}
+
+func TestCleanupAndDetectOutdated_PersistsMergedStateWhenActiveReviewAppearsOnRecheck(t *testing.T) {
+	mockGH := NewMockGitHubClient()
+	mockDB := NewMockDatabase()
+	mockDB.PRs["acme/example/1"] = &db.PR{
+		ID: 11, RepoOwner: "acme", RepoName: "example", PRNumber: 1,
+		Status: "completed", LastCommitSHA: "abc", PRState: "open",
+	}
+	mockGH.BatchGetPRStateResults = map[string]*github.PRState{
+		"acme/example/1": {Owner: "acme", Repo: "example", Number: 1, State: "MERGED", HeadRefOid: "abc"},
+	}
+
+	var events []string
+	poller := newTestPoller(mockGH, mockDB)
+	poller.db = &recheckActiveReviewDB{MockDatabase: mockDB}
+	poller.EventFunc = func(eventType string, _ interface{}) {
+		events = append(events, eventType)
+	}
+
+	removed, _, err := poller.cleanupAndDetectOutdated(context.Background())
+	if err != nil {
+		t.Fatalf("cleanupAndDetectOutdated returned error: %v", err)
+	}
+	if removed != 0 {
+		t.Fatalf("expected no removal, got %d", removed)
+	}
+	if got := mockDB.PRs["acme/example/1"].PRState; got != "merged" {
+		t.Fatalf("expected retained PR state to be persisted as merged, got %q", got)
+	}
+	if len(events) != 1 || events[0] != "pr_updated" {
+		t.Fatalf("expected pr_updated broadcast, got %v", events)
+	}
+}
+
 func TestRecordModelFallback_CreatesSystemUserAndEvent(t *testing.T) {
 	mockGH := NewMockGitHubClient()
 	mockDB := NewMockDatabase()
