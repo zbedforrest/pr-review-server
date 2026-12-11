@@ -107,3 +107,71 @@ func TestReviewProfileStatsAggregatesRunsByProfile(t *testing.T) {
 func TestSummarizeReviewProfilesEmpty(t *testing.T) {
 	assert.Empty(t, SummarizeReviewProfiles(nil))
 }
+
+func TestListReviewStageAttemptsOrdersVerifyAndQualityGateStages(t *testing.T) {
+	database := newTestDB(t)
+	defer database.Close()
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	completed := ReviewRunStatusCompleted
+	run := reviewRunFixture("run-00000000000000000000000000000607", now.Add(-time.Hour))
+	run.Profile = "lite"
+	require.NoError(t, database.CreateReviewRun(&run))
+	require.NoError(t, database.PatchReviewRun(run.RunID, ReviewRunPatch{Status: &completed}))
+
+	for _, attempt := range []ReviewStageAttempt{
+		{RunID: run.RunID, ExecutionAttempt: 1, Stage: "rewrite", InvocationNumber: 1, AttemptNumber: 1, Status: "completed", CostUSD: 0.30},
+		{RunID: run.RunID, ExecutionAttempt: 1, Stage: "quality_gate", InvocationNumber: 1, AttemptNumber: 1, Status: "completed", CostUSD: 0.50},
+		{RunID: run.RunID, ExecutionAttempt: 1, Stage: "verify_agent", InvocationNumber: 1, AttemptNumber: 1, Status: "completed", CostUSD: 0.40},
+		{RunID: run.RunID, ExecutionAttempt: 1, Stage: "verify", InvocationNumber: 1, AttemptNumber: 1, Status: "completed", CostUSD: 0.25},
+		{RunID: run.RunID, ExecutionAttempt: 1, Stage: "ensemble_merge", InvocationNumber: 1, AttemptNumber: 1, Status: "completed", CostUSD: 0.20},
+		{RunID: run.RunID, ExecutionAttempt: 1, Stage: "agent", InvocationNumber: 1, AttemptNumber: 1, Status: "completed", CostUSD: 0.15},
+	} {
+		a := attempt
+		require.NoError(t, database.UpsertReviewStageAttempt(&a))
+	}
+
+	attempts, err := database.ListReviewStageAttempts(run.RunID)
+	require.NoError(t, err)
+	require.Len(t, attempts, 6)
+	assert.Equal(t, []string{"agent", "ensemble_merge", "verify", "verify_agent", "quality_gate", "rewrite"}, []string{
+		attempts[0].Stage, attempts[1].Stage, attempts[2].Stage, attempts[3].Stage, attempts[4].Stage, attempts[5].Stage,
+	})
+}
+
+func TestUpdatePRReviewRunJSONForRun(t *testing.T) {
+	database := newTestDB(t)
+	defer database.Close()
+
+	require.NoError(t, database.UpsertPR(&PR{
+		RepoOwner: "acme", RepoName: "example", PRNumber: 7,
+		Title: "PR 7", Author: "alice", Status: "completed",
+		ReviewRunID: "run-1", ReviewRunJSON: `{"run_id":"run-1","models":[]}`,
+	}))
+
+	updated, err := database.UpdatePRReviewRunJSONForRun("acme", "example", 7, "run-other", `{"run_id":"run-other"}`)
+	require.NoError(t, err)
+	assert.False(t, updated)
+
+	updated, err = database.UpdatePRReviewRunJSONForRun("acme", "example", 7, "run-1", `{"run_id":"run-1","models":[{"stage":"verify","cost_usd":0.25}]}`)
+	require.NoError(t, err)
+	assert.True(t, updated)
+
+	pr, err := database.GetPR("acme", "example", 7)
+	require.NoError(t, err)
+	assert.Equal(t, `{"run_id":"run-1","models":[{"stage":"verify","cost_usd":0.25}]}`, pr.ReviewRunJSON)
+
+	require.NoError(t, database.SetPRGeneratingForReviewRun("acme", "example", 7, "sha2", "PR 7", "alice", nil, false, "run-2"))
+	updated, err = database.UpdatePRReviewRunJSONForRun("acme", "example", 7, "run-1", `{"run_id":"run-1","models":[{"stage":"verify","cost_usd":0.99}]}`)
+	require.NoError(t, err)
+	assert.False(t, updated)
+
+	pr, err = database.GetPR("acme", "example", 7)
+	require.NoError(t, err)
+	assert.Equal(t, `{"run_id":"run-1","models":[{"stage":"verify","cost_usd":0.25}]}`, pr.ReviewRunJSON)
+
+	require.NoError(t, database.SetPRGeneratingForReviewRun("acme", "example", 7, "sha1", "PR 7", "alice", nil, false, "run-1"))
+	updated, err = database.UpdatePRReviewRunJSONForRun("acme", "example", 7, "run-1", `{"run_id":"run-1","models":[{"stage":"verify","cost_usd":0.35}]}`)
+	require.NoError(t, err)
+	assert.True(t, updated)
+}

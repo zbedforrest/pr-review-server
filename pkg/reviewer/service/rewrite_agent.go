@@ -21,10 +21,13 @@ type RewriteInput struct {
 
 // RewriteResult is one rewrite run's output and cost.
 type RewriteResult struct {
-	Rewrites   []rewrite.Result
-	Model      string
-	CostUSD    float64
-	DurationMS int64
+	Rewrites       []rewrite.Result
+	Model          string
+	AssistantTurns int
+	InputTokens    int64
+	OutputTokens   int64
+	CostUSD        float64
+	DurationMS     int64
 }
 
 // rewriteTools is the narrowest allowlist the CLI takes; the run starts in an
@@ -81,10 +84,14 @@ func RunRewrite(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rewrit
 	parsed, parseErr := runtime.parseStream(proc, logFile, cfg.MaxTurns)
 	waitErr := proc.Wait()
 	redact := func(s string) string { return truncate(redactToken(s, cfg.AnthropicAPIKey), 600) }
-	spent := &RewriteResult{Model: runtime.model, CostUSD: parsed.costUSD, DurationMS: time.Since(started).Milliseconds()}
+	spent := &RewriteResult{
+		Model: runtime.model, AssistantTurns: parsed.assistantTurns,
+		InputTokens: parsed.inputTokens, OutputTokens: parsed.outputTokens,
+		CostUSD: parsed.costUSD, DurationMS: time.Since(started).Milliseconds(),
+	}
 	switch {
 	case runCtx.Err() == context.DeadlineExceeded:
-		return spent, fmt.Errorf("rewrite: wall-clock timeout (%s)", cfg.WallClock)
+		return spent, fmt.Errorf("rewrite: wall-clock timeout (%s): %w", cfg.WallClock, context.DeadlineExceeded)
 	case parseErr != nil:
 		return spent, fmt.Errorf("rewrite: %w (stderr: %s)", parseErr, redact(stderrOutput()))
 	case parsed.streamErr != "":
