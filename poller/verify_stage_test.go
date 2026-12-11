@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
 
+	"pr-review-server/db"
 	"pr-review-server/github"
 	"pr-review-server/pkg/reviewer/llm"
 	"pr-review-server/pkg/reviewer/payload"
@@ -391,5 +393,111 @@ func TestShadowEscalationStopsBeforeTheWholeBudget(t *testing.T) {
 	f.p.escalateVerify(context.Background(), verifyTarget{}, verify.Input{Findings: []verify.Finding{{Key: "F1", Comment: f.review.Comments[0]}}}, nil, []types.LineComment{c}, rep)
 	if rep.AgentError != "over_budget" || len(*calls) != 0 {
 		t.Fatalf("report=%+v calls=%d", rep, len(*calls))
+	}
+}
+
+func TestVerifyRecordsStageAttemptsAndIncludesCostInProfileStats(t *testing.T) {
+	unavailable := `{"decisions":[{"key":"F1","decision":"unavailable","cites":[],"reason":"need more context","refuting_quote":null,"revised":null}]}`
+	f := newVerifyFixture(t, verifyModeOn, "alice", unavailable)
+	f.p.cfg.VerifyEscalate = true
+	stubVerifyAgent(t, &verify.AgentDecision{Key: "F1", Decision: "drop", Reason: "false positive"}, nil)
+
+	now := time.Now().UTC()
+	lease := now.Add(time.Hour)
+	mockDB := f.p.db.(*MockDatabase)
+	if err := mockDB.CreateReviewRun(&db.ReviewRun{
+		RunID: "run1", RepoOwner: "acme", RepoName: "example", PRNumber: 7, CommitSHA: "abcdef1234567890",
+		TriggerSource: "poller", Profile: runconfig.ProfileLite, Status: db.ReviewRunStatusRunning,
+		RequestedConfigJSON: "{}", EffectiveConfigJSON: "{}", ConfigSourcesJSON: "{}",
+		ExecutionAttempt: 1, LeaseHolder: "holder-1", LeaseExpiresAt: &lease, AcceptedAt: now, QueuedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.exec.ExecutionAttempt = 1
+	f.exec.Holder = "holder-1"
+
+	rep := f.run()
+	if rep.Status != "applied" {
+		t.Fatalf("report = %+v", rep)
+	}
+
+	attempts, err := mockDB.ListReviewStageAttempts("run1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byStage := map[string]db.ReviewStageAttempt{}
+	for _, a := range attempts {
+		byStage[a.Stage] = a
+	}
+	if a, ok := byStage["verify"]; !ok || math.Abs(a.CostUSD-0.25) > 1e-9 || a.Status != "completed" {
+		t.Fatalf("verify attempt = %+v (ok=%t), all=%+v", a, ok, attempts)
+	}
+	if a, ok := byStage["verify_agent"]; !ok || math.Abs(a.CostUSD-0.40) > 1e-9 || a.Status != "completed" {
+		t.Fatalf("verify_agent attempt = %+v (ok=%t), all=%+v", a, ok, attempts)
+	}
+	models := f.exec.providerModelUses()
+	if len(models) != 2 || models[0].Stage != "verify" || models[1].Stage != "verify_agent" || math.Abs(models[0].CostUSD+models[1].CostUSD-0.65) > 1e-9 {
+		t.Fatalf("providerModelUses = %+v", models)
+	}
+}
+
+func TestVerifyShadowRecordsStageAttemptAfterRunCompletes(t *testing.T) {
+	f := newVerifyFixture(t, verifyModeShadow, "alice", dropF1)
+	f.exec.Job.PR.Owner, f.exec.Job.PR.Repo = "acme", "example"
+	now := time.Now().UTC()
+	completedAt := now
+	mockDB := f.p.db.(*MockDatabase)
+	baseModels := `[{"stage":"agent","provider":"openrouter","requested_model":"m1","cost_usd":0.10}]`
+	if err := mockDB.CreateReviewRun(&db.ReviewRun{
+		RunID: "run1", RepoOwner: "acme", RepoName: "example", PRNumber: 7, CommitSHA: "abcdef1234567890",
+		TriggerSource: "poller", Profile: runconfig.ProfileLite, Status: db.ReviewRunStatusCompleted,
+		RequestedConfigJSON: "{}", EffectiveConfigJSON: "{}", ConfigSourcesJSON: "{}",
+		ActualModelsJSON: baseModels,
+		ExecutionAttempt: 1, AcceptedAt: now, QueuedAt: now, CompletedAt: &completedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mockDB.UpsertPR(&db.PR{
+		RepoOwner: "acme", RepoName: "example", PRNumber: 7, Title: "t", Author: "alice", Status: "completed",
+		ReviewRunID: "run1", ReviewRunJSON: `{"run_id":"run1","models":` + baseModels + `}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.exec.ExecutionAttempt = 1
+
+	rep := f.run()
+	if rep.Status != "pending" {
+		t.Fatalf("report = %+v", rep)
+	}
+	waitForArtifact(t, f.storage)
+
+	attempts, err := mockDB.ListReviewStageAttempts("run1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(attempts) != 1 || attempts[0].Stage != "verify" || math.Abs(attempts[0].CostUSD-0.25) > 1e-9 {
+		t.Fatalf("attempts = %+v", attempts)
+	}
+	run, err := mockDB.GetReviewRun("run1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runModels []payload.ModelUse
+	if err := json.Unmarshal([]byte(run.ActualModelsJSON), &runModels); err != nil {
+		t.Fatalf("unmarshal ActualModelsJSON: %v", err)
+	}
+	if len(runModels) != 2 || runModels[0].Stage != "agent" || runModels[1].Stage != "verify" || math.Abs(runModels[0].CostUSD+runModels[1].CostUSD-0.35) > 1e-9 {
+		t.Fatalf("run models = %+v", runModels)
+	}
+	pr, err := mockDB.GetPR("acme", "example", 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prInfo payload.ReviewRunInfo
+	if err := json.Unmarshal([]byte(pr.ReviewRunJSON), &prInfo); err != nil {
+		t.Fatalf("unmarshal ReviewRunJSON: %v", err)
+	}
+	if len(prInfo.Models) != 2 || prInfo.Models[1].Stage != "verify" || math.Abs(prInfo.Models[0].CostUSD+prInfo.Models[1].CostUSD-0.35) > 1e-9 {
+		t.Fatalf("pr models = %+v", prInfo.Models)
 	}
 }
