@@ -51,13 +51,18 @@ func TestStartOpenRouterPinWarnsOnSingleOnlyProvider(t *testing.T) {
 	}
 }
 
-func TestDeployServiceTemplateSetsTwoOnlyProviders(t *testing.T) {
+func TestDeployServiceTemplatePinsFinderAndProviders(t *testing.T) {
 	raw, err := os.ReadFile("deploy/service.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "- name: OPENROUTER_PROVIDER_ONLY\n          value: digitalocean,fireworks"
-	if !strings.Contains(string(raw), want) {
-		t.Fatalf("deploy/service.yaml missing %q", want)
+	for _, want := range []string{
+		"- name: OPENROUTER_PROVIDER_ONLY\n          value: digitalocean,fireworks,cloudflare",
+		"- name: OPENROUTER_PROVIDER_ORDER\n          value: digitalocean,fireworks,cloudflare",
+		"- name: LITE_ENSEMBLE_MODEL\n          value: deepseek/deepseek-v4.1-flash-1214",
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("deploy/service.yaml missing %q", want)
+		}
 	}
 }

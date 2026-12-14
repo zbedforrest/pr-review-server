@@ -54,7 +54,7 @@ const (
 	// EnsembleModel and EnsembleMergeModel are what lite pins:
 	// the agent every run uses and the model that writes the merged review.
 	// Deployments admit them regardless of their own allowlists.
-	EnsembleModel         = "deepseek/deepseek-v4.1-flash"
+	EnsembleModel         = "deepseek/deepseek-v4.1-flash-1214"
 	EnsembleMergeModel    = "anthropic/claude-opus-5.5"
 	ensembleBackend       = "openrouter"
 	ensembleEffort        = "high"

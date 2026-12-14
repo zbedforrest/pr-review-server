@@ -473,6 +473,7 @@ func TestEnsembleFallbackWritesItsOwnStageAttemptRow(t *testing.T) {
 }
 
 func TestEnsembleMergeRecordsStageAttemptsIncludingFallback(t *testing.T) {
+	t.Setenv(runconfig.LiteEnsembleModelEnv, "acme/pinned-finder")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Model string `json:"model"`
@@ -537,6 +538,7 @@ func TestEnsembleMergeRecordsStageAttemptsIncludingFallback(t *testing.T) {
 		ExecutionAttempt: 1,
 		Holder:           "holder-1",
 	}
+	t.Setenv(runconfig.LiteEnsembleModelEnv, "acme/later-deploy")
 	ens := ensembleCfg()
 	ens.MergeModel = "primary-merge"
 	runs := [][]types.LineComment{
@@ -544,7 +546,7 @@ func TestEnsembleMergeRecordsStageAttemptsIncludingFallback(t *testing.T) {
 	}
 
 	res, model, mergeCost := p.mergeEnsemble(context.Background(), execution, ens, runs)
-	if res.Method != "author" || model != ensembleFallbackMergeModel {
+	if res.Method != "author" || model != "acme/pinned-finder" {
 		t.Fatalf("merge method=%q model=%q err=%q", res.Method, model, res.AuthorErr)
 	}
 	if math.Abs(mergeCost-0.25) > 1e-9 {
@@ -568,5 +570,19 @@ func TestEnsembleMergeRecordsStageAttemptsIncludingFallback(t *testing.T) {
 	models := execution.providerModelUses()
 	if len(models) != 1 || models[0].Stage != "ensemble_merge" || math.Abs(models[0].CostUSD-0.25) > 1e-9 {
 		t.Fatalf("providerModelUses = %+v", models)
+	}
+}
+
+func TestEnsembleFallbackMergeModelNeedsAnOpenRouterFinder(t *testing.T) {
+	t.Setenv(runconfig.LiteEnsembleModelEnv, "acme/deployment-finder")
+	execution := &reviewExecution{Job: requestedLiteJob(t, "run-51000000000000000000000000000101", 60, 10)}
+	execution.Job.Config.Effective.Agent.Model = "acme/job-finder"
+	if got := ensembleFallbackMergeModel(execution); got != "acme/job-finder" {
+		t.Fatalf("openrouter finder: got %q", got)
+	}
+	execution.Job.Config.Effective.Agent.Backend = "claude"
+	execution.Job.Config.Effective.Agent.Model = "claude-test"
+	if got := ensembleFallbackMergeModel(execution); got != "acme/deployment-finder" {
+		t.Fatalf("claude finder: got %q", got)
 	}
 }

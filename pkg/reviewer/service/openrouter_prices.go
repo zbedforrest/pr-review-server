@@ -16,11 +16,12 @@ import (
 
 // openRouterListPrices is USD per million tokens: input, cached input, output.
 // It prices a model only until a live listing of its root has been read;
-// values as listed on 2026-10-20.
+// values as listed on 2026-10-20, the 1214 row on 2026-12-14.
 var openRouterListPrices = map[string][3]float64{
-	"deepseek/deepseek-v4.1-flash": {0.02832, 0.000566, 0.12},
-	"anthropic/claude-fable-5.1":   {10, 0.25, 50},
-	"anthropic/claude-opus-5.5":    {4, 0.20, 20},
+	"deepseek/deepseek-v4.1-flash":      {0.02832, 0.000566, 0.12},
+	"deepseek/deepseek-v4.1-flash-1214": {0.15, 0.003, 0.60},
+	"anthropic/claude-fable-5.1":        {10, 0.25, 50},
+	"anthropic/claude-opus-5.5":         {4, 0.20, 20},
 }
 
 const (
