@@ -572,3 +572,17 @@ func TestEnsembleMergeRecordsStageAttemptsIncludingFallback(t *testing.T) {
 		t.Fatalf("providerModelUses = %+v", models)
 	}
 }
+
+func TestEnsembleFallbackMergeModelNeedsAnOpenRouterFinder(t *testing.T) {
+	t.Setenv(runconfig.LiteEnsembleModelEnv, "acme/deployment-finder")
+	execution := &reviewExecution{Job: requestedLiteJob(t, "run-51000000000000000000000000000101", 60, 10)}
+	execution.Job.Config.Effective.Agent.Model = "acme/job-finder"
+	if got := ensembleFallbackMergeModel(execution); got != "acme/job-finder" {
+		t.Fatalf("openrouter finder: got %q", got)
+	}
+	execution.Job.Config.Effective.Agent.Backend = "claude"
+	execution.Job.Config.Effective.Agent.Model = "claude-test"
+	if got := ensembleFallbackMergeModel(execution); got != "acme/deployment-finder" {
+		t.Fatalf("claude finder: got %q", got)
+	}
+}

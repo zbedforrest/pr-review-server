@@ -35,9 +35,11 @@ var ensembleRelaunchWindow = 60 * time.Second
 // ensembleFallbackMergeModel writes the merge when the configured merge model
 // fails; the deterministic merge follows if both do. It is the finder model
 // the job was admitted with, so a queued run never falls back to another one.
+// A finder on another backend has no OpenRouter model id to reuse.
 func ensembleFallbackMergeModel(execution *reviewExecution) string {
 	if execution != nil {
-		if model := strings.TrimSpace(execution.Job.Config.Effective.Agent.Model); model != "" {
+		agent := execution.Job.Config.Effective.Agent
+		if model := strings.TrimSpace(agent.Model); model != "" && agent.Backend == "openrouter" {
 			return model
 		}
 	}
