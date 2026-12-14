@@ -538,6 +538,7 @@ func TestEnsembleMergeRecordsStageAttemptsIncludingFallback(t *testing.T) {
 		ExecutionAttempt: 1,
 		Holder:           "holder-1",
 	}
+	t.Setenv(runconfig.LiteEnsembleModelEnv, "acme/later-deploy")
 	ens := ensembleCfg()
 	ens.MergeModel = "primary-merge"
 	runs := [][]types.LineComment{

@@ -33,8 +33,16 @@ const (
 var ensembleRelaunchWindow = 60 * time.Second
 
 // ensembleFallbackMergeModel writes the merge when the configured merge model
-// fails; the deterministic merge follows if both do.
-func ensembleFallbackMergeModel() string { return runconfig.LiteEnsembleModel() }
+// fails; the deterministic merge follows if both do. It is the finder model
+// the job was admitted with, so a queued run never falls back to another one.
+func ensembleFallbackMergeModel(execution *reviewExecution) string {
+	if execution != nil {
+		if model := strings.TrimSpace(execution.Job.Config.Effective.Agent.Model); model != "" {
+			return model
+		}
+	}
+	return runconfig.LiteEnsembleModel()
+}
 
 // EnsembleRun is one agent run's outcome, for telemetry.
 type EnsembleRun struct {
@@ -372,7 +380,11 @@ func (p *Poller) mergeEnsemble(ctx context.Context, execution *reviewExecution, 
 	var last ensemble.MergeResult
 	totalCost := 0.0
 	attempt := 0
-	for _, m := range []string{ens.MergeModel, ensembleFallbackMergeModel()} {
+	models := []string{ens.MergeModel}
+	if fallback := ensembleFallbackMergeModel(execution); fallback != ens.MergeModel {
+		models = append(models, fallback)
+	}
+	for _, m := range models {
 		if m == "" {
 			continue
 		}
