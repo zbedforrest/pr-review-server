@@ -34,7 +34,7 @@ var ensembleRelaunchWindow = 60 * time.Second
 
 // ensembleFallbackMergeModel writes the merge when the configured merge model
 // fails; the deterministic merge follows if both do.
-const ensembleFallbackMergeModel = runconfig.EnsembleModel
+func ensembleFallbackMergeModel() string { return runconfig.LiteEnsembleModel() }
 
 // EnsembleRun is one agent run's outcome, for telemetry.
 type EnsembleRun struct {
@@ -372,7 +372,7 @@ func (p *Poller) mergeEnsemble(ctx context.Context, execution *reviewExecution, 
 	var last ensemble.MergeResult
 	totalCost := 0.0
 	attempt := 0
-	for _, m := range []string{ens.MergeModel, ensembleFallbackMergeModel} {
+	for _, m := range []string{ens.MergeModel, ensembleFallbackMergeModel()} {
 		if m == "" {
 			continue
 		}

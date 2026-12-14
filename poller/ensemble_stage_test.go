@@ -473,6 +473,7 @@ func TestEnsembleFallbackWritesItsOwnStageAttemptRow(t *testing.T) {
 }
 
 func TestEnsembleMergeRecordsStageAttemptsIncludingFallback(t *testing.T) {
+	t.Setenv(runconfig.LiteEnsembleModelEnv, "acme/pinned-finder")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Model string `json:"model"`
@@ -544,7 +545,7 @@ func TestEnsembleMergeRecordsStageAttemptsIncludingFallback(t *testing.T) {
 	}
 
 	res, model, mergeCost := p.mergeEnsemble(context.Background(), execution, ens, runs)
-	if res.Method != "author" || model != ensembleFallbackMergeModel {
+	if res.Method != "author" || model != "acme/pinned-finder" {
 		t.Fatalf("merge method=%q model=%q err=%q", res.Method, model, res.AuthorErr)
 	}
 	if math.Abs(mergeCost-0.25) > 1e-9 {

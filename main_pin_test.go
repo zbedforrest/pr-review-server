@@ -51,12 +51,12 @@ func TestStartOpenRouterPinWarnsOnSingleOnlyProvider(t *testing.T) {
 	}
 }
 
-func TestDeployServiceTemplateSetsTwoOnlyProviders(t *testing.T) {
+func TestDeployServiceTemplateSetsOnlyProviders(t *testing.T) {
 	raw, err := os.ReadFile("deploy/service.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "- name: OPENROUTER_PROVIDER_ONLY\n          value: digitalocean,fireworks"
+	want := "- name: OPENROUTER_PROVIDER_ONLY\n          value: digitalocean,fireworks,cloudflare"
 	if !strings.Contains(string(raw), want) {
 		t.Fatalf("deploy/service.yaml missing %q", want)
 	}

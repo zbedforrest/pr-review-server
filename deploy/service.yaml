@@ -142,7 +142,7 @@ spec:
         - name: GRADER_ENABLED
           value: 'true'
         - name: OPENROUTER_PROVIDER_ORDER
-          value: digitalocean,fireworks
+          value: digitalocean,fireworks,cloudflare
         - name: OPENROUTER_PROVIDER_IGNORE
           value: google-vertex
         - name: MENTION_PUBLISH_DRAFTS
@@ -170,11 +170,11 @@ spec:
         - name: PUBLISH_REWRITE_MODEL
           value: claude-opus-5-5
         - name: LITE_ENSEMBLE_MODEL
-          value: deepseek/deepseek-v4.1-flash-1017
+          value: deepseek/deepseek-v4.1-flash-1214
         - name: LITE_ENSEMBLE_EFFORT
           value: xhigh
         - name: OPENROUTER_PROVIDER_ONLY
-          value: digitalocean,fireworks
+          value: digitalocean,fireworks,cloudflare
         - name: DATABASE_URL
           valueFrom:
             secretKeyRef:
