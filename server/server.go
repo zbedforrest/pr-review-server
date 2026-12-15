@@ -254,6 +254,8 @@ type StatusSnapshot struct {
 	Profiles24h map[string]db.ReviewProfileStats `json:"profiles_24h"`
 	// Dependencies lists every outbound dependency called in the last day.
 	Dependencies []StatusDependency `json:"dependencies"`
+	// FinderShortfall is the Lite finder shortfall alert's current window.
+	FinderShortfall *poller.FinderShortfallStats `json:"finder_shortfall,omitempty"`
 }
 
 // StatusDependency is one outbound dependency: the last hour from this
@@ -267,6 +269,19 @@ type StatusDependency struct {
 	Failures24h    int                  `json:"failures_24h"`
 	FailureRate24h float64              `json:"failure_rate_24h"`
 	TopCodes       []depwatch.CodeCount `json:"top_codes"`
+}
+
+// finderShortfall is the poller's shortfall window, or nil without a poller
+// that keeps one.
+func (s *Server) finderShortfall() *poller.FinderShortfallStats {
+	source, ok := s.poller.(interface {
+		FinderShortfall() poller.FinderShortfallStats
+	})
+	if !ok {
+		return nil
+	}
+	stats := source.FinderShortfall()
+	return &stats
 }
 
 // dependencyStore is the slice of the database the dependency view needs.
@@ -1358,6 +1373,7 @@ func (s *Server) buildStatusSnapshot(ctx context.Context) (*StatusSnapshot, erro
 		RateLimit:               rateLimit,
 		Webhook:                 webhook,
 		Dependencies:            s.dependencyStatus(now),
+		FinderShortfall:         s.finderShortfall(),
 	}, nil
 }
 

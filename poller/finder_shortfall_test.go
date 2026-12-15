@@ -2,6 +2,7 @@ package poller
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,15 @@ func shortReview(codes ...string) EnsembleReport {
 	return r
 }
 
+// cutoffReview ended under the quorum with no failed finder: the straggler
+// cutoff stopped the wait and the slow runs were cancelled.
+func cutoffReview() EnsembleReport {
+	return EnsembleReport{Valid: 3, StopReason: "straggler_cutoff", Runs: []EnsembleRun{
+		{Status: "valid"}, {Status: "valid"}, {Status: "valid"},
+		{Status: "cancelled", ErrorCode: "context_canceled"}, {Status: "failed", ErrorCode: "context_canceled"},
+	}}
+}
+
 func (h *shortfallHarness) observe(n int, report EnsembleReport) {
 	for i := 0; i < n; i++ {
 		h.t.observe(report, 4, "vendor/finder-model")
@@ -48,8 +58,9 @@ func (h *shortfallHarness) observe(n int, report EnsembleReport) {
 }
 
 func TestFinderShortfallAlertsAboveTheShareWithCodesAndModel(t *testing.T) {
-	h := newShortfallHarness(0.12, 40)
-	h.observe(30, fullReview())
+	h := newShortfallHarness(0.06, 40)
+	h.observe(28, fullReview())
+	h.observe(2, cutoffReview())
 	h.observe(4, shortReview("deadline_exceeded", "agent_failed"))
 	h.observe(4, shortReview("deadline_exceeded", "deadline_exceeded"))
 	fallback := EnsembleReport{Valid: 1, StopReason: "fallback", Runs: []EnsembleRun{
@@ -65,9 +76,10 @@ func TestFinderShortfallAlertsAboveTheShareWithCodesAndModel(t *testing.T) {
 		t.Fatalf("alerts = %d, want 1 at 9 short of 40: %v", len(h.sent), h.sent)
 	}
 	for _, want := range []string{
-		"22% ended with fewer valid finders than the quorum (9 of 40 in the last 3h0m0s, threshold 12%)",
+		"22% ended under the finder quorum after a finder failed (9 of 40 in the last 3h0m0s, threshold 6%)",
+		"5% ended under the quorum by the straggler cutoff alone (2)",
 		"2% used the fallback agent (1)",
-		"deadline_exceeded 12, agent_failed 4, provider_error 3, clone_failed 1",
+		"*Failed finders by error code:* deadline_exceeded 12, agent_failed 4, provider_error 3\n",
 		"*Finder model:* vendor/finder-model",
 	} {
 		if !strings.Contains(h.sent[0], want) {
@@ -76,17 +88,40 @@ func TestFinderShortfallAlertsAboveTheShareWithCodesAndModel(t *testing.T) {
 	}
 }
 
-func TestFinderShortfallStaysSilentAtOrBelowTheShare(t *testing.T) {
-	h := newShortfallHarness(0.12, 40)
-	h.observe(44, fullReview())
-	h.observe(6, shortReview("deadline_exceeded", "agent_failed"))
+func TestFinderShortfallNeverAlertsOnStragglerCutoffOrCheckoutShortfalls(t *testing.T) {
+	h := newShortfallHarness(0.06, 40)
+	h.observe(20, fullReview())
+	h.observe(25, cutoffReview())
+	checkout := EnsembleReport{Valid: 2, StopReason: "all_finished", Runs: []EnsembleRun{
+		{Status: "valid"}, {Status: "valid"},
+		{Status: "failed", ErrorCode: "clone_failed", ErrorClass: ensembleErrorClassCheckout},
+	}}
+	h.observe(5, checkout)
 	if len(h.sent) != 0 {
-		t.Fatalf("alerted at exactly 12%%: %v", h.sent)
+		t.Fatalf("alerted on reviews with no failed finder: %v", h.sent)
+	}
+	st := h.t.stats()
+	if st.Reviews != 50 || st.ShortByFailure != 0 || st.ShortByCutoff != 25 || st.ShortByCutoffShare != 0.5 || len(st.FailedFinders) != 0 {
+		t.Fatalf("stats = %+v", st)
+	}
+	// A failed finder in a review that still reached the quorum is not a shortfall.
+	h.observe(10, shortReview("deadline_exceeded"))
+	if st := h.t.stats(); st.ShortByFailure != 0 || st.FailedFinders["deadline_exceeded"] != 10 || len(h.sent) != 0 {
+		t.Fatalf("stats = %+v sent = %v", st, h.sent)
+	}
+}
+
+func TestFinderShortfallStaysSilentAtOrBelowTheShare(t *testing.T) {
+	h := newShortfallHarness(0.06, 40)
+	h.observe(47, fullReview())
+	h.observe(3, shortReview("deadline_exceeded", "agent_failed"))
+	if len(h.sent) != 0 {
+		t.Fatalf("alerted at exactly 6%%: %v", h.sent)
 	}
 	off := newShortfallHarness(0, 40)
 	off.observe(50, shortReview("agent_failed", "agent_failed"))
-	if len(off.sent) != 0 {
-		t.Fatalf("a share of 0 must disable the alert: %v", off.sent)
+	if len(off.sent) != 0 || off.t.stats().ShortByFailure != 50 {
+		t.Fatalf("a share of 0 must disable the alert and keep the counts: %v %+v", off.sent, off.t.stats())
 	}
 }
 
@@ -138,6 +173,11 @@ func TestRecordEnsembleShortfallSkipsCancelledReviewsAndCountsFallbacks(t *testi
 	p.recordEnsembleShortfall(EnsembleReport{Valid: 1, Runs: []EnsembleRun{{Status: "failed", ErrorCode: "agent_failed"}}}, 4, "m", errEnsembleTooFewValid)
 	if len(h.sent) != 1 || !strings.Contains(h.sent[0], "50% used the fallback agent (1)") {
 		t.Fatalf("sent = %v", h.sent)
+	}
+	want := FinderShortfallStats{WindowMinutes: 180, Reviews: 2, ShortByFailure: 1, ShortByFailureShare: 0.5, Fallback: 1, FallbackShare: 0.5,
+		AlertShare: 0.12, FailedFinders: map[string]int{"agent_failed": 1}}
+	if got := p.FinderShortfall(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("FinderShortfall() = %+v, want %+v", got, want)
 	}
 }
 

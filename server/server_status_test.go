@@ -11,6 +11,7 @@ import (
 	"pr-review-server/db"
 	"pr-review-server/pkg/depwatch"
 	"pr-review-server/pkg/depwatch/depwatchtest"
+	"pr-review-server/poller"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -308,4 +309,36 @@ func TestHandleStatus_DependenciesIsAnEmptyArrayWithoutCalls(t *testing.T) {
 	server.handleStatus(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"dependencies":[]`)
+}
+
+type shortfallPoller struct {
+	PollerInterface
+	stats poller.FinderShortfallStats
+}
+
+func (p shortfallPoller) GetReviewerStatus() (bool, time.Duration)     { return false, 0 }
+func (p shortfallPoller) GetSecondsUntilNextPoll() int                 { return 0 }
+func (p shortfallPoller) FinderShortfall() poller.FinderShortfallStats { return p.stats }
+
+func TestHandleStatus_ReportsTheFinderShortfallWindow(t *testing.T) {
+	server, database := newTestServer(t, "status-user")
+	defer database.Close()
+	server.SetPoller(shortfallPoller{stats: poller.FinderShortfallStats{
+		WindowMinutes: 180, Reviews: 50, ShortByFailure: 4, ShortByFailureShare: 0.08, ShortByCutoff: 5, ShortByCutoffShare: 0.1,
+		Fallback: 1, FallbackShare: 0.02, AlertShare: 0.06, FailedFinders: map[string]int{"deadline_exceeded": 6},
+	}})
+	rec := httptest.NewRecorder()
+	server.handleStatus(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var payload struct {
+		FinderShortfall map[string]any `json:"finder_shortfall"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+	assert.Equal(t, map[string]any{
+		"window_minutes": float64(180), "reviews": float64(50), "alert_share": 0.06,
+		"short_by_failure": float64(4), "short_by_failure_share": 0.08,
+		"short_by_cutoff": float64(5), "short_by_cutoff_share": 0.1,
+		"fallback": float64(1), "fallback_share": 0.02,
+		"failed_finders": map[string]any{"deadline_exceeded": float64(6)},
+	}, payload.FinderShortfall)
 }
