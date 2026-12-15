@@ -102,7 +102,11 @@ func (p *Poller) qualityGateReview(ctx context.Context, execution *reviewExecuti
 		}
 		budget *= verifyUnpostedBudgetShare
 	}
-	prior, posted := gatePriors(p.priorFindingsFor(job.PR.Owner, job.PR.Repo, job.PR.Number, job.PR.Author))
+	var priors []service.PriorFinding
+	if job.Snapshot == nil {
+		priors = p.priorFindingsFor(job.PR.Owner, job.PR.Repo, job.PR.Number, job.PR.Author)
+	}
+	prior, posted := gatePriors(priors)
 	var items []grader.Item
 	var index []int
 	for i, c := range review.Comments {

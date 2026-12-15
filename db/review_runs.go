@@ -97,8 +97,11 @@ type ReviewRun struct {
 	IdempotencyScope   string
 	IdempotencyKeyHash string
 	RequestHash        string
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	// SnapshotBaseSHA is set only on a snapshot run: CommitSHA was reviewed
+	// against this base instead of the PR's live state.
+	SnapshotBaseSHA string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 type ReviewRunFilter struct {

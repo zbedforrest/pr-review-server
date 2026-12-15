@@ -103,6 +103,8 @@ type PerformReviewConfig struct {
 	// SkipFileContext leaves out the per-file base-branch content fetch; the
 	// lite profile reads cited files from its worktree instead.
 	SkipFileContext bool
+	// Snapshot, when set, is the whole PR input: nothing is read from GitHub.
+	Snapshot *SnapshotInputs
 }
 
 // ProviderAttemptObserver is the dependency-neutral seam between provider

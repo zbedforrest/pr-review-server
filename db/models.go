@@ -209,6 +209,7 @@ type ReviewRunModel struct {
 	IdempotencyScope   string     `gorm:"column:idempotency_scope;size:255;uniqueIndex:idx_review_runs_idempotency,where:idempotency_key_hash <> '',priority:1"`
 	IdempotencyKeyHash string     `gorm:"column:idempotency_key_hash;size:64;uniqueIndex:idx_review_runs_idempotency,where:idempotency_key_hash <> '',priority:2"`
 	RequestHash        string     `gorm:"column:request_hash;size:64"`
+	SnapshotBaseSHA    string     `gorm:"column:snapshot_base_sha;size:64;not null;default:''"`
 	CreatedAt          time.Time  `gorm:"autoCreateTime"`
 	UpdatedAt          time.Time  `gorm:"autoUpdateTime"`
 }

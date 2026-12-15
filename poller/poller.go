@@ -95,6 +95,8 @@ type ProcessInfo struct {
 	// QueueLeaseHolder is set only for durably accepted queued work. Automatic
 	// poll candidates do not exist in the ledger until execution begins.
 	QueueLeaseHolder string
+	// Snapshot marks a run on a past head, which a moved live head must not cancel.
+	Snapshot bool
 	// Ctx is the per-review cancellable context. The goroutine MUST use this
 	// for all downstream work (LLM calls, agent subprocess) so killReview
 	// can abort it mid-flight by calling Cancel.
@@ -651,6 +653,10 @@ func localReviewAlias(pr db.PR) string {
 // the review would cover nothing. The state is read again here because the PR
 // can merge while the first pass runs.
 func (p *Poller) basePinFor(ctx context.Context, job ReviewJob, merged bool) (*service.BasePin, error) {
+	if job.Snapshot != nil {
+		pin := job.Snapshot.Pin()
+		return &pin, nil
+	}
 	pr := job.PR
 	pinRequested := job.Config.Effective.Agent.PinBase
 	base, err := p.ghClientConcrete.GetPRBase(ctx, pr.Owner, pr.Repo, pr.Number)
@@ -720,7 +726,10 @@ func (p *Poller) runAgentStage(ctx context.Context, execution *reviewExecution, 
 	}
 	agentCfg := p.agentConfigForExecution(execution, gitToken)
 	agentCfg.APIDiff = result.Diff
-	ticketCtx := p.linkedTicketContext(ctx, pr, result.PRBody)
+	ticketCtx := linkedTicketContext{Title: result.PRTitle, Body: result.PRBody}
+	if execution.Job.Snapshot == nil {
+		ticketCtx = p.linkedTicketContext(ctx, pr, result.PRBody)
+	}
 	ticketCtx.applyTo(&agentCfg)
 	pin, err := p.basePinFor(ctx, execution.Job, result.Merged)
 	if err != nil {
@@ -792,7 +801,11 @@ func (p *Poller) runAgentStage(ctx context.Context, execution *reviewExecution, 
 	// the previously reviewed SHA and this head, as the lowest-priority merge
 	// set: duplicates collapse into this run's phrasing, unique carries get
 	// the provenance note (naming the source SHA) and the MEDIUM cap.
-	carriedSet, carriedInfo := p.carryForwardSet(ctx, pr, gitToken)
+	var carriedSet service.FindingSet
+	var carriedInfo *payload.CarryForwardInfo
+	if execution.Job.Snapshot == nil {
+		carriedSet, carriedInfo = p.carryForwardSet(ctx, pr, gitToken)
+	}
 	if len(carriedSet.Comments) > 0 {
 		sets = append(sets, carriedSet)
 	}
@@ -1673,6 +1686,7 @@ func (p *Poller) tryTrackReviewJob(parent context.Context, job ReviewJob) (conte
 	ctx, cancel := context.WithCancel(parent)
 	p.activeReviews[key] = ProcessInfo{
 		TrackedAt: time.Now(), Timeout: p.reviewTimeout(job.Config.Effective), RunID: job.RunID, Ctx: ctx, Cancel: cancel,
+		Snapshot: job.Snapshot != nil,
 	}
 	log.Printf("[TRACK] Tracking queued review job %s for %s", job.RunID, key)
 	return ctx, true
@@ -1714,6 +1728,7 @@ func (p *Poller) trackOrAdoptReviewJob(parent context.Context, job ReviewJob) (c
 	ctx, cancel := context.WithCancel(parent)
 	p.activeReviews[key] = ProcessInfo{
 		TrackedAt: time.Now(), Timeout: p.reviewTimeout(job.Config.Effective), RunID: job.RunID, Ctx: ctx, Cancel: cancel,
+		Snapshot: job.Snapshot != nil,
 	}
 	log.Printf("[TRACK] Tracking queued review job %s for %s", job.RunID, key)
 	return ctx, true
@@ -1773,6 +1788,14 @@ func (p *Poller) untrackReviewRun(owner, repo string, number int, runID string) 
 		delete(p.activeReviews, key)
 		log.Printf("[TRACK] Untracked review for %s", key)
 	}
+}
+
+// snapshotReviewTracked reports whether the PR's tracked review is a snapshot
+// run, whose head is behind the live one by design.
+func (p *Poller) snapshotReviewTracked(owner, repo string, number int) bool {
+	p.reviewsMutex.Lock()
+	defer p.reviewsMutex.Unlock()
+	return p.activeReviews[prKey(owner, repo, number)].Snapshot
 }
 
 // isTracked checks if a PR is currently being processed
@@ -2215,7 +2238,7 @@ func (p *Poller) cleanupAndDetectOutdated(ctx context.Context) (removed int, out
 		}
 
 		// --- Outdated review detection ---
-		if state.HeadRefOid != pr.LastCommitSHA {
+		if state.HeadRefOid != pr.LastCommitSHA && !p.snapshotReviewTracked(pr.RepoOwner, pr.RepoName, pr.PRNumber) {
 			wasInFlight := isReviewInFlight(pr.Status)
 			oldSHA, newSHA := pr.LastCommitSHA, state.HeadRefOid
 			if len(oldSHA) > 7 {
@@ -2607,7 +2630,7 @@ func (p *Poller) checkForOutdatedReviews(ctx context.Context) (int, error) {
 			pr.RepoOwner, pr.RepoName, pr.PRNumber, pr.LastCommitSHA[:7], currentSHA[:7], pr.Status)
 
 		// Compare commit SHAs
-		if currentSHA != pr.LastCommitSHA {
+		if currentSHA != pr.LastCommitSHA && !p.snapshotReviewTracked(pr.RepoOwner, pr.RepoName, pr.PRNumber) {
 			wasInFlight := isReviewInFlight(pr.Status)
 			statusMsg := pr.Status
 			if wasInFlight {
@@ -4116,9 +4139,14 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 		}
 		reviewResult, err = p.reviewGenerator.GenerateReview(prCtx, genCfg)
 		releaseFirstPassSlot()
+	} else if snapshot, snapshotErr := p.snapshotInputs(prCtx, job); snapshotErr != nil {
+		releaseFirstPassSlot()
+		err = snapshotErr
+		failedStage = "fetch"
 	} else if !job.Config.Effective.FirstPass.Enabled {
 		inputs, fetchErr := reviewSvc.FetchPRInputs(prCtx, service.PerformReviewConfig{
 			Token: p.cfg.GitHubToken, Owner: pr.Owner, RepoName: pr.Repo, PRNumber: pr.Number, SkipFileContext: true,
+			Snapshot: snapshot,
 		})
 		if fetchErr != nil {
 			err = fetchErr
@@ -4147,6 +4175,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 			AttemptObserver: p.providerAttemptObserver(execution),
 			FirstPassClient: firstPassClient,
 			FirstPass:       &firstPassInfo,
+			Snapshot:        snapshot,
 		}
 
 		result, svcErr := reviewSvc.PerformReviewWithContext(prCtx, reviewCfg)
@@ -4348,7 +4377,9 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 	p.refreshReportAfterPublish(prCtx, pr, reviewResult, published, publication, sidecarBody)
 	confidence, confidenceErr := p.mergeConfidence(pr, published, sidecarBody)
 	p.storeMergeConfidence(job.RunID, pr, confidence, confidenceErr)
-	p.refreshGreptileStatus(prCtx, pr.Owner, pr.Repo, pr.Number, pr.CommitSHA)
+	if job.Snapshot == nil {
+		p.refreshGreptileStatus(prCtx, pr.Owner, pr.Repo, pr.Number, pr.CommitSHA)
+	}
 	confidenceField := ""
 	if confidenceErr == nil {
 		confidenceField = fmt.Sprintf(", confidence=%d", confidence)

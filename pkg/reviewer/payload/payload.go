@@ -119,6 +119,9 @@ type ReviewRunInfo struct {
 	// DiffSource records where a lite review's inlined diff came from: "git"
 	// for the worktree diff, "api" when it fell back to the GitHub API diff.
 	DiffSource string `json:"diff_source,omitempty"`
+	// SnapshotBaseSHA is set on a snapshot run: the base commit the reviewed
+	// commit was diffed against in place of the PR's live base.
+	SnapshotBaseSHA string `json:"snapshot_base_sha,omitempty"`
 	// PrepMS is the agent stage's time before the CLI spawned (clone, diff
 	// parse, gates, bug memory); AgentMS is the CLI subprocess alone. The
 	// agent wall-clock budget applies to AgentMS only.

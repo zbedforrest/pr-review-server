@@ -18,6 +18,9 @@ type BasePin struct {
 	MergeCommitSHA string
 	BaseSHA        string
 	Commits        int
+	// CacheTag gives the pin a clone of its own, apart from the PR's other
+	// pinned reviews, whose clone may hold newer commits.
+	CacheTag string
 }
 
 func (p BasePin) anchor() string {
@@ -44,12 +47,15 @@ type pinnedCache struct {
 	key, dir, logPrefix string
 }
 
-func pinnedCacheFor(cloneRoot, owner, repo string, prNumber int) (pinnedCache, error) {
+func pinnedCacheFor(cloneRoot, owner, repo string, prNumber int, tag string) (pinnedCache, error) {
 	absCloneRoot, err := filepath.Abs(cloneRoot)
 	if err != nil {
 		return pinnedCache{}, fmt.Errorf("abs cloneRoot: %w", err)
 	}
 	name := fmt.Sprintf("%s__%s__pr%d__pinned", owner, repo, prNumber)
+	if tag != "" {
+		name += "__" + tag
+	}
 	return pinnedCache{
 		// The same key evictCloneCaches derives from the directory name.
 		key:       owner + "/" + strings.TrimPrefix(name, owner+"__"),
@@ -76,7 +82,7 @@ func cloneForAgentPinned(ctx context.Context, cloneRoot, dir, owner, repo, defau
 	if err != nil {
 		return noopCleanup, fmt.Errorf("abs worktree dir: %w", err)
 	}
-	cache, err := pinnedCacheFor(cloneRoot, owner, repo, prNumber)
+	cache, err := pinnedCacheFor(cloneRoot, owner, repo, prNumber, pin.CacheTag)
 	if err != nil {
 		return noopCleanup, err
 	}
@@ -106,7 +112,7 @@ func cloneForAgentPinned(ctx context.Context, cloneRoot, dir, owner, repo, defau
 // fetch and any deepening run under the caller's budget rather than the
 // per-review prep budget, as ensureAgentCache does for the shared cache.
 func warmPinnedCache(ctx context.Context, cloneRoot, owner, repo, defaultBranch string, prNumber int, commitSHA, token string, pin BasePin) error {
-	cache, err := pinnedCacheFor(cloneRoot, owner, repo, prNumber)
+	cache, err := pinnedCacheFor(cloneRoot, owner, repo, prNumber, pin.CacheTag)
 	if err != nil {
 		return err
 	}

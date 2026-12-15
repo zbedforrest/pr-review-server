@@ -396,6 +396,11 @@ func (g *GormDB) ensureIdempotentColumns() error {
 				return fmt.Errorf("add review_runs.profile: %w", err)
 			}
 		}
+		if !g.db.Migrator().HasColumn(&ReviewRunModel{}, "snapshot_base_sha") {
+			if err := g.db.Migrator().AddColumn(&ReviewRunModel{}, "SnapshotBaseSHA"); err != nil {
+				return fmt.Errorf("add review_runs.snapshot_base_sha: %w", err)
+			}
+		}
 		for _, addition := range replyDecisionColumns {
 			if !g.db.Migrator().HasColumn(&PublishedReplyModel{}, addition.column) {
 				if err := g.db.Migrator().AddColumn(&PublishedReplyModel{}, addition.field); err != nil {
