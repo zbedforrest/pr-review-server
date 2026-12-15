@@ -63,10 +63,10 @@ func (s *Server) handleDailyHealthJob(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(report) // nolint:errcheck
 }
 
-// postHealthSummary sends a report that is not OK to the alert channel, once
+// postHealthSummary sends a report worth posting to the alert channel, once
 // per report day. Without a webhook the report is only stored.
 func (s *Server) postHealthSummary(ctx context.Context, report health.Report) {
-	if s.alerts == nil || report.Overall == health.StatusOK {
+	if s.alerts == nil || !report.WorthPosting() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)

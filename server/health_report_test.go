@@ -129,15 +129,19 @@ func TestDailyHealth_PostsANotOKReportToSlackOncePerDay(t *testing.T) {
 	require.Len(t, rows, 1)
 }
 
-func TestPostHealthSummary_SkipsAnOKReportAndAMissingWebhook(t *testing.T) {
+func TestPostHealthSummary_SkipsOKStandingWarningsAndAMissingWebhook(t *testing.T) {
 	posts := 0
 	slack := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { posts++ }))
 	defer slack.Close()
 	server, _ := newTestServer(t, "tester")
-	bad := health.Report{Overall: health.StatusWarn, WindowEnd: time.Now(), Headline: "WARN"}
+	bad := health.Report{Overall: health.StatusWarn, WindowEnd: time.Now(), Headline: "WARN",
+		Checks: []health.Check{{Name: "dependencies", Status: health.StatusWarn}}}
 	server.postHealthSummary(context.Background(), bad)
 	server.SetAlerts(alerts.NewSlack(slack.URL))
 	server.postHealthSummary(context.Background(), health.Report{Overall: health.StatusOK, WindowEnd: time.Now()})
+	standing := health.Report{Overall: health.StatusWarn, WindowEnd: time.Now(),
+		Checks: []health.Check{{Name: "PR error messages", Status: health.StatusWarn}}}
+	server.postHealthSummary(context.Background(), standing)
 	assert.Equal(t, 0, posts)
 	server.postHealthSummary(context.Background(), bad)
 	assert.Equal(t, 1, posts)

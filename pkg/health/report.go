@@ -227,6 +227,11 @@ type LeaseMetrics struct {
 }
 
 // Check is one line of the report.
+const (
+	checkStageFailures = "stage attempt failures"
+	checkDependencies  = "dependencies"
+)
+
 type Check struct {
 	Name   string `json:"name"`
 	Status Status `json:"status"`
@@ -300,11 +305,11 @@ func Evaluate(m Metrics) Report {
 	}
 	if failed := sumValues(m.Attempts); failed > 0 {
 		status, detail := attemptFailures(m)
-		add("stage attempt failures", status, detail)
+		add(checkStageFailures, status, detail)
 	}
 	if len(m.Dependencies) > 0 {
 		status, detail := dependencyHealth(m.Dependencies)
-		add("dependencies", status, detail)
+		add(checkDependencies, status, detail)
 	}
 
 	switch {
@@ -636,6 +641,21 @@ func (r Report) Markdown() string {
 }
 
 const maxSlackDetailRunes = 300
+
+// WorthPosting is whether the report goes to the alert channel: anything
+// critical, or a warning from the failure-rate checks. The older warnings
+// stand for days at a time and would post daily.
+func (r Report) WorthPosting() bool {
+	if r.Overall == StatusCritical {
+		return true
+	}
+	for _, c := range r.Checks {
+		if c.Status != StatusOK && (c.Name == checkStageFailures || c.Name == checkDependencies) {
+			return true
+		}
+	}
+	return false
+}
 
 // SlackSummary is the short form posted to the alert channel: the status,
 // the headline and one line per check that is not OK.
