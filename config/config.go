@@ -99,6 +99,10 @@ type Config struct {
 	EnsembleFinderAlertMinSamples      int
 	EnsembleFinderAlertWindowMinutes   int
 	EnsembleFinderAlertCooldownMinutes int
+	// DepwatchEnabled turns on outbound call counting and its alerts.
+	// DepwatchRules overrides the default alert rule per dependency.
+	DepwatchEnabled bool
+	DepwatchRules   string
 	// EnsembleVerify is the repo-evidence verifier's mode for ensemble
 	// reviews: off, shadow (decisions recorded, nothing applied) or on. On
 	// marks decisions applied; what posts changes only with the publisher
@@ -494,6 +498,8 @@ func Load() *Config {
 		EnsembleFinderAlertMinSamples:      getPositiveEnvIntOrDefault("ENSEMBLE_FINDER_ALERT_MIN_SAMPLES", 10),
 		EnsembleFinderAlertWindowMinutes:   getPositiveEnvIntOrDefault("ENSEMBLE_FINDER_ALERT_WINDOW_MINUTES", 60),
 		EnsembleFinderAlertCooldownMinutes: getPositiveEnvIntOrDefault("ENSEMBLE_FINDER_ALERT_COOLDOWN_MINUTES", 60),
+		DepwatchEnabled:                    getEnvBoolOrDefault("DEPWATCH_ENABLED", true),
+		DepwatchRules:                      os.Getenv("DEPWATCH_RULES"),
 
 		EnsembleVerify:              verifyMode(os.Getenv("ENSEMBLE_VERIFY")),
 		VerifyModel:                 getEnvOrDefault("VERIFY_MODEL", "anthropic/claude-fable-5.1"),

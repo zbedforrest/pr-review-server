@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"pr-review-server/pkg/depwatch"
 )
 
 // WebhookEnv names the Slack incoming webhook that receives alerts. Unset,
@@ -64,10 +66,13 @@ func (s *Slack) Post(ctx context.Context, key, text string) (bool, error) {
 	s.mu.Unlock()
 
 	body, _ := json.Marshal(map[string]string{"text": text})
+	started := time.Now()
 	var err error
+	var code string
 	for attempt, wait := 1, s.Backoff; ; attempt, wait = attempt+1, wait*2 {
 		var retry bool
-		if retry, err = s.send(ctx, body); err == nil {
+		if retry, code, err = s.send(ctx, body); err == nil {
+			depwatch.Record(depwatch.Slack, "post", true, "", time.Since(started))
 			return true, nil
 		}
 		if !retry || attempt == 3 {
@@ -80,32 +85,41 @@ func (s *Slack) Post(ctx context.Context, key, text string) (bool, error) {
 		case <-time.After(wait):
 		}
 	}
+	if code != "" {
+		depwatch.Record(depwatch.Slack, "post", false, code, time.Since(started))
+	}
 	s.forget(key)
 	return false, err
 }
 
 // send makes one webhook request and reports whether a failure is worth
-// retrying (a transport error or a 5xx).
-func (s *Slack) send(ctx context.Context, body []byte) (bool, error) {
+// retrying (a transport error or a 5xx) and its depwatch code, which is
+// empty for a cancelled request.
+func (s *Slack) send(ctx context.Context, body []byte) (bool, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL, bytes.NewReader(body))
 	if err != nil {
-		return false, errors.New("slack webhook: invalid request")
+		return false, depwatch.CodeOther, errors.New("slack webhook: invalid request")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.Client.Do(req)
 	if err != nil {
+		code, _ := depwatch.ErrCode(err)
 		// The URL carries the webhook secret, so drop it from the error.
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
 			err = urlErr.Err
 		}
-		return ctx.Err() == nil, fmt.Errorf("slack webhook: %w", err)
+		return ctx.Err() == nil, code, fmt.Errorf("slack webhook: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return resp.StatusCode >= 500, fmt.Errorf("slack webhook: status %d", resp.StatusCode)
+		_, code := depwatch.HTTPCode(resp.StatusCode)
+		if code == "" {
+			code = depwatch.CodeOther
+		}
+		return resp.StatusCode >= 500, code, fmt.Errorf("slack webhook: status %d", resp.StatusCode)
 	}
-	return false, nil
+	return false, "", nil
 }
 
 // forget lets a failed post retry on the next failure.

@@ -131,6 +131,7 @@ func schemaModels() []any {
 		&AutoReviewIntentModel{},
 		&FeedbackItemModel{},
 		&CommentGradeModel{},
+		&DependencyCallHourModel{},
 	}
 }
 
@@ -322,6 +323,11 @@ func (g *GormDB) ensureIdempotentColumns() error {
 	if !g.db.Migrator().HasTable(&FeedbackItemModel{}) {
 		if err := g.db.Migrator().CreateTable(&FeedbackItemModel{}); err != nil {
 			return fmt.Errorf("create feedback_items: %w", err)
+		}
+	}
+	if !g.db.Migrator().HasTable(&DependencyCallHourModel{}) {
+		if err := g.db.Migrator().CreateTable(&DependencyCallHourModel{}); err != nil {
+			return fmt.Errorf("create dependency_call_hours: %w", err)
 		}
 	}
 	// Older revisions did not enforce one live run per target. Prefer work that

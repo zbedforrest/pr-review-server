@@ -617,3 +617,16 @@ func TestLoadEnsembleFinderAlertConfig(t *testing.T) {
 		t.Fatalf("out-of-range floor=%g, want default 0.5", got)
 	}
 }
+
+func TestLoadDepwatchConfig(t *testing.T) {
+	t.Setenv("DEPWATCH_ENABLED", "")
+	t.Setenv("DEPWATCH_RULES", "")
+	if cfg := Load(); !cfg.DepwatchEnabled || cfg.DepwatchRules != "" {
+		t.Fatalf("defaults: enabled=%t rules=%q", cfg.DepwatchEnabled, cfg.DepwatchRules)
+	}
+	t.Setenv("DEPWATCH_ENABLED", "false")
+	t.Setenv("DEPWATCH_RULES", "openrouter_finder=0.15/60m/30")
+	if cfg := Load(); cfg.DepwatchEnabled || cfg.DepwatchRules != "openrouter_finder=0.15/60m/30" {
+		t.Fatalf("custom: enabled=%t rules=%q", cfg.DepwatchEnabled, cfg.DepwatchRules)
+	}
+}
