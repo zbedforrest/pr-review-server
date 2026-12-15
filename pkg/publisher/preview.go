@@ -22,6 +22,11 @@ const (
 type InlinePreview struct {
 	WouldPost bool
 	Reason    string
+	// SuggestionPost is how the comment's suggestion block would go out, and
+	// for a committable one the lines are the head-side range it replaces.
+	SuggestionPost      string
+	SuggestionStartLine int
+	SuggestionEndLine   int
 }
 
 // PreviewInline runs the publisher's own hold gate and inline selection over
@@ -35,13 +40,13 @@ func PreviewInline(findings []payload.Finding, diff string, p Policy) map[string
 	kept := make([]payload.Finding, 0, len(findings))
 	for _, f := range findings {
 		if reason := HoldReason(f, p); reason != "" {
-			out[f.ID] = InlinePreview{Reason: PreviewHeldPrefix + reason}
+			out[f.ID] = InlinePreview{Reason: PreviewHeldPrefix + reason}.withSuggestion(f, commentable, p)
 			continue
 		}
 		kept = append(kept, f)
 	}
 	for _, f := range Select(kept, nil, commentable, p).Inline {
-		out[f.ID] = InlinePreview{WouldPost: true}
+		out[f.ID] = InlinePreview{WouldPost: true}.withSuggestion(f, commentable, p)
 	}
 	minRank := severityRank(p.InlineMinSeverity)
 	for _, f := range kept {
@@ -59,9 +64,33 @@ func PreviewInline(findings []payload.Finding, diff string, p Policy) map[string
 		case !gateEndorsed(f) && (severityRank(eligibleSeverity(f)) < minRank || !worthInline(f)):
 			reason = PreviewBelowInlineBar
 		}
-		out[f.ID] = InlinePreview{Reason: reason}
+		out[f.ID] = InlinePreview{Reason: reason}.withSuggestion(f, commentable, p)
 	}
 	return out
+}
+
+func (v InlinePreview) withSuggestion(f payload.Finding, commentable map[string]map[int]bool, p Policy) InlinePreview {
+	r := Round{Commentable: commentable, LegacyTitles: p.LegacyTitles, LegacyClamp: p.LegacyClamp}
+	input, suggestion := r.inlineComment(f)
+	v.SuggestionPost = suggestion
+	if suggestion == SuggestionCommittable {
+		v.SuggestionStartLine, v.SuggestionEndLine = input.Line, input.Line
+		if input.StartLine > 0 {
+			v.SuggestionStartLine = input.StartLine
+		}
+	}
+	return v
+}
+
+// StampInlinePreview writes PreviewInline's outcome onto each finding.
+func StampInlinePreview(findings []payload.Finding, diff string, p Policy) {
+	preview := PreviewInline(findings, diff, p)
+	for i := range findings {
+		v := preview[findings[i].ID]
+		f := &findings[i]
+		f.WouldPost, f.WouldPostReason = &v.WouldPost, v.Reason
+		f.SuggestionPost, f.SuggestionStartLine, f.SuggestionEndLine = v.SuggestionPost, v.SuggestionStartLine, v.SuggestionEndLine
+	}
 }
 
 // CommentableFromDiff is CommentableLines for every file of a unified diff,

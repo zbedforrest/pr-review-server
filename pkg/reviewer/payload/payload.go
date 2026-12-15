@@ -285,6 +285,12 @@ type Finding struct {
 	// post the finding as an inline comment. WouldPostReason says why not.
 	WouldPost       *bool  `json:"would_post,omitempty"`
 	WouldPostReason string `json:"would_post_reason,omitempty"`
+	// SuggestionPost is set with WouldPost: "none", "committable" or
+	// "demoted". A committable suggestion replaces the head-side lines
+	// SuggestionStartLine through SuggestionEndLine.
+	SuggestionPost      string `json:"suggestion_post,omitempty"`
+	SuggestionStartLine int    `json:"suggestion_start_line,omitempty"`
+	SuggestionEndLine   int    `json:"suggestion_end_line,omitempty"`
 	// Display is the rewrite the inline comment shows, when one ran.
 	Display *types.Display `json:"display,omitempty"`
 	// Summary is the structured SUMMARY the agent emitted (SUMMARY entries only).
