@@ -139,7 +139,7 @@ func TestReviewCapabilitiesReportSnapshotTargets(t *testing.T) {
 
 func TestCreateReviewRunBodyLimitGrowsOnlyWithSnapshotTargets(t *testing.T) {
 	s, _, _, userID := newReviewAPIServer(t, snapshotGitHubPR)
-	large := strings.Replace(snapshotRequest(snapshotHead, snapshotBase, ""), "Body then", strings.Repeat("b", 100<<10), 1)
+	large := strings.Replace(snapshotRequest(snapshotHead, snapshotBase, ""), "Body then", strings.Repeat("\U0001F600", 65536), 1)
 
 	assert.Equal(t, http.StatusRequestEntityTooLarge, postSnapshotRun(s, *userID, large).Code)
 

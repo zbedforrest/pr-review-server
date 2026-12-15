@@ -107,6 +107,10 @@ func TestSnapshotPin_KeepsEachSnapshotInItsOwnClone(t *testing.T) {
 	if a.BaseSHA != strings.Repeat("b", 40) || a.MergeCommitSHA != "" {
 		t.Fatalf("pin = %+v, want the snapshot base and no merge commit", a)
 	}
+	sameShort := Snapshot{HeadSHA: strings.Repeat("a", 39) + "f", BaseSHA: strings.Repeat("b", 40)}.Pin()
+	if sameShort.CacheTag == a.CacheTag {
+		t.Fatalf("heads sharing a short SHA must not share a clone: %s", a.CacheTag)
+	}
 	live, _ := pinnedCacheFor("/clones", "acme", "example", 1, "")
 	first, _ := pinnedCacheFor("/clones", "acme", "example", 1, a.CacheTag)
 	second, _ := pinnedCacheFor("/clones", "acme", "example", 1, b.CacheTag)

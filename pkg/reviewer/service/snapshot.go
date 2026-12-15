@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -22,7 +24,8 @@ type Snapshot struct {
 // Pin is the base pin a snapshot review checks out with: origin/<base> at
 // BaseSHA, in a clone that only ever holds this head and this base.
 func (s Snapshot) Pin() BasePin {
-	return BasePin{BaseSHA: s.BaseSHA, CacheTag: "snap_" + shortSHA(s.HeadSHA) + "_" + shortSHA(s.BaseSHA)}
+	pair := sha256.Sum256([]byte(s.HeadSHA + ":" + s.BaseSHA))
+	return BasePin{BaseSHA: s.BaseSHA, CacheTag: "snap_" + hex.EncodeToString(pair[:8])}
 }
 
 // SnapshotInputs is a snapshot with the diff and base file context read from
@@ -61,7 +64,7 @@ func LoadSnapshotInputs(ctx context.Context, cloneRoot, owner, repo string, prNu
 		return nil, fmt.Errorf("snapshot: %w", err)
 	}
 	diffRange := snap.BaseSHA + "..." + snap.HeadSHA
-	diff, err := gitOutput(ctx, cache.dir, "diff", "--find-renames", diffRange)
+	diff, err := gitOutput(ctx, cache.dir, "-c", "core.quotePath=false", "diff", "--find-renames", diffRange)
 	if err != nil {
 		return nil, fmt.Errorf("snapshot: %w", err)
 	}

@@ -4389,7 +4389,13 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 		}
 	}
 	p.refreshReportAfterPublish(prCtx, pr, reviewResult, published, publication, sidecarBody)
-	confidence, confidenceErr := p.mergeConfidence(pr, published, sidecarBody)
+	var confidence int
+	var confidenceErr error
+	if job.Snapshot != nil {
+		confidence, confidenceErr = p.snapshotConfidence(sidecarBody)
+	} else {
+		confidence, confidenceErr = p.mergeConfidence(pr, published, sidecarBody)
+	}
 	p.storeMergeConfidence(job.RunID, pr, confidence, confidenceErr)
 	if job.Snapshot == nil {
 		p.refreshGreptileStatus(prCtx, pr.Owner, pr.Repo, pr.Number, pr.CommitSHA)

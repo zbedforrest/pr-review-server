@@ -32,8 +32,9 @@ const (
 	reviewRunsPathPrefix   = reviewRunsPath + "/"
 	reviewCapabilitiesPath = "/api/v1/review-capabilities"
 	maxReviewRunBodyBytes  = 64 << 10
-	// Room for a snapshot's PR body, which GitHub caps at 65536 characters.
-	maxSnapshotRunBodyBytes = 256 << 10
+	// Room for a snapshot's PR body: GitHub caps it at 65536 characters of up
+	// to 4 bytes each.
+	maxSnapshotRunBodyBytes = 512 << 10
 	maxIdempotencyKeyBytes  = 200
 	reviewRunRetryAfter     = "10"
 	// Attempt error summaries are diagnostic text assembled from the provider

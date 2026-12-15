@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"pr-review-server/config"
 	"pr-review-server/db"
 	"pr-review-server/github"
 	"pr-review-server/pkg/publisher"
@@ -164,4 +165,24 @@ func TestBuildReviewSidecar_StampsWouldPostOnlyWithAPreviewPolicy(t *testing.T) 
 	assert.False(t, *got.Findings[0].WouldPost)
 	assert.Equal(t, want.Reason, got.Findings[0].WouldPostReason)
 	assert.NotEmpty(t, got.Findings[0].WouldPostReason)
+}
+
+func TestSnapshotConfidence_IgnoresTheLiveLedger(t *testing.T) {
+	database, err := db.NewGormSQLite(":memory:")
+	require.NoError(t, err)
+	defer database.Close()
+	require.NoError(t, database.UpsertPublishedFinding(dismissedRow("acme", "example", 1, "f.go:0:abc123def456")))
+	p := &Poller{cfg: &config.Config{}, db: database}
+	pr := github.PullRequest{Owner: "acme", Repo: "example", Number: 1, CommitSHA: "abc", Author: "alice"}
+
+	live, err := p.mergeConfidence(pr, nil, []byte(scoredSidecar))
+	require.NoError(t, err)
+	require.Equal(t, 4, live)
+
+	frozen, err := p.snapshotConfidence([]byte(scoredSidecar))
+	require.NoError(t, err)
+	assert.Equal(t, 2, frozen)
+
+	_, err = p.snapshotConfidence([]byte("not json"))
+	assert.Error(t, err)
 }

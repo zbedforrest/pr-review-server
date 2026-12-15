@@ -539,6 +539,9 @@ func (g *GormDB) ensureIdempotentColumns() error {
 	if err := g.db.Exec("ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS profile varchar(16) NOT NULL DEFAULT ''").Error; err != nil {
 		return fmt.Errorf("add review_runs.profile: %w", err)
 	}
+	if err := g.db.Exec("ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS snapshot_base_sha varchar(64) NOT NULL DEFAULT ''").Error; err != nil {
+		return fmt.Errorf("add review_runs.snapshot_base_sha: %w", err)
+	}
 	if err := g.db.Exec("CREATE INDEX IF NOT EXISTS idx_review_runs_profile ON review_runs(profile)").Error; err != nil {
 		return fmt.Errorf("index review_runs.profile: %w", err)
 	}

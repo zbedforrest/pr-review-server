@@ -39,6 +39,28 @@ func TestCommentableFromDiffKeysRightSideLinesByFile(t *testing.T) {
 	}
 }
 
+func TestCommentableFromDiffReadsQuotedAndSpacedPaths(t *testing.T) {
+	diff := "diff --git \"a/api/tab\\there.go\" \"b/api/tab\\there.go\"\n--- \"a/api/tab\\there.go\"\n+++ \"b/api/tab\\there.go\"\n@@ -1 +1,2 @@\n package api\n+var a = 1\n" +
+		"diff --git a/api/two words.go b/api/two words.go\n--- a/api/two words.go\t\n+++ b/api/two words.go\t\n@@ -1 +1,2 @@\n package api\n+var b = 2\n" +
+		"diff --git a/api/gone.go b/api/gone.go\n--- a/api/gone.go\n+++ /dev/null\n@@ -1 +0,0 @@\n-package api\n"
+	got := CommentableFromDiff(diff)
+	if len(got) != 2 || !got["api/tab\there.go"][2] || !got["api/two words.go"][2] {
+		t.Fatalf("commentable = %v", got)
+	}
+}
+
+func TestPreviewInlineRespectsALifetimeCapBelowTheRoundCap(t *testing.T) {
+	posts := previewFinding("critical", "api/handler.go", 11, "read() result is used before its error is checked.")
+	second := previewFinding("medium", "api/handler.go", 12, "parse() panics on an empty body.")
+	policy := DefaultPolicy()
+	policy.InlineCap, policy.InlinePRCap = 5, 1
+
+	got := PreviewInline([]payload.Finding{posts, second}, previewDiff, policy)
+	if !got[posts.ID].WouldPost || got[second.ID] != (InlinePreview{Reason: PreviewOverInlineCap}) {
+		t.Fatalf("with a lifetime cap of one: critical %+v, medium %+v", got[posts.ID], got[second.ID])
+	}
+}
+
 func TestPreviewInlineFollowsTheHoldGateAndTheInlineSelection(t *testing.T) {
 	posts := previewFinding("critical", "api/handler.go", 11, "read() result is used before its error is checked.")
 	second := previewFinding("medium", "api/handler.go", 12, "parse() panics on an empty body.")

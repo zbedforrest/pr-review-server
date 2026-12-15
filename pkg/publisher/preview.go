@@ -1,6 +1,7 @@
 package publisher
 
 import (
+	"strconv"
 	"strings"
 
 	"pr-review-server/pkg/reviewer/payload"
@@ -28,7 +29,7 @@ type InlinePreview struct {
 // commentable lines from diff, and returns the outcome by finding ID. It
 // calls nothing outside the process.
 func PreviewInline(findings []payload.Finding, diff string, p Policy) map[string]InlinePreview {
-	p = p.withDefaults()
+	p = p.forRound(nil, nil)
 	commentable := CommentableFromDiff(diff)
 	out := make(map[string]InlinePreview, len(findings))
 	kept := make([]payload.Finding, 0, len(findings))
@@ -73,8 +74,8 @@ func CommentableFromDiff(diff string) map[string]map[int]bool {
 			if strings.HasPrefix(line, "@@") {
 				break
 			}
-			if strings.HasPrefix(line, "+++ b/") {
-				path = strings.TrimSuffix(strings.TrimPrefix(line, "+++ b/"), "\t")
+			if rest, ok := strings.CutPrefix(line, "+++ "); ok {
+				path = postImagePath(rest)
 			}
 		}
 		if path != "" {
@@ -82,4 +83,23 @@ func CommentableFromDiff(diff string) map[string]map[int]bool {
 		}
 	}
 	return out
+}
+
+// postImagePath reads the path after "+++ ", undoing git's C-style quoting,
+// or "" for /dev/null.
+func postImagePath(raw string) string {
+	if strings.HasPrefix(raw, `"`) {
+		unquoted, err := strconv.Unquote(strings.TrimSpace(raw))
+		if err != nil {
+			return ""
+		}
+		raw = unquoted
+	} else {
+		raw, _, _ = strings.Cut(raw, "\t")
+	}
+	path, ok := strings.CutPrefix(raw, "b/")
+	if !ok {
+		return ""
+	}
+	return path
 }
