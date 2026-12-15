@@ -269,6 +269,8 @@ type StatusDependency struct {
 	Failures24h    int                  `json:"failures_24h"`
 	FailureRate24h float64              `json:"failure_rate_24h"`
 	TopCodes       []depwatch.CodeCount `json:"top_codes"`
+	// Alerting is true while the dependency meets its own alert rule.
+	Alerting bool `json:"alerting"`
 }
 
 // finderShortfall is the poller's shortfall window, or nil without a poller
@@ -317,8 +319,10 @@ func (s *Server) dependencyStatus(now time.Time) []StatusDependency {
 			d.Calls24h, d.Failures24h, d.FailureRate24h, d.TopCodes = hour.Calls, hour.Failures, hour.FailureRate, hour.TopCodes
 		}
 	}
+	alerting := depwatch.Default().Alerting()
 	out := make([]StatusDependency, 0, len(byDep))
 	for _, d := range byDep {
+		d.Alerting = alerting[d.Dependency]
 		out = append(out, *d)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Dependency < out[j].Dependency })

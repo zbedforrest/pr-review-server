@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"pr-review-server/pkg/depwatch"
+	"pr-review-server/pkg/depwatch/depwatchtest"
 )
 
 func healthyMetrics() Metrics {
@@ -513,7 +514,29 @@ func TestEvaluateStageAttemptFailuresIgnoresOurOwnCancellations(t *testing.T) {
 	}
 }
 
+func TestDependencyHealthUsesTheEffectiveRulePerDependency(t *testing.T) {
+	deps := []depwatch.Stats{
+		{Dependency: depwatch.OpenRouterFinder, Calls: 400, Failures: 120, FailureRate: 0.3},
+		{Dependency: depwatch.Jev, Calls: 10, Failures: 2, FailureRate: 0.2},
+	}
+	if status, _ := dependencyHealth(deps); status != StatusOK {
+		t.Fatalf("status = %s with the watcher disabled", status)
+	}
+	depwatchtest.InstallRules(t, map[string]depwatch.Rule{depwatch.OpenRouterFinder: {}})
+	if status, _ := dependencyHealth(deps); status != StatusOK {
+		t.Fatalf("status = %s with the failing dependency silenced", status)
+	}
+	depwatchtest.InstallRules(t, map[string]depwatch.Rule{
+		depwatch.OpenRouterFinder: {},
+		depwatch.Jev:              {Rate: 0.15, Window: time.Hour, MinCalls: 5, Cooldown: time.Hour},
+	})
+	if status, _ := dependencyHealth(deps); status != StatusWarn {
+		t.Fatalf("status = %s, want a warning from the stricter jev rule", status)
+	}
+}
+
 func TestEvaluateDependenciesSectionAndSlackSummary(t *testing.T) {
+	depwatchtest.Install(t)
 	m := healthyMetrics()
 	m.Dependencies = []depwatch.Stats{
 		{Dependency: depwatch.GitHubREST, Calls: 2000, Failures: 10, FailureRate: 0.005, TopCodes: []depwatch.CodeCount{{Code: depwatch.CodeHTTP5xx, Count: 10}}},

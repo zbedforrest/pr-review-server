@@ -271,7 +271,9 @@ func TestHandleStatus_OmitsNextPollWhenPollingDisabled(t *testing.T) {
 func TestHandleStatus_ListsDependenciesFromMemoryAndTheRollupTable(t *testing.T) {
 	server, database := newTestServer(t, "status-user")
 	defer database.Close()
-	w := depwatchtest.Install(t)
+	w := depwatchtest.InstallRules(t, map[string]depwatch.Rule{
+		depwatch.Jev: {Rate: 0.5, Window: 30 * time.Minute, MinCalls: 1, Cooldown: time.Hour},
+	})
 	now := time.Now().UTC()
 	require.NoError(t, database.AddDependencyCalls([]depwatch.Rollup{
 		{Hour: now.Add(-5 * time.Hour), Dependency: depwatch.OpenRouterFinder, Calls: 80},
@@ -296,7 +298,7 @@ func TestHandleStatus_ListsDependenciesFromMemoryAndTheRollupTable(t *testing.T)
 	require.Equal(t, []StatusDependency{
 		{Dependency: depwatch.GCS, Calls24h: 12, TopCodes: []depwatch.CodeCount{}},
 		{Dependency: depwatch.Jev, Calls1h: 1, Failures1h: 1, FailureRate1h: 1, Calls24h: 1, Failures24h: 1, FailureRate24h: 1,
-			TopCodes: []depwatch.CodeCount{{Code: depwatch.CodeHTTP429, Count: 1}}},
+			TopCodes: []depwatch.CodeCount{{Code: depwatch.CodeHTTP429, Count: 1}}, Alerting: true},
 		{Dependency: depwatch.OpenRouterFinder, Calls1h: 10, Failures1h: 1, FailureRate1h: 0.1, Calls24h: 100, Failures24h: 20, FailureRate24h: 0.2,
 			TopCodes: []depwatch.CodeCount{{Code: "deadline_exceeded", Count: 15}, {Code: "agent_failed", Count: 5}}},
 	}, payload.Dependencies, "a dependency last called 30 hours ago is left out")

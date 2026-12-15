@@ -13,8 +13,14 @@ import (
 // Tests that call it must not run in parallel.
 func Install(t testing.TB) *depwatch.Watcher {
 	t.Helper()
+	return InstallRules(t, nil)
+}
+
+// InstallRules is Install with per-dependency rule overrides.
+func InstallRules(t testing.TB, rules map[string]depwatch.Rule) *depwatch.Watcher {
+	t.Helper()
 	previous := depwatch.Default()
-	w := depwatch.New(nil, nil, map[string]depwatch.Rule{})
+	w := depwatch.New(nil, nil, rules)
 	depwatch.SetDefault(w)
 	t.Cleanup(func() { depwatch.SetDefault(previous) })
 	return w

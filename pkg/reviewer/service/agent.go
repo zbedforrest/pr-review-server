@@ -1404,10 +1404,7 @@ func cloneForAgent(ctx context.Context, cloneRoot, dir, owner, repo, defaultBran
 		release()
 		return noopCleanup, err
 	}
-	fetchStarted := time.Now()
-	err = fetchAgentRefs(ctx, owner+"/"+repo, cacheDir, defaultBranch, prNumber, commitSHA, token, logPrefix)
-	recordCheckout(ctx, "fetch", fetchStarted, err)
-	if err != nil {
+	if err := fetchAgentRefs(ctx, owner+"/"+repo, cacheDir, defaultBranch, prNumber, commitSHA, token, logPrefix); err != nil {
 		release()
 		return noopCleanup, err
 	}
@@ -1425,6 +1422,15 @@ func cloneForAgent(ctx context.Context, cloneRoot, dir, owner, repo, defaultBran
 	log.Printf("%s git worktree add DONE in %s", logPrefix, time.Since(t2))
 
 	return removeWorktree(cloneRoot, cacheDir, absDir, logPrefix, release), nil
+}
+
+// runGitRemote is runGit for a command that talks to the remote, counted
+// under git_clone as op.
+func runGitRemote(ctx context.Context, op, cwd string, args ...string) (string, error) {
+	started := time.Now()
+	out, err := runGit(ctx, cwd, args...)
+	recordCheckout(ctx, op, started, err)
+	return out, err
 }
 
 // recordCheckout counts one git clone or fetch under git_clone. A checkout our own cancel stopped is not a call.
@@ -1507,8 +1513,7 @@ func ensureAgentCache(ctx context.Context, cloneRoot, owner, repo, defaultBranch
 			cloneArgs = append(cloneArgs, "--branch", defaultBranch)
 		}
 		cloneArgs = append(cloneArgs, cloneURL, cacheDir)
-		out, err := runGit(ctx, "", cloneArgs...)
-		recordCheckout(ctx, "clone", t0, err)
+		out, err := runGitRemote(ctx, "clone", "", cloneArgs...)
 		if err != nil {
 			// Remove the partial directory so a future run won't see a half-clone
 			// as a cache hit and try to fetch into a corrupt repo. Diagnostics
@@ -1531,7 +1536,7 @@ func ensureAgentCache(ctx context.Context, cloneRoot, owner, repo, defaultBranch
 		t := time.Now()
 		unshallowArgs := authHeaderArgs(token)
 		unshallowArgs = append(unshallowArgs, "fetch", "--quiet", "--unshallow", "origin")
-		if out, err := runGit(ctx, cacheDir, unshallowArgs...); err != nil {
+		if out, err := runGitRemote(ctx, "unshallow", cacheDir, unshallowArgs...); err != nil {
 			log.Printf("%s WARN: unshallow failed after %s: %v (%s)", logPrefix, time.Since(t), err, redactToken(out, token))
 		} else {
 			log.Printf("%s cache unshallow DONE in %s", logPrefix, time.Since(t))
@@ -1568,7 +1573,7 @@ func fetchHeadAndBase(ctx context.Context, cacheKey, cacheDir, defaultBranch str
 	t1 := time.Now()
 	fetchArgs := authHeaderArgs(token)
 	fetchArgs = append(fetchArgs, "fetch", "--quiet", "origin", fetchSpec)
-	if out, err := runGit(ctx, cacheDir, fetchArgs...); err != nil {
+	if out, err := runGitRemote(ctx, "fetch_head", cacheDir, fetchArgs...); err != nil {
 		if !headByCommit || !strings.Contains(out, "couldn't find remote ref") {
 			return fmt.Errorf("git fetch pr (cache): %w (%s)", err, redactToken(out, token))
 		}
@@ -1589,7 +1594,7 @@ func fetchHeadAndBase(ctx context.Context, cacheKey, cacheDir, defaultBranch str
 		baseArgs := authHeaderArgs(token)
 		baseArgs = append(baseArgs, "fetch", "--quiet", "origin",
 			fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", defaultBranch, defaultBranch))
-		if out, err := runGit(ctx, cacheDir, baseArgs...); err != nil {
+		if out, err := runGitRemote(ctx, "fetch_base", cacheDir, baseArgs...); err != nil {
 			log.Printf("%s WARN: base-branch fetch (%s): %v (%s); deterministic layer may find no diff base",
 				logPrefix, defaultBranch, err, redactToken(out, token))
 		}
@@ -1647,7 +1652,7 @@ func ensureHeadCommit(ctx context.Context, cacheKey, cacheDir string, prNumber i
 		locked(func() {
 			shaArgs := authHeaderArgs(token)
 			shaArgs = append(shaArgs, "fetch", "--quiet", "origin", commitSHA)
-			if out, err := runGit(ctx, cacheDir, shaArgs...); err != nil {
+			if out, err := runGitRemote(ctx, "fetch_commit", cacheDir, shaArgs...); err != nil {
 				log.Printf("%s fetch %s by name: %v (%s)", logPrefix, shortSHA(commitSHA), err, redactToken(out, token))
 			} else if hasCommit(ctx, cacheDir, commitSHA) {
 				// The cache's PR ref follows the reviewed commit, as it
@@ -1672,7 +1677,7 @@ func ensureHeadCommit(ctx context.Context, cacheKey, cacheDir string, prNumber i
 		locked(func() {
 			refArgs := authHeaderArgs(token)
 			refArgs = append(refArgs, "fetch", "--quiet", "origin", fetchSpec)
-			if out, err := runGit(ctx, cacheDir, refArgs...); err != nil {
+			if out, err := runGitRemote(ctx, "fetch_head", cacheDir, refArgs...); err != nil {
 				log.Printf("%s refetch %s: %v (%s)", logPrefix, fetchSpec, err, redactToken(out, token))
 			}
 		})

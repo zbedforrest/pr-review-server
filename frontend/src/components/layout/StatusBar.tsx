@@ -95,7 +95,7 @@ export function StatusBar({
 
   const { counts, rate_limit, reviewer_running } = status;
   const dependencies = status.dependencies ?? [];
-  const failing = dependencies.filter((d) => d.calls_1h >= 20 && d.failure_rate_1h >= 0.25).length;
+  const failing = dependencies.filter((d) => d.alerting).length;
   const formatRate = (rate: number) => `${(rate * 100).toFixed(1)}%`;
   const uptimeSeconds = derivedTimes?.uptimeSeconds ?? status.uptime_seconds;
   const nextPollSeconds = derivedTimes?.nextPollSeconds ?? status.seconds_until_next_poll;

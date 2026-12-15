@@ -96,11 +96,10 @@ func (c *Client) archiveExisting(ctx context.Context, filename string) {
 	src := c.bucket.Object(filename)
 	started := time.Now()
 	attrs, err := src.Attrs(ctx)
+	recordCall("archive_attrs", started, err)
 	if errors.Is(err, storage.ErrObjectNotExist) {
-		recordCall("archive_attrs", started, nil)
 		return // first write, nothing to preserve
 	}
-	recordCall("archive_attrs", started, err)
 	if err != nil {
 		log.Printf("[GCS] WARN: archive check for %s failed: %v", filename, err)
 		return
@@ -116,19 +115,18 @@ func (c *Client) archiveExisting(ctx context.Context, filename string) {
 	log.Printf("[GCS] Archived overwritten object: gs://%s/%s", c.bucketName, archiveName)
 }
 
-// recordCall counts one request under the gcs dependency. A cancelled
-// request is not counted.
+// recordCall counts one request under the gcs dependency. A missing object
+// is an answer and a cancelled request is not counted.
 func recordCall(op string, started time.Time, err error) {
-	if err == nil {
+	if err == nil || errors.Is(err, storage.ErrObjectNotExist) {
 		depwatch.Record(depwatch.GCS, op, true, "", time.Since(started))
 		return
 	}
 	var apiErr *googleapi.Error
-	if errors.As(err, &apiErr) {
-		if _, code := depwatch.HTTPCode(apiErr.Code); code != "" {
-			depwatch.Record(depwatch.GCS, op, false, code, time.Since(started))
-			return
-		}
+	if errors.As(err, &apiErr) && apiErr.Code != 0 {
+		ok, code := depwatch.HTTPCode(apiErr.Code)
+		depwatch.Record(depwatch.GCS, op, ok, code, time.Since(started))
+		return
 	}
 	if code, counted := depwatch.ErrCode(err); counted {
 		depwatch.Record(depwatch.GCS, op, false, code, time.Since(started))
@@ -214,8 +212,10 @@ func (c *Client) ReviewExists(ctx context.Context, owner, repo string, prNumber 
 	filename := ReviewFileName(owner, repo, prNumber, commitSHA)
 
 	obj := c.bucket.Object(filename)
+	started := time.Now()
 	_, err := obj.Attrs(ctx)
-	if err == storage.ErrObjectNotExist {
+	recordCall("exists", started, err)
+	if errors.Is(err, storage.ErrObjectNotExist) {
 		return false, nil
 	}
 	if err != nil {
@@ -238,13 +238,16 @@ func (c *Client) ListReviewsForPR(ctx context.Context, owner, repo string, prNum
 	prefix := fmt.Sprintf("%s_%s_%d_", owner, repo, prNumber)
 
 	var reviews []ReviewInfo
+	started := time.Now()
 	it := c.bucket.Objects(ctx, &storage.Query{Prefix: prefix})
 	for {
 		attrs, err := it.Next()
 		if err == iterator.Done {
+			recordCall("list", started, nil)
 			break
 		}
 		if err != nil {
+			recordCall("list", started, err)
 			return nil, fmt.Errorf("failed to list objects: %w", err)
 		}
 
@@ -305,8 +308,12 @@ type ReviewInfo struct {
 // GetReviewContent downloads and returns the content of a review file
 func (c *Client) GetReviewContent(ctx context.Context, filename string) ([]byte, error) {
 	obj := c.bucket.Object(filename)
+	started := time.Now()
 	reader, err := obj.NewReader(ctx)
-	if err == storage.ErrObjectNotExist {
+	if err != nil {
+		recordCall("read", started, err)
+	}
+	if errors.Is(err, storage.ErrObjectNotExist) {
 		return nil, fmt.Errorf("review not found: %s", filename)
 	}
 	if err != nil {
@@ -315,6 +322,7 @@ func (c *Client) GetReviewContent(ctx context.Context, filename string) ([]byte,
 	defer reader.Close()
 
 	content, err := io.ReadAll(reader)
+	recordCall("read", started, err)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read review content: %w", err)
 	}

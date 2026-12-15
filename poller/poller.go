@@ -1450,6 +1450,7 @@ func (p *Poller) monitorReviewerProcesses(ctx context.Context, ticker *time.Tick
 		case <-ticker.C:
 			now := time.Now().UTC()
 			p.renewTrackedQueueLeases(now)
+			p.shortfallTracker().tick()
 			if p.isLeader() {
 				if abandoned, err := p.db.AbandonExpiredReviewRuns(now, ReviewLeaseCompletionGrace, ReviewQueueAbandonAfter); err != nil {
 					log.Printf("[MONITOR] WARNING: failed to abandon expired review runs: %v", err)

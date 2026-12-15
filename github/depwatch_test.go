@@ -49,20 +49,23 @@ func TestWatchedClientCountsRequestsByKindAndStatus(t *testing.T) {
 	do(ctx, http.MethodPost, "/graphql?case=down")
 	do(ctx, http.MethodPost, "/repos/acme/example/pulls/1/reviews")
 	do(ctx, http.MethodPatch, "/repos/acme/example/issues/comments/9?case=secondary")
+	do(ctx, http.MethodPost, "/repos/acme/example/pulls/8/reviews?case=missing")
+	do(ctx, http.MethodPost, "/graphql?case=missing")
+	do(ctx, http.MethodPost, "/app/installations/8/access_tokens?case=missing")
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	do(cancelled, http.MethodGet, "/repos/acme/example/pulls/6")
 	srv.Close()
 	do(ctx, http.MethodGet, "/repos/acme/example/pulls/7")
 
-	if s := depwatchtest.Stats(w, depwatch.GitHubREST); s.Calls != 7 || s.Failures != 4 ||
-		depwatchtest.Codes(w, depwatch.GitHubREST) != "http_403 1, http_5xx 1, network 1" {
+	if s := depwatchtest.Stats(w, depwatch.GitHubREST); s.Calls != 8 || s.Failures != 5 ||
+		depwatchtest.Codes(w, depwatch.GitHubREST) != "http_403 1, http_4xx 1, http_5xx 1" {
 		t.Fatalf("rest = %+v", s)
 	}
-	if s := depwatchtest.Stats(w, depwatch.GitHubGraphQL); s.Calls != 2 || s.Failures != 1 {
+	if s := depwatchtest.Stats(w, depwatch.GitHubGraphQL); s.Calls != 3 || s.Failures != 2 {
 		t.Fatalf("graphql = %+v", s)
 	}
-	if s := depwatchtest.Stats(w, depwatch.GitHubPublish); s.Calls != 2 || s.Failures != 1 || depwatchtest.Codes(w, depwatch.GitHubPublish) != "http_429 1" {
+	if s := depwatchtest.Stats(w, depwatch.GitHubPublish); s.Calls != 3 || s.Failures != 2 || depwatchtest.Codes(w, depwatch.GitHubPublish) != "http_429 1, http_4xx 1" {
 		t.Fatalf("publish = %+v", s)
 	}
 }

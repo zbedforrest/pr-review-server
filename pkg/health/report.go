@@ -460,7 +460,7 @@ func dependencyHealth(deps []depwatch.Stats) (Status, string) {
 		if len(d.TopCodes) > 0 {
 			part += " (" + depwatch.FormatCodes(d.TopCodes) + ")"
 		}
-		if d.Calls >= depwatch.DefaultRule.MinCalls && d.FailureRate >= depwatch.DefaultRule.Rate {
+		if rule, on := depwatch.Default().Rule(d.Dependency); on && d.Calls >= rule.MinCalls && d.FailureRate >= rule.Rate {
 			status = StatusWarn
 		}
 		parts = append(parts, part)

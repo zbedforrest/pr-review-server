@@ -43,6 +43,8 @@ export interface DependencyStatus {
   calls_24h: number;
   failure_rate_24h: number;
   top_codes: { code: string; count: number }[];
+  /** True while the dependency meets its own alert rule on the server. */
+  alerting?: boolean;
 }
 
 export interface ServerStatus {

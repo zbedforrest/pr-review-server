@@ -54,6 +54,7 @@ type finderShortfallTracker struct {
 	now        func() time.Time
 	send       func(text string)
 	samples    []shortfallSample
+	model      string
 	fired      bool
 	lastAlert  time.Time
 	belowSince time.Time
@@ -95,10 +96,22 @@ func (t *finderShortfallTracker) observe(report EnsembleReport, quorum int, mode
 	now := t.now()
 	sample.at = now
 	t.samples = append(t.samples, sample)
-	text := ""
-	if t.share > 0 {
-		text = t.evaluateLocked(now, model)
+	t.model = model
+	text := t.evaluateLocked(now)
+	t.mu.Unlock()
+	if text != "" && t.send != nil {
+		t.send(text)
 	}
+}
+
+// tick evaluates the window without a new review, so the window is pruned
+// and the recovery message goes out when Lite reviews have stopped.
+func (t *finderShortfallTracker) tick() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	text := t.evaluateLocked(t.now())
 	t.mu.Unlock()
 	if text != "" && t.send != nil {
 		t.send(text)
@@ -151,8 +164,11 @@ func (t *finderShortfallTracker) stats() FinderShortfallStats {
 	return t.statsLocked(t.now())
 }
 
-func (t *finderShortfallTracker) evaluateLocked(now time.Time, model string) string {
+func (t *finderShortfallTracker) evaluateLocked(now time.Time) string {
 	st := t.statsLocked(now)
+	if t.share <= 0 {
+		return ""
+	}
 	shortShare := st.ShortByFailureShare
 	counts := fmt.Sprintf("%.0f%% ended under the finder quorum after a finder failed (%d of %d in the last %s, threshold %.0f%%)",
 		shortShare*100, st.ShortByFailure, st.Reviews, t.window, t.share*100)
@@ -165,8 +181,8 @@ func (t *finderShortfallTracker) evaluateLocked(now time.Time, model string) str
 		text := fmt.Sprintf(":rotating_light: PRism Lite reviews are running short of finders: %s\n*Failed finders by error code:* %s\n*For information:* %.0f%% ended under the quorum by the straggler cutoff alone (%d), %.0f%% used the fallback agent (%d)",
 			counts, depwatch.FormatCodes(depwatch.TopCodes(st.FailedFinders, len(st.FailedFinders))),
 			st.ShortByCutoffShare*100, st.ShortByCutoff, st.FallbackShare*100, st.Fallback)
-		if model != "" {
-			text += "\n*Finder model:* " + model
+		if t.model != "" {
+			text += "\n*Finder model:* " + t.model
 		}
 		return text
 	}

@@ -196,3 +196,38 @@ func TestShortfallTrackerReadsItsConfig(t *testing.T) {
 		t.Fatalf("defaults = %+v", unset)
 	}
 }
+
+func TestFinderShortfallTickRecoversWithoutANewReview(t *testing.T) {
+	h := newShortfallHarness(0.12, 10)
+	h.observe(10, shortReview("agent_failed", "agent_failed"))
+	if len(h.sent) != 1 {
+		t.Fatalf("alerts = %v", h.sent)
+	}
+	h.at = h.at.Add(3*time.Hour + time.Minute)
+	h.t.tick()
+	if len(h.sent) != 1 || len(h.t.samples) != 0 {
+		t.Fatalf("sent = %v with %d samples left", h.sent, len(h.t.samples))
+	}
+	h.at = h.at.Add(3 * time.Hour)
+	h.t.tick()
+	if len(h.sent) != 2 || !strings.Contains(h.sent[1], "recovered") {
+		t.Fatalf("no recovery from the tick: %v", h.sent)
+	}
+	var none *finderShortfallTracker
+	none.tick()
+}
+
+func TestFinderShortfallPrunesTheWindowWithTheAlertDisabled(t *testing.T) {
+	h := newShortfallHarness(0, 10)
+	h.observe(10, shortReview("agent_failed", "agent_failed"))
+	h.at = h.at.Add(4 * time.Hour)
+	h.observe(1, fullReview())
+	if len(h.t.samples) != 1 || len(h.sent) != 0 {
+		t.Fatalf("%d samples kept, sent = %v", len(h.t.samples), h.sent)
+	}
+	h.at = h.at.Add(4 * time.Hour)
+	h.t.tick()
+	if len(h.t.samples) != 0 {
+		t.Fatalf("the tick kept %d samples", len(h.t.samples))
+	}
+}

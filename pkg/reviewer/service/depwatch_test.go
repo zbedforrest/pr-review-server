@@ -128,3 +128,18 @@ func TestRecordCheckoutSplitsTimeoutFromFailure(t *testing.T) {
 		t.Fatalf("git_clone = %+v", s)
 	}
 }
+
+func TestEachGitFetchIsCountedAndASwallowedBaseFetchFailureIsAFailure(t *testing.T) {
+	w := depwatchtest.Install(t)
+	bare, sha := setupLocalBareRepo(t)
+	cloneRoot := t.TempDir()
+	seedAgentCache(t, cloneRoot, "acme", "example", bare)
+	cleanup, err := cloneForAgent(context.Background(), cloneRoot, t.TempDir()+"/wt", "acme", "example", "no-such-branch", 1, sha, "", nil)
+	if err != nil {
+		t.Fatalf("a failed base fetch stopped the checkout: %v", err)
+	}
+	defer func() { _ = cleanup() }()
+	if s := depwatchtest.Stats(w, depwatch.GitClone); s.Calls != 2 || s.Failures != 1 || depwatchtest.Codes(w, depwatch.GitClone) != "failed 1" {
+		t.Fatalf("git_clone = %+v, want the head fetch ok and the base fetch failed", s)
+	}
+}

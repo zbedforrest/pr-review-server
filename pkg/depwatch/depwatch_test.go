@@ -333,3 +333,32 @@ func TestSummariseFoldsRollupsPerDependency(t *testing.T) {
 		t.Fatalf("jev = %+v", jev)
 	}
 }
+
+func TestAlertingAndRuleFollowTheEffectiveRules(t *testing.T) {
+	strict := Rule{Rate: 0.1, Window: 10 * time.Minute, MinCalls: 2, Cooldown: time.Hour}
+	w, c, _ := newTestWatcher(map[string]Rule{Jev: strict, GCS: {}}, nil)
+	record(w, Jev, 1, 1, CodeHTTP5xx)
+	record(w, GCS, 0, 50, CodeHTTP5xx)
+	record(w, Gemini, 10, 9, CodeHTTP5xx)
+	if got := w.Alerting(); len(got) != 1 || !got[Jev] {
+		t.Fatalf("Alerting = %v, want only jev: gcs is silenced and gemini is under the default minimum", got)
+	}
+	record(w, Gemini, 0, 1, CodeHTTP5xx)
+	c.advance(11 * time.Minute)
+	if got := w.Alerting(); len(got) != 1 || !got[Gemini] {
+		t.Fatalf("Alerting = %v, want only gemini once the jev window passed", got)
+	}
+	if r, on := w.Rule(Jev); !on || r != strict {
+		t.Fatalf("Rule(jev) = %+v %t", r, on)
+	}
+	if r, on := w.Rule(Gemini); !on || r != DefaultRule {
+		t.Fatalf("Rule(gemini) = %+v %t", r, on)
+	}
+	if _, on := w.Rule(GCS); on {
+		t.Fatal("a silenced dependency can alert")
+	}
+	var off *Watcher
+	if _, on := off.Rule(Jev); on || off.Alerting() != nil {
+		t.Fatal("a disabled watcher can alert")
+	}
+}

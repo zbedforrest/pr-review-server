@@ -311,6 +311,37 @@ func (w *Watcher) rule(dep string) Rule {
 	return DefaultRule
 }
 
+// Rule returns the rule dep is held to. The second result is false when
+// nothing can alert on dep: the watcher is off or the rule is silenced.
+func (w *Watcher) Rule(dep string) (Rule, bool) {
+	if w == nil {
+		return Rule{}, false
+	}
+	r := w.rule(dep)
+	return r, r.Rate > 0
+}
+
+// Alerting names the dependencies that meet their own rule right now.
+func (w *Watcher) Alerting() map[string]bool {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	now := w.now()
+	out := map[string]bool{}
+	for dep := range w.series {
+		rule, on := w.Rule(dep)
+		if !on {
+			continue
+		}
+		if s := w.statsLocked(dep, rule.Window, now); s.Calls >= rule.MinCalls && s.FailureRate >= rule.Rate {
+			out[dep] = true
+		}
+	}
+	return out
+}
+
 // evaluateLocked returns the alert or recovery text the dependency owes now,
 // or "" when it owes none.
 func (w *Watcher) evaluateLocked(dep string, now time.Time) string {
