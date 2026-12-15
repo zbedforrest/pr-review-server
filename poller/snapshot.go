@@ -17,7 +17,6 @@ func (p *Poller) snapshotInputs(ctx context.Context, job ReviewJob) (*service.Sn
 	if err != nil {
 		return nil, fmt.Errorf("snapshot: get GitHub token: %w", err)
 	}
-	effective := job.Config.Effective
 	return service.LoadSnapshotInputs(ctx, p.cfg.AgentCloneRootDir, job.PR.Owner, job.PR.Repo, job.PR.Number, token,
-		*job.Snapshot, effective.FirstPass.Enabled, effective.Agent.Enabled)
+		*job.Snapshot, job.Config.Effective.FirstPass.Enabled)
 }

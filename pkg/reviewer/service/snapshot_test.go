@@ -67,7 +67,7 @@ func TestLoadSnapshotInputs_ReadsThePastHeadAgainstTheGivenBase(t *testing.T) {
 	cloneRoot := t.TempDir()
 	snap := Snapshot{HeadSHA: r.headSHA, BaseSHA: r.baseSHA, BaseRef: "main", Title: "then", Body: "body then"}
 
-	inputs, err := LoadSnapshotInputs(context.Background(), cloneRoot, "acme", "example", 1, "", snap, true, true)
+	inputs, err := LoadSnapshotInputs(context.Background(), cloneRoot, "acme", "example", 1, "", snap, true)
 	if err != nil {
 		t.Fatalf("LoadSnapshotInputs: %v", err)
 	}
@@ -158,5 +158,51 @@ func TestFetchPRInputs_SnapshotReadsNothingFromGitHub(t *testing.T) {
 	}
 	if data.FileContext != "snapshot context" || len(data.ExistingComments) != 0 || data.PR.Head.SHA != snapshot.HeadSHA {
 		t.Fatalf("data = %+v, want the snapshot context, its head and no review comments", data)
+	}
+}
+
+func TestDropSnapshotClone_RemovesTheCloneOnceNothingUsesIt(t *testing.T) {
+	r := setupSnapshotRepo(t)
+	pinnedCloneURL(t, r.url)
+	cloneRoot := t.TempDir()
+	snap := Snapshot{HeadSHA: r.headSHA, BaseSHA: r.baseSHA, BaseRef: "main", Title: "then"}
+	cache, err := pinnedCacheFor(cloneRoot, "acme", "example", 1, snap.Pin().CacheTag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exists := func() bool {
+		_, err := os.Stat(cache.dir)
+		return err == nil
+	}
+
+	if _, err := LoadSnapshotInputs(context.Background(), cloneRoot, "acme", "example", 1, "", snap, false); err != nil {
+		t.Fatalf("LoadSnapshotInputs: %v", err)
+	}
+	if !exists() {
+		t.Fatal("the clone must stay for the agent stage")
+	}
+	release := acquireCacheUse(cache.key)
+	DropSnapshotClone(cloneRoot, "acme", "example", 1, snap)
+	if !exists() {
+		t.Fatal("a clone in use must not be removed")
+	}
+	release()
+	DropSnapshotClone(cloneRoot, "acme", "example", 1, snap)
+	if exists() {
+		t.Fatal("the clone must be removed once the run ends")
+	}
+
+	unfetchable := snap
+	unfetchable.BaseSHA = strings.Repeat("e", 40)
+	failed, err := pinnedCacheFor(cloneRoot, "acme", "example", 1, unfetchable.Pin().CacheTag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSnapshotInputs(context.Background(), cloneRoot, "acme", "example", 1, "", unfetchable, false); err == nil {
+		t.Fatal("a base the remote does not have must fail")
+	}
+	DropSnapshotClone(cloneRoot, "acme", "example", 1, unfetchable)
+	if _, err := os.Stat(failed.dir); err == nil {
+		t.Fatal("a failed load must leave no clone behind")
 	}
 }

@@ -31,10 +31,11 @@ const (
 	reviewRunsPath         = "/api/v1/review-runs"
 	reviewRunsPathPrefix   = reviewRunsPath + "/"
 	reviewCapabilitiesPath = "/api/v1/review-capabilities"
+	maxReviewRunBodyBytes  = 64 << 10
 	// Room for a snapshot's PR body, which GitHub caps at 65536 characters.
-	maxReviewRunBodyBytes  = 256 << 10
-	maxIdempotencyKeyBytes = 200
-	reviewRunRetryAfter    = "10"
+	maxSnapshotRunBodyBytes = 256 << 10
+	maxIdempotencyKeyBytes  = 200
+	reviewRunRetryAfter     = "10"
 	// Attempt error summaries are diagnostic text assembled from the provider
 	// stream and subprocess stderr; the clamp keeps a pathological blob from
 	// bloating every stage-attempt entry in a review-run response.
@@ -321,7 +322,11 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var request createReviewRunRequest
-	r.Body = http.MaxBytesReader(w, r.Body, maxReviewRunBodyBytes)
+	bodyLimit := int64(maxReviewRunBodyBytes)
+	if s.cfg.BenchSnapshotTargets {
+		bodyLimit = maxSnapshotRunBodyBytes
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil {

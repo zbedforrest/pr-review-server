@@ -281,6 +281,10 @@ type Finding struct {
 	MergeBasis string               `json:"merge_basis,omitempty"`
 	// Verification is the repo-evidence verifier's decision, when it ran.
 	Verification *types.Verification `json:"verification,omitempty"`
+	// WouldPost is set on a snapshot run: whether a first publish round would
+	// post the finding as an inline comment. WouldPostReason says why not.
+	WouldPost       *bool  `json:"would_post,omitempty"`
+	WouldPostReason string `json:"would_post_reason,omitempty"`
 	// Display is the rewrite the inline comment shows, when one ran.
 	Display *types.Display `json:"display,omitempty"`
 	// Summary is the structured SUMMARY the agent emitted (SUMMARY entries only).

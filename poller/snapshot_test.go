@@ -2,12 +2,20 @@ package poller
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"pr-review-server/db"
 	"pr-review-server/github"
+	"pr-review-server/pkg/publisher"
+	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/service"
+	"pr-review-server/pkg/reviewer/types"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -111,4 +119,49 @@ func TestCleanupAndDetectOutdated_LeavesARunningSnapshotReviewAlone(t *testing.T
 	_, outdated, err = p.cleanupAndDetectOutdated(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, 1, outdated, "once the snapshot run ends the row follows the live head again")
+}
+
+func TestRunReviewJob_DropsTheSnapshotCloneWhenTheRunFailsBeforeTheAgentStage(t *testing.T) {
+	database := NewMockDatabase()
+	generator := NewMockReviewGenerator()
+	p := newTestPollerFull(NewMockGitHubClient(), database, NewMockReviewStorage(), generator)
+	p.cfg.AgentCloneRootDir = t.TempDir()
+	job := snapshotReviewJob(t, "run-26000000000000000000000000000107")
+	generator.Results[fmt.Sprintf("%s/%s/%d", job.PR.Owner, job.PR.Repo, job.PR.Number)] = struct {
+		Result *ReviewResult
+		Err    error
+	}{Err: errors.New("first pass failed")}
+	clone := filepath.Join(p.cfg.AgentCloneRootDir, ".cache",
+		fmt.Sprintf("%s__%s__pr%d__pinned__%s", job.PR.Owner, job.PR.Repo, job.PR.Number, job.Snapshot.Pin().CacheTag))
+	require.NoError(t, os.MkdirAll(filepath.Join(clone, ".git"), 0o755))
+
+	require.NoError(t, p.generateReviewJobs(context.Background(), []ReviewJob{job}))
+
+	run, err := database.GetReviewRun(job.RunID)
+	require.NoError(t, err)
+	require.NotNil(t, run)
+	assert.Equal(t, db.ReviewRunStatusFailed, run.Status)
+	assert.NoDirExists(t, clone)
+}
+
+func TestBuildReviewSidecar_StampsWouldPostOnlyWithAPreviewPolicy(t *testing.T) {
+	comments := []types.LineComment{{FilePath: "api/handler.go", LineNumber: 11, CommentBody: "The cache map is never bounded.", Importance: "LOW"}}
+	diff := "diff --git a/api/handler.go b/api/handler.go\n--- a/api/handler.go\n+++ b/api/handler.go\n@@ -10,2 +10,3 @@\n a\n+b\n c\n"
+
+	plain, err := buildReviewSidecar("acme", "example", 1, strings.Repeat("a", 40), &ReviewResult{Comments: comments, Diff: diff})
+	require.NoError(t, err)
+	assert.NotContains(t, string(plain), "would_post")
+
+	policy := publisher.DefaultPolicy()
+	body, err := buildReviewSidecar("acme", "example", 1, strings.Repeat("a", 40), &ReviewResult{Comments: comments, Diff: diff, InlinePreviewPolicy: &policy})
+	require.NoError(t, err)
+	var got payload.Payload
+	require.NoError(t, json.Unmarshal(body, &got))
+	require.Len(t, got.Findings, 1)
+	require.NotNil(t, got.Findings[0].WouldPost)
+	want := publisher.PreviewInline(got.Findings, diff, policy)[got.Findings[0].ID]
+	assert.Equal(t, want.WouldPost, *got.Findings[0].WouldPost)
+	assert.False(t, *got.Findings[0].WouldPost)
+	assert.Equal(t, want.Reason, got.Findings[0].WouldPostReason)
+	assert.NotEmpty(t, got.Findings[0].WouldPostReason)
 }

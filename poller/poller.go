@@ -2469,6 +2469,13 @@ func buildReviewSidecar(owner, repo string, prNumber int, commitSHA string, rr *
 	// feature is off, keeping legacy sidecars byte-identical.
 	pl.CarriedFindings = rr.Carried
 	pl.Scope = rr.Scope
+	if rr.InlinePreviewPolicy != nil {
+		preview := publisher.PreviewInline(pl.Findings, rr.Diff, *rr.InlinePreviewPolicy)
+		for i := range pl.Findings {
+			decision := preview[pl.Findings[i].ID]
+			pl.Findings[i].WouldPost, pl.Findings[i].WouldPostReason = &decision.WouldPost, decision.Reason
+		}
+	}
 	pl.ReviewRun = rr.ReviewRun
 	body, err := json.Marshal(pl)
 	if err != nil {
@@ -4117,6 +4124,9 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 	execution.Profile = p.describeProfile(job.Config.Effective)
 	execStart := execution.AttemptStartedAt
 	nRequests := job.Config.Effective.FirstPass.Samples
+	if job.Snapshot != nil {
+		defer service.DropSnapshotClone(p.cfg.AgentCloneRootDir, pr.Owner, pr.Repo, pr.Number, *job.Snapshot)
+	}
 
 	// Generate review using mock interface (testing) or real service
 	var err error
@@ -4320,6 +4330,10 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 	runInfo.StageTimings = execution.stageTimings(artifactSaveStartedAt, completedAt)
 	reviewResult.ReviewRun = runInfo
 
+	if job.Snapshot != nil {
+		policy := p.publishPolicy()
+		reviewResult.InlinePreviewPolicy = &policy
+	}
 	sidecarBody, sidecarErr := p.writeImmutableReviewSidecar(prCtx, pr.Owner, pr.Repo, pr.Number, pr.CommitSHA, reviewResult)
 	if sidecarErr != nil {
 		failExecution(sidecarErr, "artifact_save_failed", "artifact_save")

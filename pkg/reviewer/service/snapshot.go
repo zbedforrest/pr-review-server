@@ -48,22 +48,15 @@ const snapshotFileMaxBytes = 1 << 20
 
 // LoadSnapshotInputs fetches the snapshot's head and base by SHA into its
 // pinned clone and reads the three-dot diff from it, plus, with fileContext,
-// the base content of every changed file that existed there. keepCache leaves
-// the clone for the agent stage that follows on a deployment without a cache
-// cap, which would otherwise drop it here.
-func LoadSnapshotInputs(ctx context.Context, cloneRoot, owner, repo string, prNumber int, token string, snap Snapshot, fileContext, keepCache bool) (*SnapshotInputs, error) {
+// the base content of every changed file that existed there. The clone stays
+// for the agent stage, so the caller ends the run with DropSnapshotClone.
+func LoadSnapshotInputs(ctx context.Context, cloneRoot, owner, repo string, prNumber int, token string, snap Snapshot, fileContext bool) (*SnapshotInputs, error) {
 	pin := snap.Pin()
 	cache, err := pinnedCacheFor(cloneRoot, owner, repo, prNumber, pin.CacheTag)
 	if err != nil {
 		return nil, err
 	}
-	release := acquireCacheUse(cache.key)
-	defer func() {
-		release()
-		if !keepCache {
-			dropUncappedPinnedCache(cache)
-		}
-	}()
+	defer acquireCacheUse(cache.key)()
 	if err := ensurePinnedCache(ctx, cache, owner, repo, snap.BaseRef, prNumber, snap.HeadSHA, token, pin); err != nil {
 		return nil, fmt.Errorf("snapshot: %w", err)
 	}
@@ -94,4 +87,15 @@ func LoadSnapshotInputs(ctx context.Context, cloneRoot, owner, repo string, prNu
 	}
 	inputs.FileContext = b.String()
 	return inputs, nil
+}
+
+// DropSnapshotClone removes a snapshot's pinned clone once nothing uses it,
+// on a clone root with no cache cap. With a cap the clone stays for the next
+// run of the same snapshot until evicted.
+func DropSnapshotClone(cloneRoot, owner, repo string, prNumber int, snap Snapshot) {
+	cache, err := pinnedCacheFor(cloneRoot, owner, repo, prNumber, snap.Pin().CacheTag)
+	if err != nil {
+		return
+	}
+	dropUncappedPinnedCache(cache)
 }
