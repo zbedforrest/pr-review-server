@@ -674,6 +674,11 @@ func (p *Poller) sidecarConfidence(pr github.PullRequest, pl *payload.Payload) (
 		}
 		findings = publisher.WithoutDismissed(findings, previous)
 	}
+	return p.backedConfidence(pl, findings), nil
+}
+
+// backedConfidence scores findings by the ones the hold gate lets through.
+func (p *Poller) backedConfidence(pl *payload.Payload, findings []payload.Finding) int {
 	pol := p.publishPolicy()
 	backed := make([]payload.Finding, 0, len(findings))
 	for _, f := range findings {
@@ -681,7 +686,7 @@ func (p *Poller) sidecarConfidence(pr github.PullRequest, pl *payload.Payload) (
 			backed = append(backed, f)
 		}
 	}
-	return publisher.Confidence(backed, pl.RequiredChecks != nil && pl.RequiredChecks.Violated > 0), nil
+	return publisher.Confidence(backed, pl.RequiredChecks != nil && pl.RequiredChecks.Violated > 0)
 }
 
 // storeMergeConfidence writes the score for the completed projection runID

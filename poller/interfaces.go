@@ -117,6 +117,10 @@ type ReviewResult struct {
 	// to the sidecar and mirrored onto the latest PR database row.
 	ReviewRun *payload.ReviewRunInfo
 
+	// InlinePreviewPolicy, when set, has the sidecar say for each finding
+	// whether the publisher would post it inline under this policy.
+	InlinePreviewPolicy *publisher.Policy
+
 	// GateAlerts is every deterministic alert that fed the review (mechanical
 	// gate firings + required-check escalations), pre-merge. It exists solely
 	// for payload.Build's no-swallow assertion: each alert must still be

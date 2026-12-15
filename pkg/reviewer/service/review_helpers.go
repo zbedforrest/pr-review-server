@@ -44,6 +44,9 @@ type ReviewExecutionResult struct {
 
 // fetchPRData fetches all the data needed for a PR review
 func (s *Service) fetchPRData(ctx context.Context, cfg PerformReviewConfig) (*PRData, error) {
+	if cfg.Snapshot != nil {
+		return cfg.Snapshot.prData(), nil
+	}
 	data := &PRData{}
 	prefix := prLogPrefix(cfg.Owner, cfg.RepoName, cfg.PRNumber)
 

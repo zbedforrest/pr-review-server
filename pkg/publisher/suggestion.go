@@ -188,6 +188,33 @@ func anchorInline(f payload.Finding, commentable map[int]bool) (startLine, line 
 	return start, end, true
 }
 
+// How inlineComment sends a finding's suggestion block.
+const (
+	SuggestionNone        = "none"
+	SuggestionCommittable = "committable"
+	SuggestionDemoted     = "demoted"
+)
+
+// inlineComment is the review comment a finding posts as, and how its
+// suggestion block goes out: committable on the comment's line range, demoted
+// to a plain code block when that range is unknown, or none.
+func (r Round) inlineComment(f payload.Finding) (ReviewCommentInput, string) {
+	start, line, placed := anchorInline(f, r.Commentable[f.File])
+	body := renderInline(f, r.sourceTag(f.ID), r.AgentLinkBase, r.BadgeBaseURL, r.SettleFooter, r.LegacyTitles, r.LegacyClamp)
+	suggestion := SuggestionNone
+	if suggestionFenceRe.MatchString(body) {
+		suggestion = SuggestionCommittable
+	}
+	if !placed {
+		demoted := demoteSuggestions(body)
+		if demoted != body {
+			suggestion = SuggestionDemoted
+		}
+		body = demoted
+	}
+	return ReviewCommentInput{Path: f.File, Line: line, StartLine: start, Body: body}, suggestion
+}
+
 // demoteSuggestions turns the suggestion blocks of a rendered comment into
 // plain code blocks (diff blocks when written as diff lines): the code still
 // shows where the suggestion would, but cannot be committed onto the wrong

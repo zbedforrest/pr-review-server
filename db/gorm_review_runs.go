@@ -939,7 +939,8 @@ func reviewRunToModel(run ReviewRun) ReviewRunModel {
 		LeaseHolder: run.LeaseHolder, LeaseExpiresAt: run.LeaseExpiresAt,
 		ExecutionAttempt: run.ExecutionAttempt, IdempotencyScope: run.IdempotencyScope,
 		IdempotencyKeyHash: run.IdempotencyKeyHash, RequestHash: run.RequestHash,
-		CreatedAt: run.CreatedAt, UpdatedAt: run.UpdatedAt,
+		SnapshotBaseSHA: run.SnapshotBaseSHA,
+		CreatedAt:       run.CreatedAt, UpdatedAt: run.UpdatedAt,
 	}
 }
 
@@ -963,7 +964,8 @@ func reviewRunFromModel(model ReviewRunModel) ReviewRun {
 		LeaseHolder: model.LeaseHolder, LeaseExpiresAt: model.LeaseExpiresAt,
 		ExecutionAttempt: model.ExecutionAttempt, IdempotencyScope: model.IdempotencyScope,
 		IdempotencyKeyHash: model.IdempotencyKeyHash, RequestHash: model.RequestHash,
-		CreatedAt: model.CreatedAt, UpdatedAt: model.UpdatedAt,
+		SnapshotBaseSHA: model.SnapshotBaseSHA,
+		CreatedAt:       model.CreatedAt, UpdatedAt: model.UpdatedAt,
 	}
 }
 

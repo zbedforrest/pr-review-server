@@ -55,6 +55,9 @@ type ReviewJob struct {
 	// SkipPublish keeps a review off GitHub (dashboard only), for callers
 	// such as benchmark replays or a reviewer who wants a private second look.
 	SkipPublish bool
+	// Snapshot, when set, reviews PR.CommitSHA as a past state of the PR:
+	// every PR input comes from it and nothing is published.
+	Snapshot *service.Snapshot
 }
 
 type reviewExecution struct {
@@ -308,6 +311,9 @@ func (j ReviewJob) Validate() error {
 	}
 	if j.TriggerSource == "" {
 		return fmt.Errorf("review job %s: trigger source is required", j.RunID)
+	}
+	if s := j.Snapshot; s != nil && (!j.SkipPublish || s.HeadSHA != j.PR.CommitSHA || !github.IsFullSHA(s.BaseSHA)) {
+		return fmt.Errorf("review job %s: a snapshot run needs its head as the reviewed commit, a full base SHA and no publishing", j.RunID)
 	}
 	if (j.IdempotencyScope == "") != (j.IdempotencyKeyHash == "") {
 		return fmt.Errorf("review job %s: idempotency scope and key hash must be set together", j.RunID)
@@ -784,7 +790,7 @@ func (p *Poller) agentConfigForExecution(exec *reviewExecution, gitToken string)
 		bugMemory = nil
 	}
 	var priors []service.PriorFinding
-	if p.cfg.AgentPriorFindings {
+	if p.cfg.AgentPriorFindings && exec.Job.Snapshot == nil {
 		pr := exec.Job.PR
 		priors = p.priorFindingsFor(pr.Owner, pr.Repo, pr.Number, pr.Author)
 	}
@@ -875,6 +881,9 @@ func (p *Poller) ensureReviewRunWithQueueLease(job ReviewJob, queueHolder string
 		IdempotencyScope: job.IdempotencyScope, IdempotencyKeyHash: job.IdempotencyKeyHash,
 		RequestHash: job.RequestHash,
 	}
+	if job.Snapshot != nil {
+		run.SnapshotBaseSHA = job.Snapshot.BaseSHA
+	}
 	if !queueLeaseExpiresAt.IsZero() {
 		expiresAt := queueLeaseExpiresAt
 		run.LeaseExpiresAt = &expiresAt
@@ -951,8 +960,13 @@ func (p *Poller) reviewRunArtifactInfo(exec *reviewExecution) *payload.ReviewRun
 	if queueWaitMS < 0 {
 		queueWaitMS = 0
 	}
+	snapshotBase := ""
+	if exec.Job.Snapshot != nil {
+		snapshotBase = exec.Job.Snapshot.BaseSHA
+	}
 	return &payload.ReviewRunInfo{
-		RunID: exec.Job.RunID, ExecutionAttempt: exec.ExecutionAttempt,
+		SnapshotBaseSHA: snapshotBase,
+		RunID:           exec.Job.RunID, ExecutionAttempt: exec.ExecutionAttempt,
 		HTMLPath:  gcs.ReviewRunFileName(exec.Job.PR.Owner, exec.Job.PR.Repo, exec.Job.PR.Number, exec.Job.PR.CommitSHA, exec.Job.RunID),
 		JSONPath:  gcs.ReviewRunJSONFileName(exec.Job.PR.Owner, exec.Job.PR.Repo, exec.Job.PR.Number, exec.Job.PR.CommitSHA, exec.Job.RunID),
 		StartedAt: exec.RunStartedAt, Config: &exec.Job.Config,

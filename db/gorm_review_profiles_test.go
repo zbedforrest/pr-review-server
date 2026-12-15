@@ -64,6 +64,16 @@ func TestEnsureIdempotentColumnsAddsProfileAndCost(t *testing.T) {
 	require.NoError(t, database.ensureIdempotentColumns(), "re-running must be a no-op")
 }
 
+func TestEnsureIdempotentColumnsAddsSnapshotBaseSHAOnEitherDialect(t *testing.T) {
+	database := approvalTestStore(t)
+	require.NoError(t, database.db.Migrator().DropColumn(&ReviewRunModel{}, "SnapshotBaseSHA"))
+	require.False(t, database.db.Migrator().HasColumn(&ReviewRunModel{}, "snapshot_base_sha"))
+
+	require.NoError(t, database.ensureIdempotentColumns())
+	assert.True(t, database.db.Migrator().HasColumn(&ReviewRunModel{}, "snapshot_base_sha"))
+	require.NoError(t, database.ensureIdempotentColumns(), "re-running must be a no-op")
+}
+
 func TestReviewProfileStatsAggregatesRunsByProfile(t *testing.T) {
 	database := newTestDB(t)
 	defer database.Close()

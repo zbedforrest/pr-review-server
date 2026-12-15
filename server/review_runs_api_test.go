@@ -126,8 +126,13 @@ func (p *reviewAPITestPoller) ProcessReviewJob(_ context.Context, job poller.Rev
 		return err
 	}
 	now := time.Now().UTC()
+	snapshotBase := ""
+	if job.Snapshot != nil {
+		snapshotBase = job.Snapshot.BaseSHA
+	}
 	return p.database.CreateReviewRun(&db.ReviewRun{
-		RunID: job.RunID, RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
+		SnapshotBaseSHA: snapshotBase,
+		RunID:           job.RunID, RepoOwner: job.PR.Owner, RepoName: job.PR.Repo, PRNumber: job.PR.Number,
 		CommitSHA: job.PR.CommitSHA, RequestedByUserID: job.RequestedByUserID, TriggerSource: job.TriggerSource,
 		Status: db.ReviewRunStatusQueued, RequestedConfigJSON: string(requestedJSON),
 		EffectiveConfigJSON: string(effectiveJSON), ConfigSourcesJSON: string(sourcesJSON),

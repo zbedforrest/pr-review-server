@@ -64,6 +64,9 @@ type Payload struct {
 	// staleness filter. Absent when the feature is off or no prior review
 	// exists, so legacy sidecars are byte-identical.
 	CarriedFindings *CarryForwardInfo `json:"carried_findings,omitempty"`
+	// InlinePreview is set with the findings' would_post stamps: the publish
+	// settings they were computed under.
+	InlinePreview *InlinePreviewSettings `json:"inline_preview,omitempty"`
 
 	// Scope records the base the review diffed against and the changed paths
 	// it left out because their content came from the base branch. Absent on
@@ -119,6 +122,9 @@ type ReviewRunInfo struct {
 	// DiffSource records where a lite review's inlined diff came from: "git"
 	// for the worktree diff, "api" when it fell back to the GitHub API diff.
 	DiffSource string `json:"diff_source,omitempty"`
+	// SnapshotBaseSHA is set on a snapshot run: the base commit the reviewed
+	// commit was diffed against in place of the PR's live base.
+	SnapshotBaseSHA string `json:"snapshot_base_sha,omitempty"`
 	// PrepMS is the agent stage's time before the CLI spawned (clone, diff
 	// parse, gates, bug memory); AgentMS is the CLI subprocess alone. The
 	// agent wall-clock budget applies to AgentMS only.
@@ -278,6 +284,16 @@ type Finding struct {
 	MergeBasis string               `json:"merge_basis,omitempty"`
 	// Verification is the repo-evidence verifier's decision, when it ran.
 	Verification *types.Verification `json:"verification,omitempty"`
+	// WouldPost is set on a snapshot run: whether a first publish round would
+	// post the finding as an inline comment. WouldPostReason says why not.
+	WouldPost       *bool  `json:"would_post,omitempty"`
+	WouldPostReason string `json:"would_post_reason,omitempty"`
+	// SuggestionPost is set with WouldPost: "none", "committable" or
+	// "demoted". A committable suggestion replaces the head-side lines
+	// SuggestionStartLine through SuggestionEndLine.
+	SuggestionPost      string `json:"suggestion_post,omitempty"`
+	SuggestionStartLine int    `json:"suggestion_start_line,omitempty"`
+	SuggestionEndLine   int    `json:"suggestion_end_line,omitempty"`
 	// Display is the rewrite the inline comment shows, when one ran.
 	Display *types.Display `json:"display,omitempty"`
 	// Summary is the structured SUMMARY the agent emitted (SUMMARY entries only).
@@ -954,4 +970,19 @@ func HunkNewRange(hunk string) (newStart, newCount int, ok bool) {
 		return 0, 0, false
 	}
 	return parseHunkHeader(header)
+}
+
+// InlinePreviewSettings is every publish setting a would_post stamp depends
+// on. Switches holds the process switches by environment variable name,
+// which are not part of the publish policy and so cannot be read back from
+// the findings.
+type InlinePreviewSettings struct {
+	InlineCap          int             `json:"inline_cap"`
+	InlinePRCap        int             `json:"inline_pr_cap"`
+	InlineMinSeverity  string          `json:"inline_min_severity"`
+	LibraryClaimHold   bool            `json:"library_claim_hold"`
+	RegressionEvidence bool            `json:"regression_evidence"`
+	LegacyTitles       bool            `json:"legacy_titles"`
+	LegacyClamp        bool            `json:"legacy_clamp"`
+	Switches           map[string]bool `json:"switches"`
 }

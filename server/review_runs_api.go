@@ -23,6 +23,7 @@ import (
 	localgithub "pr-review-server/github"
 	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/runconfig"
+	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/poller"
 )
 
@@ -31,8 +32,11 @@ const (
 	reviewRunsPathPrefix   = reviewRunsPath + "/"
 	reviewCapabilitiesPath = "/api/v1/review-capabilities"
 	maxReviewRunBodyBytes  = 64 << 10
-	maxIdempotencyKeyBytes = 200
-	reviewRunRetryAfter    = "10"
+	// Room for a snapshot's PR body: GitHub caps it at 65536 characters of up
+	// to 4 bytes each.
+	maxSnapshotRunBodyBytes = 512 << 10
+	maxIdempotencyKeyBytes  = 200
+	reviewRunRetryAfter     = "10"
 	// Attempt error summaries are diagnostic text assembled from the provider
 	// stream and subprocess stderr; the clamp keeps a pathological blob from
 	// bloating every stage-attempt entry in a review-run response.
@@ -56,6 +60,16 @@ type createReviewRunTarget struct {
 	Repo            string `json:"repo"`
 	PullRequest     int    `json:"pull_request"`
 	ExpectedHeadSHA string `json:"expected_head_sha,omitempty"`
+	// Snapshot reviews a past state of the PR instead of its live head. Only
+	// deployments with BENCH_SNAPSHOT_TARGETS=true accept it.
+	Snapshot *createReviewRunSnapshot `json:"snapshot,omitempty"`
+}
+
+type createReviewRunSnapshot struct {
+	HeadSHA string `json:"head_sha"`
+	BaseSHA string `json:"base_sha"`
+	Title   string `json:"title"`
+	Body    string `json:"body"`
 }
 
 type reviewRunResponse struct {
@@ -85,6 +99,13 @@ type reviewRunTargetResponse struct {
 	Repo        string `json:"repo"`
 	PullRequest int    `json:"pull_request"`
 	CommitSHA   string `json:"commit_sha"`
+	// Snapshot is present on a snapshot run, where its head_sha equals commit_sha.
+	Snapshot *reviewRunSnapshotResponse `json:"snapshot,omitempty"`
+}
+
+type reviewRunSnapshotResponse struct {
+	HeadSHA string `json:"head_sha"`
+	BaseSHA string `json:"base_sha"`
 }
 
 type reviewRunConfigResponse struct {
@@ -162,9 +183,11 @@ type reviewRunListResponse struct {
 }
 
 type reviewCapabilitiesResponse struct {
-	SchemaVersion int                 `json:"schema_version"`
-	Available     bool                `json:"available"`
-	Defaults      runconfig.Effective `json:"defaults"`
+	SchemaVersion int  `json:"schema_version"`
+	Available     bool `json:"available"`
+	// SnapshotTargets is whether target.snapshot is accepted here.
+	SnapshotTargets bool                `json:"snapshot_targets"`
+	Defaults        runconfig.Effective `json:"defaults"`
 	// DefaultProfile is the profile a request without config.profile gets;
 	// Profiles lists the effective config of every profile this deployment's
 	// policy admits, and UnavailableProfiles the rejection reason for the rest.
@@ -300,7 +323,11 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var request createReviewRunRequest
-	r.Body = http.MaxBytesReader(w, r.Body, maxReviewRunBodyBytes)
+	bodyLimit := int64(maxReviewRunBodyBytes)
+	if s.cfg.BenchSnapshotTargets {
+		bodyLimit = maxSnapshotRunBodyBytes
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil {
@@ -319,6 +346,19 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 	if err := normalizeCreateReviewRunRequest(&request); err != nil {
 		writeV1Error(w, http.StatusBadRequest, "invalid_target", err.Error())
 		return
+	}
+	snapshot := request.Target.Snapshot
+	if snapshot != nil {
+		if !s.cfg.BenchSnapshotTargets {
+			writeV1Error(w, http.StatusUnprocessableEntity, "snapshot_targets_disabled", "target.snapshot is not enabled on this deployment")
+			return
+		}
+		if request.Publish != nil && *request.Publish {
+			writeV1Error(w, http.StatusUnprocessableEntity, "snapshot_publish_forbidden", "a snapshot run cannot publish, so omit publish or set it to false")
+			return
+		}
+		unpublished := false
+		request.Publish = &unpublished
 	}
 
 	requestHash, err := hashCreateReviewRunRequest(request)
@@ -368,7 +408,10 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	headSHA := strings.ToLower(ghPR.GetHead().GetSHA())
-	if target.ExpectedHeadSHA != "" && !strings.EqualFold(target.ExpectedHeadSHA, headSHA) {
+	title := ghPR.GetTitle()
+	if snapshot != nil {
+		headSHA, title = snapshot.HeadSHA, snapshot.Title
+	} else if target.ExpectedHeadSHA != "" && !strings.EqualFold(target.ExpectedHeadSHA, headSHA) {
 		writeV1Error(w, http.StatusConflict, "head_sha_mismatch",
 			fmt.Sprintf("pull request HEAD is %s, not expected commit %s", headSHA, target.ExpectedHeadSHA))
 		return
@@ -397,12 +440,18 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 	}
 	pr := localgithub.PullRequest{
 		Owner: canonicalOwner, Repo: canonicalRepo, Number: target.PullRequest, CommitSHA: headSHA,
-		Title: ghPR.GetTitle(), Author: ghPR.GetUser().GetLogin(), URL: ghPR.GetHTMLURL(),
+		Title: title, Author: ghPR.GetUser().GetLogin(), URL: ghPR.GetHTMLURL(),
 		CreatedAt: createdAtPtr, Draft: ghPR.GetDraft(),
 	}
 	job, err := s.poller.PrepareReviewJob(pr, request.Config, true, "api_v1", &user.ID)
 	if err == nil {
 		job.SkipPublish = !request.publish()
+		if snapshot != nil {
+			job.Snapshot = &service.Snapshot{
+				HeadSHA: snapshot.HeadSHA, BaseSHA: snapshot.BaseSHA, BaseRef: ghPR.GetBase().GetRef(),
+				Title: snapshot.Title, Body: snapshot.Body,
+			}
+		}
 	}
 	if err != nil {
 		var validationErr *runconfig.ValidationError
@@ -720,6 +769,7 @@ func (s *Server) handleReviewCapabilities(w http.ResponseWriter, r *http.Request
 	writeV1JSON(w, http.StatusOK, reviewCapabilitiesResponse{
 		SchemaVersion:       runconfig.SchemaVersion,
 		Available:           s.cfg != nil && s.cfg.ReviewerEnabled,
+		SnapshotTargets:     s.cfg != nil && s.cfg.BenchSnapshotTargets,
 		Defaults:            defaults,
 		DefaultProfile:      runconfig.NormalizeProfile(policy.DefaultProfile),
 		Profiles:            profiles,
@@ -773,11 +823,15 @@ func (s *Server) buildReviewRunResponse(run *db.ReviewRun, includeAttempts bool)
 	if profile == "" {
 		profile = effective.Profile
 	}
+	target := reviewRunTargetResponse{
+		Owner: run.RepoOwner, Repo: run.RepoName, PullRequest: run.PRNumber, CommitSHA: run.CommitSHA,
+	}
+	if run.SnapshotBaseSHA != "" {
+		target.Snapshot = &reviewRunSnapshotResponse{HeadSHA: run.CommitSHA, BaseSHA: run.SnapshotBaseSHA}
+	}
 	response := reviewRunResponse{
-		RunID: run.RunID,
-		Target: reviewRunTargetResponse{
-			Owner: run.RepoOwner, Repo: run.RepoName, PullRequest: run.PRNumber, CommitSHA: run.CommitSHA,
-		},
+		RunID:   run.RunID,
+		Target:  target,
 		Profile: runconfig.NormalizeProfile(profile),
 		Status:  run.Status, TriggerSource: run.TriggerSource, AcceptedAt: run.AcceptedAt, QueuedAt: run.QueuedAt,
 		StartedAt: run.StartedAt, CompletedAt: run.CompletedAt, DurationMS: run.DurationMS,
@@ -841,6 +895,22 @@ func normalizeCreateReviewRunRequest(request *createReviewRunRequest) error {
 	}
 	if request.Target.ExpectedHeadSHA != "" && !isFullSHA(request.Target.ExpectedHeadSHA) {
 		return errors.New("target.expected_head_sha must be a full hexadecimal commit SHA")
+	}
+	snapshot := request.Target.Snapshot
+	if snapshot == nil {
+		return nil
+	}
+	snapshot.HeadSHA = strings.ToLower(strings.TrimSpace(snapshot.HeadSHA))
+	snapshot.BaseSHA = strings.ToLower(strings.TrimSpace(snapshot.BaseSHA))
+	switch {
+	case !isFullSHA(snapshot.HeadSHA) || !isFullSHA(snapshot.BaseSHA):
+		return errors.New("target.snapshot.head_sha and target.snapshot.base_sha must be full hexadecimal commit SHAs")
+	case snapshot.HeadSHA == snapshot.BaseSHA:
+		return errors.New("target.snapshot.head_sha and target.snapshot.base_sha must differ")
+	case strings.TrimSpace(snapshot.Title) == "":
+		return errors.New("target.snapshot.title is required")
+	case request.Target.ExpectedHeadSHA != "" && request.Target.ExpectedHeadSHA != snapshot.HeadSHA:
+		return errors.New("target.expected_head_sha must equal target.snapshot.head_sha when both are given")
 	}
 	return nil
 }
