@@ -119,6 +119,7 @@ func (p *Poller) runEnsembleStage(ctx context.Context, execution *reviewExecutio
 	defer func() { execution.Ensemble = &report }()
 	p.recordEnsembleFinderOutcomes(report.Runs, base.Model)
 	recordFinderCalls(report.Runs, base.Backend)
+	p.recordEnsembleShortfall(report, ens.Quorum, base.Model, err)
 	if errors.Is(err, errEnsembleTooFewValid) {
 		report.StopReason, report.Fallback = "fallback", ens.FallbackProfile
 		logEnsembleReport(pr.Owner, pr.Repo, pr.Number, report)

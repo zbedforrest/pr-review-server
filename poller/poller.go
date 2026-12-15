@@ -103,25 +103,27 @@ type ProcessInfo struct {
 }
 
 type Poller struct {
-	prewarmOnce      sync.Once
-	prewarmDone      chan struct{}
-	cfg              *config.Config
-	db               db.Database
-	ghClient         GitHubClient
-	ghClientConcrete *github.Client // Concrete client for reviewer service (which uses a different interface)
-	gcsClient        *gcs.Client
-	alerts           *alerts.Slack // nil = failures are only logged
-	finderHealthOnce sync.Once
-	finderHealth     *finderHealthTracker
-	bugMemory        *service.BugMemoryLibrary // nil = feature off
-	storage          ReviewStorage             // Optional: for testing. If nil, uses gcsClient/local storage
-	reviewGenerator  ReviewGenerator           // Optional: for testing. If nil, uses real reviewer service
-	reviewDir        string                    // Local storage path (used when GCS is not configured)
-	cacheUpdateFunc  func([]github.PullRequest)
-	EventFunc        func(eventType string, payload interface{})
-	UserEventFunc    func(userID int, eventType string, payload interface{})
-	StatusEventFunc  func()
-	triggerChan      chan struct{}
+	prewarmOnce         sync.Once
+	prewarmDone         chan struct{}
+	cfg                 *config.Config
+	db                  db.Database
+	ghClient            GitHubClient
+	ghClientConcrete    *github.Client // Concrete client for reviewer service (which uses a different interface)
+	gcsClient           *gcs.Client
+	alerts              *alerts.Slack // nil = failures are only logged
+	finderHealthOnce    sync.Once
+	finderHealth        *finderHealthTracker
+	finderShortfallOnce sync.Once
+	finderShortfall     *finderShortfallTracker
+	bugMemory           *service.BugMemoryLibrary // nil = feature off
+	storage             ReviewStorage             // Optional: for testing. If nil, uses gcsClient/local storage
+	reviewGenerator     ReviewGenerator           // Optional: for testing. If nil, uses real reviewer service
+	reviewDir           string                    // Local storage path (used when GCS is not configured)
+	cacheUpdateFunc     func([]github.PullRequest)
+	EventFunc           func(eventType string, payload interface{})
+	UserEventFunc       func(userID int, eventType string, payload interface{})
+	StatusEventFunc     func()
+	triggerChan         chan struct{}
 
 	replyScanRunning atomic.Bool
 	replyScanCycle   atomic.Int64

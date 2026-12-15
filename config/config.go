@@ -99,6 +99,11 @@ type Config struct {
 	EnsembleFinderAlertMinSamples      int
 	EnsembleFinderAlertWindowMinutes   int
 	EnsembleFinderAlertCooldownMinutes int
+	// EnsembleShortAlertShare is the share of Lite reviews that may end with
+	// fewer valid finders than the quorum before an alert (0 disables it).
+	EnsembleShortAlertShare         float64
+	EnsembleShortAlertWindowMinutes int
+	EnsembleShortAlertMinReviews    int
 	// DepwatchEnabled turns on outbound call counting and its alerts.
 	// DepwatchRules overrides the default alert rule per dependency.
 	DepwatchEnabled bool
@@ -498,6 +503,9 @@ func Load() *Config {
 		EnsembleFinderAlertMinSamples:      getPositiveEnvIntOrDefault("ENSEMBLE_FINDER_ALERT_MIN_SAMPLES", 10),
 		EnsembleFinderAlertWindowMinutes:   getPositiveEnvIntOrDefault("ENSEMBLE_FINDER_ALERT_WINDOW_MINUTES", 60),
 		EnsembleFinderAlertCooldownMinutes: getPositiveEnvIntOrDefault("ENSEMBLE_FINDER_ALERT_COOLDOWN_MINUTES", 60),
+		EnsembleShortAlertShare:            getEnvRateOrDefault("ENSEMBLE_SHORT_ALERT_SHARE", 0.12),
+		EnsembleShortAlertWindowMinutes:    getPositiveEnvIntOrDefault("ENSEMBLE_SHORT_ALERT_WINDOW_MINUTES", 180),
+		EnsembleShortAlertMinReviews:       getPositiveEnvIntOrDefault("ENSEMBLE_SHORT_ALERT_MIN_REVIEWS", 40),
 		DepwatchEnabled:                    getEnvBoolOrDefault("DEPWATCH_ENABLED", true),
 		DepwatchRules:                      os.Getenv("DEPWATCH_RULES"),
 
