@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"pr-review-server/pkg/depwatch"
 	"pr-review-server/pkg/reviewer/heal"
 	"pr-review-server/pkg/reviewer/llm"
 	"pr-review-server/pkg/reviewer/payload"
@@ -59,10 +60,13 @@ type AgentConfig struct {
 	SharedCheckout string
 	// Invocation numbers this agent run within its review (1-based); an
 	// ensemble runs several, and each needs its own attempt record.
-	Invocation   int
-	CloneRootDir string        // parent dir for per-invocation clones
-	LogsDir      string        // parent dir for raw stream-json logs
-	WallClock    time.Duration // hard wall-clock timeout for the agent subprocess, measured from spawn
+	Invocation int
+	// CountedByCaller leaves this run out of depwatch because the caller
+	// counts its outcome itself, as the ensemble does for its finders.
+	CountedByCaller bool
+	CloneRootDir    string        // parent dir for per-invocation clones
+	LogsDir         string        // parent dir for raw stream-json logs
+	WallClock       time.Duration // hard wall-clock timeout for the agent subprocess, measured from spawn
 	// CappedDiffWallClock replaces WallClock when a lite prompt's inlined diff
 	// was cut at the cap (zero or smaller than WallClock = no change).
 	CappedDiffWallClock time.Duration
@@ -433,6 +437,11 @@ func RunAgentReview(
 	runCtx, cancel := context.WithTimeout(ctx, wallClock)
 	defer cancel()
 	agentStartedAt = time.Now().UTC()
+	defer func() {
+		if !agentCfg.CountedByCaller && (review != nil || returnErr != nil) {
+			recordAgentCall(runtime.backend, depwatch.OpenRouterAgent, "review", agentStartedAt, &returnErr, runCtx)
+		}
+	}()
 	credentialKey, credentialValue := "ANTHROPIC_API_KEY", agentCfg.AnthropicAPIKey
 	if runtime.backend == AgentBackendOpenRouter {
 		credentialKey, credentialValue = "OPENROUTER_API_KEY", agentCfg.OpenRouterAPIKey
@@ -748,6 +757,42 @@ func agentServingMetadata(runtime agentRuntime, servedModels []string) (primary,
 		}
 	}
 	return
+}
+
+// AgentErrorCode is the error code of a failed agent run as its attempt row
+// records it, for callers that hold only the returned error.
+func AgentErrorCode(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, ErrCloneTimeout):
+		return "clone_timeout"
+	case errors.Is(err, ErrCloneFailed):
+		return "clone_failed"
+	case errors.Is(err, ErrAgentWallClockTimeout), errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		return "context_canceled"
+	}
+	_, code := agentAttemptFailure(err, context.Background())
+	return code
+}
+
+// recordAgentCall counts one agent subprocess under claude_cli, or under
+// openRouterDep on the OpenRouter backend. A run stopped by our own cancel is
+// not a call.
+func recordAgentCall(backend, openRouterDep, op string, started time.Time, err *error, runCtx context.Context) {
+	dep := depwatch.ClaudeCLI
+	if backend == AgentBackendOpenRouter {
+		dep = openRouterDep
+	}
+	if *err == nil {
+		depwatch.Record(dep, op, true, "", time.Since(started))
+		return
+	}
+	if _, code := agentAttemptFailure(*err, runCtx); code != "context_canceled" {
+		depwatch.Record(dep, op, false, code, time.Since(started))
+	}
 }
 
 func agentAttemptFailure(err error, runCtx context.Context) (stopReason, errorCode string) {
@@ -1379,6 +1424,28 @@ func cloneForAgent(ctx context.Context, cloneRoot, dir, owner, repo, defaultBran
 	return removeWorktree(cloneRoot, cacheDir, absDir, logPrefix, release), nil
 }
 
+// runGitRemote is runGit for a command that talks to the remote, counted
+// under git_clone as op.
+func runGitRemote(ctx context.Context, op, cwd string, args ...string) (string, error) {
+	started := time.Now()
+	out, err := runGit(ctx, cwd, args...)
+	recordCheckout(ctx, op, started, err)
+	return out, err
+}
+
+// recordCheckout counts one git clone or fetch under git_clone. A checkout our own cancel stopped is not a call.
+func recordCheckout(ctx context.Context, op string, started time.Time, err error) {
+	switch {
+	case err == nil:
+		depwatch.Record(depwatch.GitClone, op, true, "", time.Since(started))
+	case errors.Is(ctx.Err(), context.Canceled):
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		depwatch.Record(depwatch.GitClone, op, false, depwatch.CodeTimeout, time.Since(started))
+	default:
+		depwatch.Record(depwatch.GitClone, op, false, "failed", time.Since(started))
+	}
+}
+
 // removeWorktree is the cleanup a checkout returns: it removes the worktree
 // (files and git's registration) under a fresh background context, since the
 // run's ctx may already be expired by the time the deferred cleanup runs,
@@ -1446,7 +1513,8 @@ func ensureAgentCache(ctx context.Context, cloneRoot, owner, repo, defaultBranch
 			cloneArgs = append(cloneArgs, "--branch", defaultBranch)
 		}
 		cloneArgs = append(cloneArgs, cloneURL, cacheDir)
-		if out, err := runGit(ctx, "", cloneArgs...); err != nil {
+		out, err := runGitRemote(ctx, "clone", "", cloneArgs...)
+		if err != nil {
 			// Remove the partial directory so a future run won't see a half-clone
 			// as a cache hit and try to fetch into a corrupt repo. Diagnostics
 			// are in the returned error + log, not the on-disk leftovers.
@@ -1468,7 +1536,7 @@ func ensureAgentCache(ctx context.Context, cloneRoot, owner, repo, defaultBranch
 		t := time.Now()
 		unshallowArgs := authHeaderArgs(token)
 		unshallowArgs = append(unshallowArgs, "fetch", "--quiet", "--unshallow", "origin")
-		if out, err := runGit(ctx, cacheDir, unshallowArgs...); err != nil {
+		if out, err := runGitRemote(ctx, "unshallow", cacheDir, unshallowArgs...); err != nil {
 			log.Printf("%s WARN: unshallow failed after %s: %v (%s)", logPrefix, time.Since(t), err, redactToken(out, token))
 		} else {
 			log.Printf("%s cache unshallow DONE in %s", logPrefix, time.Since(t))
@@ -1505,7 +1573,7 @@ func fetchHeadAndBase(ctx context.Context, cacheKey, cacheDir, defaultBranch str
 	t1 := time.Now()
 	fetchArgs := authHeaderArgs(token)
 	fetchArgs = append(fetchArgs, "fetch", "--quiet", "origin", fetchSpec)
-	if out, err := runGit(ctx, cacheDir, fetchArgs...); err != nil {
+	if out, err := runGitRemote(ctx, "fetch_head", cacheDir, fetchArgs...); err != nil {
 		if !headByCommit || !strings.Contains(out, "couldn't find remote ref") {
 			return fmt.Errorf("git fetch pr (cache): %w (%s)", err, redactToken(out, token))
 		}
@@ -1526,7 +1594,7 @@ func fetchHeadAndBase(ctx context.Context, cacheKey, cacheDir, defaultBranch str
 		baseArgs := authHeaderArgs(token)
 		baseArgs = append(baseArgs, "fetch", "--quiet", "origin",
 			fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", defaultBranch, defaultBranch))
-		if out, err := runGit(ctx, cacheDir, baseArgs...); err != nil {
+		if out, err := runGitRemote(ctx, "fetch_base", cacheDir, baseArgs...); err != nil {
 			log.Printf("%s WARN: base-branch fetch (%s): %v (%s); deterministic layer may find no diff base",
 				logPrefix, defaultBranch, err, redactToken(out, token))
 		}
@@ -1584,7 +1652,7 @@ func ensureHeadCommit(ctx context.Context, cacheKey, cacheDir string, prNumber i
 		locked(func() {
 			shaArgs := authHeaderArgs(token)
 			shaArgs = append(shaArgs, "fetch", "--quiet", "origin", commitSHA)
-			if out, err := runGit(ctx, cacheDir, shaArgs...); err != nil {
+			if out, err := runGitRemote(ctx, "fetch_commit", cacheDir, shaArgs...); err != nil {
 				log.Printf("%s fetch %s by name: %v (%s)", logPrefix, shortSHA(commitSHA), err, redactToken(out, token))
 			} else if hasCommit(ctx, cacheDir, commitSHA) {
 				// The cache's PR ref follows the reviewed commit, as it
@@ -1609,7 +1677,7 @@ func ensureHeadCommit(ctx context.Context, cacheKey, cacheDir string, prNumber i
 		locked(func() {
 			refArgs := authHeaderArgs(token)
 			refArgs = append(refArgs, "fetch", "--quiet", "origin", fetchSpec)
-			if out, err := runGit(ctx, cacheDir, refArgs...); err != nil {
+			if out, err := runGitRemote(ctx, "fetch_head", cacheDir, refArgs...); err != nil {
 				log.Printf("%s refetch %s: %v (%s)", logPrefix, fetchSpec, err, redactToken(out, token))
 			}
 		})

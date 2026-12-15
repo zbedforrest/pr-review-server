@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"pr-review-server/gcs"
+	"pr-review-server/pkg/depwatch"
 	"pr-review-server/pkg/reviewer/llm"
 	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/pkg/reviewer/types"
@@ -104,7 +105,7 @@ func (s *verifySpend) roll(now time.Time) {
 var (
 	newVerifyGit       = func(dir string) verify.Git { return verify.RepoGit{Dir: dir} }
 	newVerifyCompleter = func(apiKey, baseURL, model string) verify.Completer {
-		return llm.NewOpenRouterClient(apiKey, baseURL, model, false)
+		return llm.NewOpenRouterClient(apiKey, baseURL, model, false).For(depwatch.OpenRouterVerify)
 	}
 	verifySampleDraw = rand.Float64
 	escalateVerifyFn = service.EscalateVerify

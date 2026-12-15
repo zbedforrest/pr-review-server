@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"pr-review-server/pkg/depwatch"
 	"pr-review-server/pkg/health"
 )
 
@@ -215,4 +216,44 @@ func TestGormDB_HealthMetrics_NamesErrorsAndRedactsSecrets(t *testing.T) {
 	body, err := json.Marshal(health.Evaluate(m))
 	require.NoError(t, err)
 	assert.NotContains(t, string(body), "abcdefgh12345678")
+}
+
+func TestGormDB_HealthMetrics_AttemptTotalsBaselineAndDependencies(t *testing.T) {
+	g := newTestDB(t)
+	now := time.Date(2026, 9, 10, 14, 0, 0, 0, time.UTC)
+	start := now.Add(-24 * time.Hour)
+	n := 0
+	attempts := func(count int, stage, status, code string, ago time.Duration) {
+		for i := 0; i < count; i++ {
+			n++
+			at := now.Add(-ago)
+			require.NoError(t, g.db.Create(&ReviewStageAttemptModel{
+				ReviewRunID: "run", ExecutionAttempt: 1, Stage: stage, InvocationNumber: n, AttemptNumber: 1,
+				Status: status, ErrorCode: code, StartedAt: &at, CompletedAt: &at,
+			}).Error)
+		}
+	}
+	attempts(6, "agent", "completed", "", time.Hour)
+	attempts(2, "agent", "failed", "deadline_exceeded", 2*time.Hour)
+	attempts(3, "agent", "failed", "context_canceled", 2*time.Hour)
+	attempts(1, "agent", "started", "", time.Hour)
+	attempts(1, "ensemble_merge", "completed", "", time.Hour)
+	attempts(10, "agent", "completed", "", 3*24*time.Hour)
+	attempts(1, "agent", "failed", "deadline_exceeded", 3*24*time.Hour)
+	attempts(1, "agent", "failed", "agent_failed", 6*24*time.Hour)
+	attempts(4, "agent", "failed", "deadline_exceeded", 9*24*time.Hour)
+	require.NoError(t, g.AddDependencyCalls([]depwatch.Rollup{
+		{Hour: now.Add(-2 * time.Hour), Dependency: depwatch.Jev, Calls: 9},
+		{Hour: now.Add(-2 * time.Hour), Dependency: depwatch.Jev, Code: depwatch.CodeHTTP429, Calls: 1, Failures: 1},
+		{Hour: now.Add(-40 * time.Hour), Dependency: depwatch.Jev, Calls: 50},
+	}))
+
+	m, err := g.HealthMetrics(start, now, now, nil)
+	require.NoError(t, err)
+	require.Equal(t, map[string]int{"agent/deadline_exceeded": 2, "agent/context_canceled": 3}, m.Attempts)
+	require.Equal(t, map[string]int{"agent": 8, "ensemble_merge": 1}, m.AttemptTotals, "started and cancelled attempts are not finished attempts")
+	require.Equal(t, map[string]int{"agent": 12}, m.AttemptBaseline.Totals, "the baseline is the 7 days before the window")
+	require.Equal(t, map[string]int{"agent/deadline_exceeded": 1, "agent/agent_failed": 1}, m.AttemptBaseline.Failed)
+	require.Equal(t, []depwatch.Stats{{Dependency: depwatch.Jev, Calls: 10, Failures: 1, FailureRate: 0.1,
+		TopCodes: []depwatch.CodeCount{{Code: depwatch.CodeHTTP429, Count: 1}}}}, m.Dependencies)
 }

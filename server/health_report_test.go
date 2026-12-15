@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"pr-review-server/db"
+	"pr-review-server/pkg/alerts"
+	"pr-review-server/pkg/health"
 )
 
 func seedLease(t *testing.T, database *db.GormDB) {
@@ -90,4 +93,56 @@ func TestDailyHealth_ReadReturnsLatestReportsAndMarkdown(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.True(t, strings.HasPrefix(w.Header().Get("Content-Type"), "text/markdown"))
 	assert.Contains(t, w.Body.String(), "# PRism daily health")
+}
+
+func TestDailyHealth_PostsANotOKReportToSlackOncePerDay(t *testing.T) {
+	var posts []string
+	slack := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Text string `json:"text"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		posts = append(posts, body.Text)
+	}))
+	defer slack.Close()
+
+	server, database := newTestServer(t, "tester")
+	server.cfg.HealthJobToken = "secret-job-token"
+	server.SetAlerts(alerts.NewSlack(slack.URL))
+	run := func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/health/daily", nil)
+		req.Header.Set("X-Prism-Job-Token", "secret-job-token")
+		w := httptest.NewRecorder()
+		server.handleDailyHealthJob(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	}
+	run()
+	require.Len(t, posts, 1, "no poller lease is critical")
+	assert.Contains(t, posts[0], "PRism daily health: *CRITICAL*")
+	assert.Contains(t, posts[0], "• *poller lease* (critical): no poller lease row")
+	assert.NotContains(t, posts[0], "queue age", "checks that are OK are left out")
+	run()
+	require.Len(t, posts, 1, "a rerun on the same day does not post again")
+
+	rows, err := database.ListHealthReports(5)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+}
+
+func TestPostHealthSummary_SkipsOKStandingWarningsAndAMissingWebhook(t *testing.T) {
+	posts := 0
+	slack := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { posts++ }))
+	defer slack.Close()
+	server, _ := newTestServer(t, "tester")
+	bad := health.Report{Overall: health.StatusWarn, WindowEnd: time.Now(), Headline: "WARN",
+		Checks: []health.Check{{Name: "dependencies", Status: health.StatusWarn}}}
+	server.postHealthSummary(context.Background(), bad)
+	server.SetAlerts(alerts.NewSlack(slack.URL))
+	server.postHealthSummary(context.Background(), health.Report{Overall: health.StatusOK, WindowEnd: time.Now()})
+	standing := health.Report{Overall: health.StatusWarn, WindowEnd: time.Now(),
+		Checks: []health.Check{{Name: "PR error messages", Status: health.StatusWarn}}}
+	server.postHealthSummary(context.Background(), standing)
+	assert.Equal(t, 0, posts)
+	server.postHealthSummary(context.Background(), bad)
+	assert.Equal(t, 1, posts)
 }

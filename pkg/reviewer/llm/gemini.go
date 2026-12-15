@@ -136,7 +136,9 @@ func (c *Client) GetReview(prompt string) (string, int32, int32, int32, error) {
 }
 
 // GetReviewContext is GetReview bounded by the caller's context.
-func (c *Client) GetReviewContext(ctx context.Context, prompt string) (string, int32, int32, int32, error) {
+func (c *Client) GetReviewContext(ctx context.Context, prompt string) (_ string, _, _, _ int32, err error) {
+	started := time.Now()
+	defer func() { recordGemini("generate", started, err) }()
 	resp, err := c.genaiClient.GenerateContent(ctx, genai.Text(prompt))
 	if err != nil {
 		// Check if error is related to authentication/invalid API key
@@ -165,7 +167,9 @@ func (c *Client) GetReviewContext(ctx context.Context, prompt string) (string, i
 	return "", 0, 0, 0, fmt.Errorf("unexpected response format from AI")
 }
 
-func (c *Client) GetReviewStream(prompt string, w io.Writer) (string, int32, int32, int32, error) {
+func (c *Client) GetReviewStream(prompt string, w io.Writer) (_ string, _, _, _ int32, retErr error) {
+	started := time.Now()
+	defer func() { recordGemini("stream", started, retErr) }()
 	ctx := context.Background()
 	iter := c.genaiClient.GenerateContentStream(ctx, genai.Text(prompt))
 	var reviewContent string

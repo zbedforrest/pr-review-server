@@ -617,3 +617,33 @@ func TestLoadEnsembleFinderAlertConfig(t *testing.T) {
 		t.Fatalf("out-of-range floor=%g, want default 0.5", got)
 	}
 }
+
+func TestLoadDepwatchConfig(t *testing.T) {
+	t.Setenv("DEPWATCH_ENABLED", "")
+	t.Setenv("DEPWATCH_RULES", "")
+	if cfg := Load(); !cfg.DepwatchEnabled || cfg.DepwatchRules != "" {
+		t.Fatalf("defaults: enabled=%t rules=%q", cfg.DepwatchEnabled, cfg.DepwatchRules)
+	}
+	t.Setenv("DEPWATCH_ENABLED", "false")
+	t.Setenv("DEPWATCH_RULES", "openrouter_finder=0.15/60m/30")
+	if cfg := Load(); cfg.DepwatchEnabled || cfg.DepwatchRules != "openrouter_finder=0.15/60m/30" {
+		t.Fatalf("custom: enabled=%t rules=%q", cfg.DepwatchEnabled, cfg.DepwatchRules)
+	}
+}
+
+func TestLoadEnsembleShortAlertConfig(t *testing.T) {
+	t.Setenv("ENSEMBLE_SHORT_ALERT_SHARE", "")
+	t.Setenv("ENSEMBLE_SHORT_ALERT_WINDOW_MINUTES", "")
+	t.Setenv("ENSEMBLE_SHORT_ALERT_MIN_REVIEWS", "")
+	cfg := Load()
+	if cfg.EnsembleShortAlertShare != 0.06 || cfg.EnsembleShortAlertWindowMinutes != 180 || cfg.EnsembleShortAlertMinReviews != 40 {
+		t.Fatalf("defaults: share=%g window=%d min=%d", cfg.EnsembleShortAlertShare, cfg.EnsembleShortAlertWindowMinutes, cfg.EnsembleShortAlertMinReviews)
+	}
+	t.Setenv("ENSEMBLE_SHORT_ALERT_SHARE", "0.2")
+	t.Setenv("ENSEMBLE_SHORT_ALERT_WINDOW_MINUTES", "60")
+	t.Setenv("ENSEMBLE_SHORT_ALERT_MIN_REVIEWS", "15")
+	cfg = Load()
+	if cfg.EnsembleShortAlertShare != 0.2 || cfg.EnsembleShortAlertWindowMinutes != 60 || cfg.EnsembleShortAlertMinReviews != 15 {
+		t.Fatalf("custom: share=%g window=%d min=%d", cfg.EnsembleShortAlertShare, cfg.EnsembleShortAlertWindowMinutes, cfg.EnsembleShortAlertMinReviews)
+	}
+}

@@ -125,7 +125,9 @@ func (c *OpenRouterClient) CompleteStructured(ctx context.Context, req Structure
 	var lastErr error
 	for attempt := 1; attempt <= structuredAttempts; attempt++ {
 		call.Attempts = attempt
+		attemptStarted := time.Now()
 		content, retry, err := c.structuredOnce(ctx, payload, &call)
+		recordOpenRouter(c.dependency, "structured", attemptStarted, err)
 		if err == nil {
 			call.Latency = time.Since(start)
 			return content, call, nil
@@ -163,17 +165,17 @@ func (c *OpenRouterClient) structuredOnce(ctx context.Context, payload []byte, c
 		return "", true, fmt.Errorf("OpenRouter API response read failed: %w", err)
 	}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError {
-		return "", true, fmt.Errorf("OpenRouter API request failed: %s", errorSummary(body, resp.StatusCode))
+		return "", true, &apiError{resp.StatusCode, fmt.Sprintf("OpenRouter API request failed: %s", errorSummary(body, resp.StatusCode))}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", false, fmt.Errorf("OpenRouter API request failed: %s", errorSummary(body, resp.StatusCode))
+		return "", false, &apiError{resp.StatusCode, fmt.Sprintf("OpenRouter API request failed: %s", errorSummary(body, resp.StatusCode))}
 	}
 	var r structuredReply
 	if err := json.Unmarshal(body, &r); err != nil {
 		return "", true, fmt.Errorf("OpenRouter API returned unparseable response: %w", err)
 	}
 	if r.Error != nil {
-		return "", true, fmt.Errorf("OpenRouter API error: %s", r.Error.Message)
+		return "", true, bodyError(r.Error)
 	}
 	if len(r.Choices) == 0 || r.Choices[0].Message.Content == "" {
 		return "", true, fmt.Errorf("OpenRouter API returned no content")

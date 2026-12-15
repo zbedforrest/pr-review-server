@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"pr-review-server/pkg/depwatch"
 	"pr-review-server/pkg/publisher/replytext"
 	"pr-review-server/pkg/reviewer/types"
 )
@@ -116,7 +117,7 @@ var replyDecisions = map[string]bool{ReplyDecisionConcede: true, ReplyDecisionHo
 
 // RunAgentReply checks out the PR head, hands the agent the finding, the
 // thread and the author's reply, and returns its validated decision.
-func RunAgentReply(ctx context.Context, cfg AgentConfig, spawner Spawner, in ReplyInput) (*ReplyResult, error) {
+func RunAgentReply(ctx context.Context, cfg AgentConfig, spawner Spawner, in ReplyInput) (_ *ReplyResult, retErr error) {
 	if cfg.MaxTurns <= 0 || cfg.WallClock <= 0 {
 		return nil, errors.New("reply: MaxTurns and WallClock must be > 0")
 	}
@@ -160,6 +161,7 @@ func RunAgentReply(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rep
 		credentialKey, credentialValue = "OPENROUTER_API_KEY", cfg.OpenRouterAPIKey
 	}
 	log.Printf("%s spawning %s (model=%s, effort=%s, class=%s, prompt_chars=%d)", logPrefix, runtime.command, runtime.model, runtime.effort, in.Class, len(prompt))
+	defer recordAgentCall(runtime.backend, depwatch.OpenRouterAgent, "reply", time.Now(), &retErr, runCtx)
 	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithTools(prompt, replyAgentTools), cloneDir,
 		agentChildEnvironment(os.Environ(), credentialKey, credentialValue))
 	if err != nil {

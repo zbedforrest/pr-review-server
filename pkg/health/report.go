@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"pr-review-server/pkg/depwatch"
 )
 
 type Status string
@@ -26,7 +28,14 @@ type Metrics struct {
 
 	Runs     RunMetrics     `json:"runs"`
 	Attempts map[string]int `json:"failed_attempts"` // "<stage>/<error_code>" -> failed attempts
-	Queue    QueueMetrics   `json:"queue"`
+	// AttemptTotals counts the finished attempts per stage in the window and
+	// AttemptBaseline holds both counts for the 7 days before it. Attempts
+	// the ensemble cancelled itself are in neither.
+	AttemptTotals   map[string]int  `json:"attempt_totals,omitempty"`
+	AttemptBaseline AttemptBaseline `json:"attempt_baseline"`
+	// Dependencies is the window's outbound calls per dependency.
+	Dependencies []depwatch.Stats `json:"dependencies,omitempty"`
+	Queue        QueueMetrics     `json:"queue"`
 	// AutoReview is the automatic review backlog: intents owed a review that
 	// have not been admitted yet.
 	AutoReview AutoReviewMetrics `json:"auto_review"`
@@ -45,6 +54,13 @@ type Metrics struct {
 	// PollingDisabled marks an on-demand deployment, which holds no poller
 	// lease by design.
 	PollingDisabled bool `json:"polling_disabled"`
+}
+
+// AttemptBaseline is the trailing period a day's attempt failures are
+// compared with.
+type AttemptBaseline struct {
+	Failed map[string]int `json:"failed,omitempty"` // "<stage>/<error_code>" -> failed attempts
+	Totals map[string]int `json:"totals,omitempty"` // stage -> finished attempts
 }
 
 type RunMetrics struct {
@@ -211,6 +227,11 @@ type LeaseMetrics struct {
 }
 
 // Check is one line of the report.
+const (
+	checkStageFailures = "stage attempt failures"
+	checkDependencies  = "dependencies"
+)
+
 type Check struct {
 	Name   string `json:"name"`
 	Status Status `json:"status"`
@@ -283,7 +304,12 @@ func Evaluate(m Metrics) Report {
 		add("model fallbacks", StatusWarn, fmt.Sprintf("%d reviews were served by a different model than requested", m.Runs.ModelFallbacks))
 	}
 	if failed := sumValues(m.Attempts); failed > 0 {
-		add("stage attempt failures", StatusOK, countList(m.Attempts))
+		status, detail := attemptFailures(m)
+		add(checkStageFailures, status, detail)
+	}
+	if len(m.Dependencies) > 0 {
+		status, detail := dependencyHealth(m.Dependencies)
+		add(checkDependencies, status, detail)
 	}
 
 	switch {
@@ -362,6 +388,84 @@ func Evaluate(m Metrics) Report {
 
 	r.Headline = headline(r, attempted, completed, cancelled)
 	return r
+}
+
+// Stage attempt thresholds: a code's share of its stage's finished attempts
+// in the window, and how far above its trailing 7 day share it must be.
+const (
+	attemptMinSample    = 20
+	attemptWarnShare    = 0.03
+	attemptWarnFactor   = 2
+	attemptCritShare    = 0.10
+	attemptCritFactor   = 3
+	attemptCancelledKey = "/context_canceled"
+)
+
+// attemptFailures judges each failing stage and error code against its own
+// trailing rate, so a code that is always a little present stays quiet and
+// one that doubles does not.
+func attemptFailures(m Metrics) (Status, string) {
+	status := StatusOK
+	keys := make([]string, 0, len(m.Attempts))
+	for k := range m.Attempts {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if m.Attempts[keys[i]] != m.Attempts[keys[j]] {
+			return m.Attempts[keys[i]] > m.Attempts[keys[j]]
+		}
+		return keys[i] < keys[j]
+	})
+	var flagged []string
+	for _, key := range keys {
+		stage, _, _ := strings.Cut(key, "/")
+		total := m.AttemptTotals[stage]
+		if strings.HasSuffix(key, attemptCancelledKey) || total < attemptMinSample {
+			continue
+		}
+		share := float64(m.Attempts[key]) / float64(total)
+		trailing := 0.0
+		if n := m.AttemptBaseline.Totals[stage]; n > 0 {
+			trailing = float64(m.AttemptBaseline.Failed[key]) / float64(n)
+		}
+		level := StatusOK
+		switch {
+		case share > attemptCritShare && share > attemptCritFactor*trailing:
+			level = StatusCritical
+		case share > attemptWarnShare && share > attemptWarnFactor*trailing:
+			level = StatusWarn
+		}
+		if level == StatusOK {
+			continue
+		}
+		if level == StatusCritical || status == StatusOK {
+			status = level
+		}
+		flagged = append(flagged, fmt.Sprintf("%s is %.1f%% of %d %s attempts (7 day rate %.1f%%)", key, share*100, total, stage, trailing*100))
+	}
+	detail := countList(m.Attempts)
+	if len(flagged) > 0 {
+		detail = strings.Join(flagged, "; ") + "; all failures: " + detail
+	}
+	return status, detail
+}
+
+// dependencyHealth lists the day's failure rate per dependency and warns on
+// one that failed at the default alert rule's rate over the whole day.
+func dependencyHealth(deps []depwatch.Stats) (Status, string) {
+	status := StatusOK
+	parts := make([]string, 0, len(deps))
+	for _, d := range deps {
+		part := fmt.Sprintf("%s %.1f%% of %d failed", d.Dependency, d.FailureRate*100, d.Calls)
+		if len(d.TopCodes) > 0 {
+			part += " (" + depwatch.FormatCodes(d.TopCodes) + ")"
+		}
+		if rule, on := depwatch.Default().Rule(d.Dependency); on && d.Calls >= rule.MinCalls && d.FailureRate >= rule.Rate {
+			status = StatusWarn
+		}
+		parts = append(parts, part)
+	}
+	return status, strings.Join(parts, "; ")
 }
 
 // ErrorDetail is one distinct error text, how often it occurred and where.
@@ -526,6 +630,46 @@ func (r Report) Markdown() string {
 	}
 	if other := withoutHygiene(m.Telemetry); len(other) > 0 {
 		fmt.Fprintf(&b, "Telemetry: %s.\n", countList(other))
+	}
+	if len(m.Dependencies) > 0 {
+		b.WriteString("\n## Dependencies\n\n| Dependency | Calls | Failures | Failure rate | Top error codes |\n| --- | ---: | ---: | ---: | --- |\n")
+		for _, d := range m.Dependencies {
+			fmt.Fprintf(&b, "| %s | %d | %d | %.1f%% | %s |\n", d.Dependency, d.Calls, d.Failures, d.FailureRate*100, depwatch.FormatCodes(d.TopCodes))
+		}
+	}
+	return b.String()
+}
+
+const maxSlackDetailRunes = 300
+
+// WorthPosting is whether the report goes to the alert channel: anything
+// critical, or a warning from the failure-rate checks. The older warnings
+// stand for days at a time and would post daily.
+func (r Report) WorthPosting() bool {
+	if r.Overall == StatusCritical {
+		return true
+	}
+	for _, c := range r.Checks {
+		if c.Status != StatusOK && (c.Name == checkStageFailures || c.Name == checkDependencies) {
+			return true
+		}
+	}
+	return false
+}
+
+// SlackSummary is the short form posted to the alert channel: the status,
+// the headline and one line per check that is not OK.
+func (r Report) SlackSummary() string {
+	icon := ":warning:"
+	if r.Overall == StatusCritical {
+		icon = ":rotating_light:"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s PRism daily health: *%s*\n%s", icon, strings.ToUpper(string(r.Overall)), r.Headline)
+	for _, c := range r.Checks {
+		if c.Status != StatusOK {
+			fmt.Fprintf(&b, "\n• *%s* (%s): %s", c.Name, c.Status, clip(strings.Join(strings.Fields(c.Detail), " "), maxSlackDetailRunes))
+		}
 	}
 	return b.String()
 }

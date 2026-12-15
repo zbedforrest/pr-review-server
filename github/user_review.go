@@ -44,7 +44,7 @@ var userReviewEvents = map[string]bool{"APPROVE": true, "REQUEST_CHANGES": true,
 // newUserClient builds a throwaway REST client for one call with the human's
 // own token; the App installation client is never involved.
 func newUserClient(ctx context.Context, apiBase, token string) (*github.Client, error) {
-	httpClient := oauth2.NewClient(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token}))
+	httpClient := watched(oauth2.NewClient(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})))
 	httpClient.Timeout = 20 * time.Second
 	gh := github.NewClient(httpClient)
 	if apiBase == "" {

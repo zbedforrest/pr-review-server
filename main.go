@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"os/exec"
@@ -9,12 +10,15 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"pr-review-server/auth"
 	"pr-review-server/config"
 	"pr-review-server/db"
 	"pr-review-server/gcs"
 	"pr-review-server/github"
+	"pr-review-server/pkg/alerts"
+	"pr-review-server/pkg/depwatch"
 	"pr-review-server/pkg/openrouterpin"
 	"pr-review-server/pkg/reviewer/llm"
 	"pr-review-server/pkg/reviewer/service"
@@ -161,6 +165,9 @@ func start(cfg *config.Config) {
 	}
 	defer database.Close()
 
+	watcher := newDepwatch(cfg, database)
+	depwatch.SetDefault(watcher)
+
 	// Initialize GitHub client
 	var ghClient *github.Client
 
@@ -216,6 +223,7 @@ func start(cfg *config.Config) {
 	// Initialize server
 	srv := server.New(cfg, database, ghClient, gcsClient)
 	srv.SetAuth(authHandler)
+	srv.SetAlerts(alerts.NewSlack(os.Getenv(alerts.WebhookEnv)))
 
 	// Initialize poller
 	service.SetCloneCacheMaxBytes(int64(cfg.AgentCloneCacheMaxGB) << 30)
@@ -248,6 +256,7 @@ func start(cfg *config.Config) {
 	defer cancel()
 
 	go p.Start(ctx)
+	go watcher.Run(ctx)
 
 	// Handle graceful shutdown
 	sigChan := make(chan os.Signal, 1)
@@ -256,6 +265,9 @@ func start(cfg *config.Config) {
 	go func() {
 		<-sigChan
 		log.Println("Shutting down...")
+		if err := watcher.Flush(); err != nil {
+			log.Printf("[DEPWATCH] final rollup flush failed: %v", err)
+		}
 		cancel()
 		os.Exit(0)
 	}()
@@ -287,4 +299,31 @@ func startOpenRouterPin(cfg *config.Config) {
 	if len(prefs.Only) == 1 {
 		log.Printf("[CONFIG] WARNING: OPENROUTER_PROVIDER_ONLY pins a single provider (%s) with no fallback: rate limits or outages on that provider will fail matching requests", prefs.Only[0])
 	}
+}
+
+// newDepwatch builds the outbound call watcher, or nil when it is disabled.
+// Alerts go to the Slack webhook when one is configured and to the log
+// otherwise.
+func newDepwatch(cfg *config.Config, database db.Database) *depwatch.Watcher {
+	if !cfg.DepwatchEnabled {
+		return nil
+	}
+	rules, err := depwatch.ParseRules(cfg.DepwatchRules)
+	if err != nil {
+		log.Printf("[DEPWATCH] DEPWATCH_RULES: %v", err)
+	}
+	store, _ := database.(depwatch.Store)
+	var send depwatch.Sender
+	if slack := alerts.NewSlack(os.Getenv(alerts.WebhookEnv)); slack != nil {
+		send = func(text string) {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				if _, err := slack.Post(ctx, fmt.Sprintf("depwatch:%d", time.Now().UnixNano()), text); err != nil {
+					log.Printf("[DEPWATCH] alert not delivered: %v: %s", err, text)
+				}
+			}()
+		}
+	}
+	return depwatch.New(send, store, rules)
 }

@@ -94,6 +94,9 @@ export function StatusBar({
   if (!status) return null;
 
   const { counts, rate_limit, reviewer_running } = status;
+  const dependencies = status.dependencies ?? [];
+  const failing = dependencies.filter((d) => d.alerting).length;
+  const formatRate = (rate: number) => `${(rate * 100).toFixed(1)}%`;
   const uptimeSeconds = derivedTimes?.uptimeSeconds ?? status.uptime_seconds;
   const nextPollSeconds = derivedTimes?.nextPollSeconds ?? status.seconds_until_next_poll;
 
@@ -161,6 +164,29 @@ export function StatusBar({
             {rate_limit.graphql_reset_at && ` (resets ${formatTime(rate_limit.graphql_reset_at)})`}
           </span>
         </div>
+      )}
+
+      {dependencies.length > 0 && (
+        <details className="status-bar__deps">
+          <summary className="status-bar__label">
+            Dependencies: {failing > 0 ? `${failing} failing` : 'ok'}
+          </summary>
+          <table className="status-bar__deps-table">
+            <thead>
+              <tr><th>Name</th><th>1h</th><th>24h</th><th>Top code</th></tr>
+            </thead>
+            <tbody>
+              {dependencies.map((d) => (
+                <tr key={d.dependency}>
+                  <td>{d.dependency}</td>
+                  <td>{d.calls_1h > 0 ? formatRate(d.failure_rate_1h) : '-'}</td>
+                  <td>{formatRate(d.failure_rate_24h)}</td>
+                  <td>{d.top_codes[0]?.code ?? ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
       )}
     </div>
   );

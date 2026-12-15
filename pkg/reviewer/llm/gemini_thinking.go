@@ -91,7 +91,9 @@ func (c *GeminiThinkingClient) ValidateAPIKey() error {
 }
 
 // GetReview sends the prompt to the Gemini API and returns the review.
-func (c *GeminiThinkingClient) GetReview(prompt string) (string, int32, int32, int32, error) {
+func (c *GeminiThinkingClient) GetReview(prompt string) (_ string, _, _, _ int32, retErr error) {
+	started := time.Now()
+	defer func() { recordGemini("generate", started, retErr) }()
 	resp, err := c.client.Models.GenerateContent(context.Background(), c.model, genai.Text(prompt), c.generateConfig())
 	if err != nil {
 		return "", 0, 0, 0, classifyGeminiError(err)
@@ -110,7 +112,9 @@ func (c *GeminiThinkingClient) GetReview(prompt string) (string, int32, int32, i
 }
 
 // GetReviewStream streams the response, accumulating the full review text.
-func (c *GeminiThinkingClient) GetReviewStream(prompt string, w io.Writer) (string, int32, int32, int32, error) {
+func (c *GeminiThinkingClient) GetReviewStream(prompt string, w io.Writer) (_ string, _, _, _ int32, retErr error) {
+	started := time.Now()
+	defer func() { recordGemini("stream", started, retErr) }()
 	var content strings.Builder
 	var promptTokens, candidateTokens, totalTokens int32
 	for resp, err := range c.client.Models.GenerateContentStream(context.Background(), c.model, genai.Text(prompt), c.generateConfig()) {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"log"
@@ -56,9 +57,24 @@ func (s *Server) handleDailyHealthJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[HEALTH] daily report: %s", report.Headline)
+	s.postHealthSummary(r.Context(), report)
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(report) // nolint:errcheck
+}
+
+// postHealthSummary sends a report worth posting to the alert channel, once
+// per report day. Without a webhook the report is only stored.
+func (s *Server) postHealthSummary(ctx context.Context, report health.Report) {
+	if s.alerts == nil || !report.WorthPosting() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	key := "daily_health:" + report.WindowEnd.UTC().Format("2006-01-02")
+	if _, err := s.alerts.Post(ctx, key, report.SlackSummary()); err != nil {
+		log.Printf("[HEALTH] daily report not posted: %v", err)
+	}
 }
 
 func (s *Server) runDailyHealth(store healthStore, now time.Time, feedbackRun feedbackOutcome) (health.Report, error) {

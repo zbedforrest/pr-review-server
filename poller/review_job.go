@@ -998,7 +998,9 @@ func (p *Poller) finishReviewExecution(exec *reviewExecution, patch db.ReviewRun
 	patch.LeaseHolder = &emptyHolder
 	patch.LeaseExpiresAt = &zeroLease
 	for attempt := 1; attempt <= reviewLedgerRetryAttempts; attempt++ {
+		attemptStarted := time.Now()
 		updated, err := p.db.PatchReviewRunAsHolder(exec.Job.RunID, exec.Holder, time.Now().UTC(), patch)
+		recordLedgerWrite("finalize_run", attemptStarted, err)
 		if err == nil {
 			if updated {
 				p.alertTerminalFailure(exec, patch)
@@ -1123,6 +1125,7 @@ func (p *Poller) renewReviewExecutionForPublication(exec *reviewExecution) bool 
 			leaseExpiresAt = *run.LeaseExpiresAt
 		}
 		renewed, err := p.db.RenewReviewRunLease(exec.Job.RunID, exec.Holder, now, leaseExpiresAt)
+		recordLedgerWrite("renew_lease", now, err)
 		if err == nil {
 			return renewed
 		}
@@ -1179,6 +1182,7 @@ func (p *Poller) finalizeCompletedReviewExecution(exec *reviewExecution, result 
 	for attempt := 1; attempt <= reviewLedgerRetryAttempts; attempt++ {
 		input.LeaseCheckedAt = time.Now().UTC()
 		outcome, err := ledger.FinalizeReviewRunSuccess(input)
+		recordLedgerWrite("finalize_success", input.LeaseCheckedAt, err)
 		if err == nil {
 			completed, success := db.ReviewRunStatusCompleted, "success"
 			crit, med, low := result.CriticalCount, result.MediumCount, result.LowCount
@@ -1479,7 +1483,9 @@ func (p *Poller) providerAttemptObserver(exec *reviewExecution) service.Provider
 		attempt := reviewStageAttemptFromEvent(exec.Job.RunID, exec.ExecutionAttempt, event)
 		var persistErr error
 		for retry := 1; retry <= reviewLedgerRetryAttempts; retry++ {
-			accepted, err := ledger.UpsertReviewStageAttemptAsHolder(&attempt, exec.Holder, time.Now().UTC())
+			attemptStarted := time.Now()
+			accepted, err := ledger.UpsertReviewStageAttemptAsHolder(&attempt, exec.Holder, attemptStarted.UTC())
+			recordLedgerWrite("stage_attempt", attemptStarted, err)
 			if err == nil {
 				if !accepted {
 					// A definitive fence rejection means this worker must stop doing
