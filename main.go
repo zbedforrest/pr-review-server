@@ -223,6 +223,7 @@ func start(cfg *config.Config) {
 	// Initialize server
 	srv := server.New(cfg, database, ghClient, gcsClient)
 	srv.SetAuth(authHandler)
+	srv.SetAlerts(alerts.NewSlack(os.Getenv(alerts.WebhookEnv)))
 
 	// Initialize poller
 	service.SetCloneCacheMaxBytes(int64(cfg.AgentCloneCacheMaxGB) << 30)

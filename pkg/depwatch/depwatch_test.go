@@ -293,3 +293,20 @@ func TestHTTPCodeAndErrCode(t *testing.T) {
 		}
 	}
 }
+
+func TestSummariseFoldsRollupsPerDependency(t *testing.T) {
+	got := Summarise([]Rollup{
+		{Dependency: Jev, Calls: 90},
+		{Dependency: Jev, Code: CodeHTTP429, Calls: 8, Failures: 8},
+		{Dependency: Jev, Code: CodeTimeout, Calls: 2, Failures: 2},
+		{Dependency: GCS, Calls: 5},
+		{Dependency: Jira},
+	})
+	if len(got) != 2 || got[0].Dependency != GCS || got[0].FailureRate != 0 || len(got[0].TopCodes) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+	jev := got[1]
+	if jev.Calls != 100 || jev.Failures != 10 || jev.FailureRate != 0.1 || jev.TopCodes[0] != (CodeCount{CodeHTTP429, 8}) || jev.TopCodes[1] != (CodeCount{CodeTimeout, 2}) {
+		t.Fatalf("jev = %+v", jev)
+	}
+}

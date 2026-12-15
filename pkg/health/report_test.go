@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"pr-review-server/pkg/depwatch"
 )
 
 func healthyMetrics() Metrics {
@@ -449,5 +451,97 @@ func TestErrorListCapsGroupsAndPRsAndCountsTheRest(t *testing.T) {
 	long := GroupErrors([]ErrorOccurrence{{PR: "acme/example#1", Text: strings.Repeat("x", 400)}})
 	if n := len([]rune(long[0].Text)); n != maxErrorTextRunes+1 {
 		t.Errorf("clipped text is %d runes", n)
+	}
+}
+
+func checkNamed(t *testing.T, r Report, name string) Check {
+	t.Helper()
+	for _, c := range r.Checks {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("no %q check in %+v", name, r.Checks)
+	return Check{}
+}
+
+func TestEvaluateStageAttemptFailuresAgainstTheTrailingWeek(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		failed, total   int
+		baseFailed      int
+		baseTotal       int
+		want            Status
+		wantDetailParts []string
+	}{
+		{name: "under 3% is ok", failed: 12, total: 500, baseFailed: 0, baseTotal: 3500, want: StatusOK},
+		{name: "above 3% but not double the week is ok", failed: 30, total: 500, baseFailed: 140, baseTotal: 3500, want: StatusOK},
+		{name: "above 3% and more than double warns", failed: 30, total: 500, baseFailed: 70, baseTotal: 3500, want: StatusWarn,
+			wantDetailParts: []string{"agent/deadline_exceeded is 6.0% of 500 agent attempts (7 day rate 2.0%)", "all failures: agent/deadline_exceeded 30"}},
+		{name: "above 10% but only double warns", failed: 60, total: 500, baseFailed: 175, baseTotal: 3500, want: StatusWarn},
+		{name: "above 10% and more than triple is critical", failed: 60, total: 500, baseFailed: 105, baseTotal: 3500, want: StatusCritical,
+			wantDetailParts: []string{"12.0% of 500", "7 day rate 3.0%"}},
+		{name: "no trailing data still flags a new code", failed: 25, total: 500, want: StatusWarn},
+		{name: "too few attempts to judge", failed: 5, total: 19, want: StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := healthyMetrics()
+			m.Attempts = map[string]int{"agent/deadline_exceeded": tc.failed}
+			m.AttemptTotals = map[string]int{"agent": tc.total}
+			m.AttemptBaseline = AttemptBaseline{Failed: map[string]int{"agent/deadline_exceeded": tc.baseFailed}, Totals: map[string]int{"agent": tc.baseTotal}}
+			r := Evaluate(m)
+			c := checkNamed(t, r, "stage attempt failures")
+			if c.Status != tc.want || r.Overall != tc.want {
+				t.Fatalf("status = %s, overall = %s, want %s (%s)", c.Status, r.Overall, tc.want, c.Detail)
+			}
+			for _, part := range tc.wantDetailParts {
+				if !strings.Contains(c.Detail, part) {
+					t.Errorf("detail %q lacks %q", c.Detail, part)
+				}
+			}
+		})
+	}
+}
+
+func TestEvaluateStageAttemptFailuresIgnoresOurOwnCancellations(t *testing.T) {
+	m := healthyMetrics()
+	m.Attempts = map[string]int{"agent/context_canceled": 400, "ensemble_merge/ensemble_merge_failed": 1}
+	m.AttemptTotals = map[string]int{"agent": 500, "ensemble_merge": 100}
+	c := checkNamed(t, Evaluate(m), "stage attempt failures")
+	if c.Status != StatusOK || c.Detail != "agent/context_canceled 400, ensemble_merge/ensemble_merge_failed 1" {
+		t.Fatalf("check = %+v", c)
+	}
+}
+
+func TestEvaluateDependenciesSectionAndSlackSummary(t *testing.T) {
+	m := healthyMetrics()
+	m.Dependencies = []depwatch.Stats{
+		{Dependency: depwatch.GitHubREST, Calls: 2000, Failures: 10, FailureRate: 0.005, TopCodes: []depwatch.CodeCount{{Code: depwatch.CodeHTTP5xx, Count: 10}}},
+		{Dependency: depwatch.Jira, Calls: 4, Failures: 4, FailureRate: 1},
+	}
+	r := Evaluate(m)
+	c := checkNamed(t, r, "dependencies")
+	if c.Status != StatusOK || c.Detail != "github_rest 0.5% of 2000 failed (http_5xx 10); jira 100.0% of 4 failed" {
+		t.Fatalf("check = %+v", c)
+	}
+	if md := r.Markdown(); !strings.Contains(md, "## Dependencies") || !strings.Contains(md, "| github_rest | 2000 | 10 | 0.5% | http_5xx 10 |") {
+		t.Fatalf("markdown lacks the dependency table:\n%s", md)
+	}
+
+	m.Dependencies = append(m.Dependencies, depwatch.Stats{Dependency: depwatch.OpenRouterFinder, Calls: 400, Failures: 120, FailureRate: 0.3,
+		TopCodes: []depwatch.CodeCount{{Code: "deadline_exceeded", Count: 100}, {Code: "agent_failed", Count: 20}}})
+	m.Queue.OldestQueuedAge = 45 * time.Minute
+	r = Evaluate(m)
+	if c := checkNamed(t, r, "dependencies"); c.Status != StatusWarn {
+		t.Fatalf("a dependency failing 30%% of 400 calls must warn: %+v", c)
+	}
+	summary := r.SlackSummary()
+	lines := strings.Split(summary, "\n")
+	if len(lines) != 4 || !strings.Contains(lines[0], "PRism daily health: *CRITICAL*") || lines[1] != r.Headline {
+		t.Fatalf("summary = %q", summary)
+	}
+	if !strings.Contains(summary, "• *dependencies* (warn): ") || !strings.Contains(summary, "openrouter_finder 30.0% of 400 failed (deadline_exceeded 100, agent_failed 20)") ||
+		!strings.Contains(summary, "• *queue age* (critical): ") {
+		t.Fatalf("summary = %q", summary)
 	}
 }

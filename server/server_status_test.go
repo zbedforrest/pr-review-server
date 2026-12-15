@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"pr-review-server/db"
+	"pr-review-server/pkg/depwatch"
+	"pr-review-server/pkg/depwatch/depwatchtest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -263,4 +265,47 @@ func TestHandleStatus_OmitsNextPollWhenPollingDisabled(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	assert.Nil(t, body["seconds_until_next_poll"])
 	assert.Nil(t, body["next_poll_at_unix"])
+}
+
+func TestHandleStatus_ListsDependenciesFromMemoryAndTheRollupTable(t *testing.T) {
+	server, database := newTestServer(t, "status-user")
+	defer database.Close()
+	w := depwatchtest.Install(t)
+	now := time.Now().UTC()
+	require.NoError(t, database.AddDependencyCalls([]depwatch.Rollup{
+		{Hour: now.Add(-5 * time.Hour), Dependency: depwatch.OpenRouterFinder, Calls: 80},
+		{Hour: now.Add(-5 * time.Hour), Dependency: depwatch.OpenRouterFinder, Code: "deadline_exceeded", Calls: 15, Failures: 15},
+		{Hour: now.Add(-5 * time.Hour), Dependency: depwatch.OpenRouterFinder, Code: "agent_failed", Calls: 5, Failures: 5},
+		{Hour: now.Add(-3 * time.Hour), Dependency: depwatch.GCS, Calls: 12},
+		{Hour: now.Add(-30 * time.Hour), Dependency: depwatch.Jira, Calls: 9},
+	}))
+	for i := 0; i < 9; i++ {
+		w.Record(depwatch.OpenRouterFinder, "finder", true, "", time.Second)
+	}
+	w.Record(depwatch.OpenRouterFinder, "finder", false, "provider_error", time.Second)
+	w.Record(depwatch.Jev, "ask", false, depwatch.CodeHTTP429, time.Second)
+
+	rec := httptest.NewRecorder()
+	server.handleStatus(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var payload struct {
+		Dependencies []StatusDependency `json:"dependencies"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+	require.Equal(t, []StatusDependency{
+		{Dependency: depwatch.GCS, Calls24h: 12, TopCodes: []depwatch.CodeCount{}},
+		{Dependency: depwatch.Jev, Calls1h: 1, Failures1h: 1, FailureRate1h: 1, Calls24h: 1, Failures24h: 1, FailureRate24h: 1,
+			TopCodes: []depwatch.CodeCount{{Code: depwatch.CodeHTTP429, Count: 1}}},
+		{Dependency: depwatch.OpenRouterFinder, Calls1h: 10, Failures1h: 1, FailureRate1h: 0.1, Calls24h: 100, Failures24h: 20, FailureRate24h: 0.2,
+			TopCodes: []depwatch.CodeCount{{Code: "deadline_exceeded", Count: 15}, {Code: "agent_failed", Count: 5}}},
+	}, payload.Dependencies, "a dependency last called 30 hours ago is left out")
+}
+
+func TestHandleStatus_DependenciesIsAnEmptyArrayWithoutCalls(t *testing.T) {
+	server, database := newTestServer(t, "status-user")
+	defer database.Close()
+	rec := httptest.NewRecorder()
+	server.handleStatus(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"dependencies":[]`)
 }

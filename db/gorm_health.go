@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"pr-review-server/pkg/depwatch"
 	"pr-review-server/pkg/grader"
 	"pr-review-server/pkg/health"
 )
@@ -91,6 +92,15 @@ func toMap(rows []countRow) map[string]int {
 	return out
 }
 
+// sumMap is toMap for rows that can repeat a key.
+func sumMap(rows []countRow) map[string]int {
+	out := make(map[string]int, len(rows))
+	for _, r := range rows {
+		out[r.Key] += r.Count
+	}
+	return out
+}
+
 // HealthMetrics gathers the day's numbers for health.Evaluate. Every query is
 // plain SQL that runs on both dialects; percentiles are left to the evaluator.
 // budget returns how long a live run may take given its own configured agent
@@ -150,6 +160,34 @@ func (g *GormDB) HealthMetrics(start, end, now time.Time, budget func(profile st
 		return m, err
 	}
 	m.Attempts = toMap(rows)
+	// Finished attempts per stage, and the same two counts for the 7 days
+	// before the window. A run the ensemble cancelled is not an attempt.
+	const attemptAt = "COALESCE(completed_at, started_at)"
+	finished := func(from, to time.Time) *gorm.DB {
+		return g.db.Model(&ReviewStageAttemptModel{}).
+			Where("status IN ('completed', 'failed') AND COALESCE(error_code, '') <> 'context_canceled' AND "+attemptAt+" >= ? AND "+attemptAt+" < ?", from, to)
+	}
+	baselineStart := start.Add(-7 * 24 * time.Hour)
+	for _, q := range []struct {
+		query  *gorm.DB
+		key    string
+		target *map[string]int
+	}{
+		{finished(start, end), "stage", &m.AttemptTotals},
+		{finished(baselineStart, start), "stage", &m.AttemptBaseline.Totals},
+		{finished(baselineStart, start).Where("status = 'failed'"), "stage || '/' || error_code", &m.AttemptBaseline.Failed},
+	} {
+		rows = nil
+		if err := q.query.Select(q.key + " AS key, count(*) AS count").Group("stage, error_code").Scan(&rows).Error; err != nil {
+			return m, err
+		}
+		*q.target = sumMap(rows)
+	}
+	calls, err := g.DependencyCallsSince(start)
+	if err != nil {
+		return m, err
+	}
+	m.Dependencies = depwatch.Summarise(calls)
 
 	// The live set is small; ages are computed in Go so both dialects agree.
 	var live []ReviewRunModel

@@ -78,6 +78,10 @@ func TestGormDB_DependencyCalls_Postgres(t *testing.T) {
 			require.NoError(t, err)
 			defer g.Close()
 			dependencyRollupRoundTrip(t, g)
+			now := time.Date(2026, 1, 5, 14, 0, 0, 0, time.UTC)
+			m, err := g.HealthMetrics(now.Add(-24*time.Hour), now, now, nil)
+			require.NoError(t, err)
+			require.Len(t, m.Dependencies, 2)
 		})
 	}
 }

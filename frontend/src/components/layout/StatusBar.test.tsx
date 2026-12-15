@@ -85,4 +85,29 @@ describe('StatusBar', () => {
 
     expect(queryByText('Next Poll:')).toBeNull();
   });
+
+  it('lists dependencies with their failure rates and counts the failing ones', () => {
+    useStatusMock.mockReturnValue({
+      data: makeStatus({
+        dependencies: [
+          { dependency: 'gcs', calls_1h: 0, failure_rate_1h: 0, calls_24h: 12, failure_rate_24h: 0, top_codes: [] },
+          {
+            dependency: 'openrouter_finder', calls_1h: 40, failure_rate_1h: 0.3, calls_24h: 400, failure_rate_24h: 0.125,
+            top_codes: [{ code: 'deadline_exceeded', count: 30 }, { code: 'agent_failed', count: 20 }],
+          },
+        ],
+      }),
+      isLoading: false,
+      error: null,
+    });
+    const { getByText, getAllByRole } = render(<StatusBar />);
+    expect(getByText('Dependencies: 1 failing')).toBeTruthy();
+    const rows = getAllByRole('row', { hidden: true }).map((row) => row.textContent);
+    expect(rows).toEqual(['Name1h24hTop code', 'gcs-0.0%', 'openrouter_finder30.0%12.5%deadline_exceeded']);
+  });
+
+  it('shows no dependency item when the server reports none', () => {
+    const { queryByText } = render(<StatusBar />);
+    expect(queryByText(/Dependencies:/)).toBeNull();
+  });
 });

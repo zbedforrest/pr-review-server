@@ -81,7 +81,7 @@ type Stats struct {
 	Calls         int         `json:"calls"`
 	Failures      int         `json:"failures"`
 	FailureRate   float64     `json:"failure_rate"`
-	AvgDurationMS int64       `json:"avg_duration_ms"`
+	AvgDurationMS int64       `json:"avg_duration_ms,omitempty"`
 	TopCodes      []CodeCount `json:"top_codes"`
 }
 
@@ -272,6 +272,37 @@ func TopCodes(codes map[string]int, n int) []CodeCount {
 	if len(out) > n {
 		out = out[:n]
 	}
+	return out
+}
+
+// Summarise folds rollup rows into one Stats per dependency, by name. The
+// rollups carry no durations.
+func Summarise(rows []Rollup) []Stats {
+	byDep := map[string]*Stats{}
+	codes := map[string]map[string]int{}
+	for _, r := range rows {
+		s := byDep[r.Dependency]
+		if s == nil {
+			s = &Stats{Dependency: r.Dependency}
+			byDep[r.Dependency] = s
+			codes[r.Dependency] = map[string]int{}
+		}
+		s.Calls += r.Calls
+		s.Failures += r.Failures
+		if r.Code != "" {
+			codes[r.Dependency][r.Code] += r.Failures
+		}
+	}
+	out := make([]Stats, 0, len(byDep))
+	for dep, s := range byDep {
+		if s.Calls == 0 {
+			continue
+		}
+		s.FailureRate = float64(s.Failures) / float64(s.Calls)
+		s.TopCodes = TopCodes(codes[dep], topCodes)
+		out = append(out, *s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Dependency < out[j].Dependency })
 	return out
 }
 

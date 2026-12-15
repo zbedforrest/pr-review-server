@@ -35,6 +35,16 @@ export interface WebhookStatus {
   intents_queued: number;
 }
 
+/** One outbound dependency: failure rates from the last hour and the last day. */
+export interface DependencyStatus {
+  dependency: string;
+  calls_1h: number;
+  failure_rate_1h: number;
+  calls_24h: number;
+  failure_rate_24h: number;
+  top_codes: { code: string; count: number }[];
+}
+
 export interface ServerStatus {
   uptime_seconds: number;
   server_time_unix: number;
@@ -51,5 +61,6 @@ export interface ServerStatus {
   next_poll_at_unix: number | null;
   rate_limit: RateLimitInfo;
   webhook?: WebhookStatus;
+  dependencies?: DependencyStatus[];
   snapshot_received_at_ms?: number;
 }

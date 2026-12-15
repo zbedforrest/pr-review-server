@@ -23,6 +23,8 @@ import (
 	"pr-review-server/db"
 	"pr-review-server/gcs"
 	"pr-review-server/github"
+	"pr-review-server/pkg/alerts"
+	"pr-review-server/pkg/depwatch"
 	"pr-review-server/pkg/feedback"
 	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/runconfig"
@@ -74,6 +76,7 @@ type Server struct {
 	pollTriggerFunc func()
 	poller          PollerInterface
 	startTime       time.Time
+	alerts          *alerts.Slack // nil = the daily health summary is only stored
 	// webhookDeliveryFunc consumes stored GitHub webhook deliveries.
 	webhookDeliveryFunc WebhookDeliveryHandler
 	// Cache for rate limit info to avoid calling GitHub API on every status request
@@ -249,6 +252,62 @@ type StatusSnapshot struct {
 	Webhook                 StatusWebhook      `json:"webhook"`
 	// Profiles24h summarizes the finished runs of the last day per profile.
 	Profiles24h map[string]db.ReviewProfileStats `json:"profiles_24h"`
+	// Dependencies lists every outbound dependency called in the last day.
+	Dependencies []StatusDependency `json:"dependencies"`
+}
+
+// StatusDependency is one outbound dependency: the last hour from this
+// instance's memory and the last day from the stored hourly rollups.
+type StatusDependency struct {
+	Dependency     string               `json:"dependency"`
+	Calls1h        int                  `json:"calls_1h"`
+	Failures1h     int                  `json:"failures_1h"`
+	FailureRate1h  float64              `json:"failure_rate_1h"`
+	Calls24h       int                  `json:"calls_24h"`
+	Failures24h    int                  `json:"failures_24h"`
+	FailureRate24h float64              `json:"failure_rate_24h"`
+	TopCodes       []depwatch.CodeCount `json:"top_codes"`
+}
+
+// dependencyStore is the slice of the database the dependency view needs.
+type dependencyStore interface {
+	DependencyCallsSince(since time.Time) ([]depwatch.Rollup, error)
+}
+
+// dependencyStatus merges the watcher's last hour with the stored last day.
+// A dependency whose first calls are not flushed yet shows its hour as its
+// day.
+func (s *Server) dependencyStatus(now time.Time) []StatusDependency {
+	byDep := map[string]*StatusDependency{}
+	entry := func(dep string) *StatusDependency {
+		if byDep[dep] == nil {
+			byDep[dep] = &StatusDependency{Dependency: dep, TopCodes: []depwatch.CodeCount{}}
+		}
+		return byDep[dep]
+	}
+	if store, ok := s.db.(dependencyStore); ok {
+		rows, err := store.DependencyCallsSince(now.Add(-24 * time.Hour))
+		if err != nil {
+			log.Printf("[STATUS] dependency rollup query failed: %v", err)
+		}
+		for _, day := range depwatch.Summarise(rows) {
+			d := entry(day.Dependency)
+			d.Calls24h, d.Failures24h, d.FailureRate24h, d.TopCodes = day.Calls, day.Failures, day.FailureRate, day.TopCodes
+		}
+	}
+	for _, hour := range depwatch.Default().Snapshot(time.Hour) {
+		d := entry(hour.Dependency)
+		d.Calls1h, d.Failures1h, d.FailureRate1h = hour.Calls, hour.Failures, hour.FailureRate
+		if d.Calls24h < d.Calls1h {
+			d.Calls24h, d.Failures24h, d.FailureRate24h, d.TopCodes = hour.Calls, hour.Failures, hour.FailureRate, hour.TopCodes
+		}
+	}
+	out := make([]StatusDependency, 0, len(byDep))
+	for _, d := range byDep {
+		out = append(out, *d)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Dependency < out[j].Dependency })
+	return out
 }
 
 // StatusWebhook is the operator view of GitHub webhook ingress and the
@@ -313,6 +372,11 @@ func New(cfg *config.Config, database db.Database, ghClient *github.Client, gcsC
 		quickActions:   newQuickActionState(),
 		wsWriteTimeout: defaultWSWriteTimeout,
 	}
+}
+
+// SetAlerts sets where a daily health report that is not OK is posted.
+func (s *Server) SetAlerts(a *alerts.Slack) {
+	s.alerts = a
 }
 
 func (s *Server) SetPoller(p PollerInterface) {
@@ -1293,6 +1357,7 @@ func (s *Server) buildStatusSnapshot(ctx context.Context) (*StatusSnapshot, erro
 		NextPollAtUnix:          nextPollAtUnix,
 		RateLimit:               rateLimit,
 		Webhook:                 webhook,
+		Dependencies:            s.dependencyStatus(now),
 	}, nil
 }
 

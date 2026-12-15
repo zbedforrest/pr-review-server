@@ -39,6 +39,34 @@
     }
   }
 
+  // Failure rates per outbound dependency, opened from the bar onto its own row.
+  &__deps {
+    &[open] {
+      flex-basis: 100%;
+    }
+
+    summary {
+      cursor: pointer;
+    }
+  }
+
+  &__deps-table {
+    margin-top: $spacing-sm;
+    font-size: $font-size-sm;
+    border-collapse: collapse;
+
+    th,
+    td {
+      padding: 2px $spacing-sm;
+      text-align: left;
+    }
+
+    th {
+      color: $color-text-tertiary;
+      font-weight: 400;
+    }
+  }
+
   // A count in the status bar that opens the matching PR table.
   &__count-btn {
     padding: 0;
