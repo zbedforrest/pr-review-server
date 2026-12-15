@@ -115,17 +115,18 @@ func TestSlackErrorsDoNotLeakTheWebhookURL(t *testing.T) {
 	}
 }
 
-func TestSlackPostOutcomeIsCountedOncePerPost(t *testing.T) {
+func TestSlackPostCountsEveryAttempt(t *testing.T) {
 	w := depwatchtest.Install(t)
-	status := http.StatusBadGateway
-	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { rw.WriteHeader(status) }))
+	failing := 2
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		if failing > 0 {
+			failing--
+			rw.WriteHeader(http.StatusBadGateway)
+		}
+	}))
 	defer srv.Close()
 	s := NewSlack(srv.URL)
 	s.Backoff = time.Millisecond
-	if sent, err := s.Post(context.Background(), "a", "text"); sent || err == nil {
-		t.Fatalf("sent=%t err=%v", sent, err)
-	}
-	status = http.StatusOK
 	if sent, err := s.Post(context.Background(), "a", "text"); !sent || err != nil {
 		t.Fatalf("sent=%t err=%v", sent, err)
 	}
@@ -133,7 +134,7 @@ func TestSlackPostOutcomeIsCountedOncePerPost(t *testing.T) {
 		t.Fatal("a deduped post went out")
 	}
 	got := depwatchtest.Stats(w, depwatch.Slack)
-	if got.Calls != 2 || got.Failures != 1 || depwatchtest.Codes(w, depwatch.Slack) != "http_5xx 1" {
-		t.Fatalf("slack = %+v", got)
+	if got.Calls != 3 || got.Failures != 2 || depwatchtest.Codes(w, depwatch.Slack) != "http_5xx 2" {
+		t.Fatalf("slack after two failed attempts and a success = %+v", got)
 	}
 }

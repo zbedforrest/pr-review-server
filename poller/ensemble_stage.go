@@ -281,6 +281,7 @@ func (p *Poller) runEnsembleAgentsForExecution(ctx context.Context, execution *r
 			o.invoked = true
 			cfg := base
 			cfg.Invocation = invocation
+			cfg.CountedByCaller = true
 			o.review, o.err = runEnsembleAgent(runCtx, cfg, p.agentSpawner, owner, repo, baseRef, number, sha, nil)
 		}()
 	}

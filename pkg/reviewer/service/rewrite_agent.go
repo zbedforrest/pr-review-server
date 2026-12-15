@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"pr-review-server/pkg/depwatch"
 	"pr-review-server/pkg/rewrite"
 )
 
@@ -67,7 +68,7 @@ func RunRewrite(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rewrit
 	runCtx, cancel := context.WithTimeout(ctx, cfg.WallClock)
 	defer cancel()
 	started := time.Now()
-	defer recordAgentCall(runtime.backend, "", "rewrite", time.Now(), &retErr, runCtx)
+	defer recordAgentCall(runtime.backend, depwatch.OpenRouterAgent, "rewrite", time.Now(), &retErr, runCtx)
 	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithToolsAndSchema(prompt, rewriteTools, rewrite.JSONSchema), dir,
 		agentChildEnvironment(os.Environ(), "ANTHROPIC_API_KEY", cfg.AnthropicAPIKey))
 	if err != nil {

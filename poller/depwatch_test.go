@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"testing"
-	"time"
 
 	"pr-review-server/pkg/depwatch"
 	"pr-review-server/pkg/depwatch/depwatchtest"
@@ -28,6 +27,9 @@ func TestRecordFinderCallsSkipsCancelledAndCheckoutRuns(t *testing.T) {
 	if s := depwatchtest.Stats(w, depwatch.OpenRouterFinder); s.Calls != 0 {
 		t.Fatalf("claude backend finders counted as openrouter: %+v", s)
 	}
+	if s := depwatchtest.Stats(w, depwatch.ClaudeCLI); s.Calls != 6 || s.Failures != 3 {
+		t.Fatalf("claude_cli = %+v", s)
+	}
 	recordFinderCalls(runs, service.AgentBackendOpenRouter)
 	s := depwatchtest.Stats(w, depwatch.OpenRouterFinder)
 	if s.Calls != 6 || s.Failures != 3 || depwatchtest.Codes(w, depwatch.OpenRouterFinder) != "agent_failed 1, deadline_exceeded 1, parse_fallback 1" {
@@ -41,7 +43,11 @@ func TestRecordFinderCallsSkipsCancelledAndCheckoutRuns(t *testing.T) {
 func TestRunEnsembleStageCountsEachFinderWithItsErrorCode(t *testing.T) {
 	w := depwatchtest.Install(t)
 	origAgent, origFallback, origCheckout := runEnsembleAgent, runFallbackAgent, prepareEnsembleCheckout
+	fallbackCountedByCaller := true
 	runEnsembleAgent = func(_ context.Context, cfg service.AgentConfig, _ service.Spawner, _, _, _ string, _ int, _ string, _ []types.LineComment) (*service.AgentReview, error) {
+		if !cfg.CountedByCaller {
+			t.Errorf("finder %d would also be counted by the agent runner", cfg.Invocation)
+		}
 		switch cfg.Invocation {
 		case 1:
 			return nil, fmt.Errorf("agent: %w (8m0s)", service.ErrAgentWallClockTimeout)
@@ -50,7 +56,8 @@ func TestRunEnsembleStageCountsEachFinderWithItsErrorCode(t *testing.T) {
 		}
 		return nil, errors.New("agent: lite run executed no tool, so it read nothing beyond the prompt")
 	}
-	runFallbackAgent = func(_ context.Context, _ service.AgentConfig, _ service.Spawner, _, _, _ string, _ int, _ string, _ []types.LineComment) (*service.AgentReview, error) {
+	runFallbackAgent = func(_ context.Context, cfg service.AgentConfig, _ service.Spawner, _, _, _ string, _ int, _ string, _ []types.LineComment) (*service.AgentReview, error) {
+		fallbackCountedByCaller = cfg.CountedByCaller
 		return nil, errors.New("agent crashed")
 	}
 	prepareEnsembleCheckout = func(_ context.Context, _ service.AgentConfig, _, _, _ string, _ int, _ string) (string, func() error, error) {
@@ -65,6 +72,9 @@ func TestRunEnsembleStageCountsEachFinderWithItsErrorCode(t *testing.T) {
 	base := p.agentConfigForExecution(execution, "tok")
 	if _, err := p.runEnsembleStage(context.Background(), execution, base, &service.ReviewResult{}); err == nil {
 		t.Fatal("expected the fallback to fail")
+	}
+	if fallbackCountedByCaller {
+		t.Fatal("the fallback agent is left out of depwatch")
 	}
 
 	s := depwatchtest.Stats(w, depwatch.OpenRouterFinder)
@@ -86,11 +96,19 @@ func TestRunEnsembleStageCountsEachFinderWithItsErrorCode(t *testing.T) {
 	}
 }
 
-func TestRecordLedgerWriteCountsExhaustedRetries(t *testing.T) {
+func TestLedgerWritesCountEveryAttempt(t *testing.T) {
 	w := depwatchtest.Install(t)
-	recordLedgerWrite("stage_attempt", time.Now(), nil)
-	recordLedgerWrite("stage_attempt", time.Now(), errors.New("connection refused"))
-	if s := depwatchtest.Stats(w, depwatch.Postgres); s.Calls != 2 || depwatchtest.Codes(w, depwatch.Postgres) != "retries_exhausted 1" {
-		t.Fatalf("postgres = %+v", s)
+	database := NewMockDatabase()
+	p := newTestPoller(NewMockGitHubClient(), database)
+	execution, err := p.beginReviewExecution(customReviewJob(t, "run-21500000000000000000000000000077"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	database.RenewReviewRunLeaseErrors = []error{errors.New("transient renew 1"), errors.New("transient renew 2")}
+	if !p.renewReviewExecutionForPublication(execution) {
+		t.Fatal("the lease was not renewed on the third attempt")
+	}
+	if s := depwatchtest.Stats(w, depwatch.Postgres); s.Calls != 3 || s.Failures != 2 || depwatchtest.Codes(w, depwatch.Postgres) != "write_failed 2" {
+		t.Fatalf("postgres after two failed attempts and a success = %+v", s)
 	}
 }

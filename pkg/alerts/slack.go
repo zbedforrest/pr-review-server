@@ -66,14 +66,16 @@ func (s *Slack) Post(ctx context.Context, key, text string) (bool, error) {
 	s.mu.Unlock()
 
 	body, _ := json.Marshal(map[string]string{"text": text})
-	started := time.Now()
 	var err error
-	var code string
 	for attempt, wait := 1, s.Backoff; ; attempt, wait = attempt+1, wait*2 {
-		var retry bool
-		if retry, code, err = s.send(ctx, body); err == nil {
+		started := time.Now()
+		retry, code, sendErr := s.send(ctx, body)
+		if err = sendErr; err == nil {
 			depwatch.Record(depwatch.Slack, "post", true, "", time.Since(started))
 			return true, nil
+		}
+		if code != "" {
+			depwatch.Record(depwatch.Slack, "post", false, code, time.Since(started))
 		}
 		if !retry || attempt == 3 {
 			break
@@ -84,9 +86,6 @@ func (s *Slack) Post(ctx context.Context, key, text string) (bool, error) {
 			return false, err
 		case <-time.After(wait):
 		}
-	}
-	if code != "" {
-		depwatch.Record(depwatch.Slack, "post", false, code, time.Since(started))
 	}
 	s.forget(key)
 	return false, err

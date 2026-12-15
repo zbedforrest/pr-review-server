@@ -33,7 +33,7 @@ type OpenRouterClient struct {
 	apiKey     string
 	model      string
 	verbose    bool
-	// dependency is the depwatch name structured calls are counted under.
+	// dependency is the depwatch name each structured attempt is counted under.
 	dependency string
 }
 

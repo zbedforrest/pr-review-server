@@ -60,10 +60,13 @@ type AgentConfig struct {
 	SharedCheckout string
 	// Invocation numbers this agent run within its review (1-based); an
 	// ensemble runs several, and each needs its own attempt record.
-	Invocation   int
-	CloneRootDir string        // parent dir for per-invocation clones
-	LogsDir      string        // parent dir for raw stream-json logs
-	WallClock    time.Duration // hard wall-clock timeout for the agent subprocess, measured from spawn
+	Invocation int
+	// CountedByCaller leaves this run out of depwatch because the caller
+	// counts its outcome itself, as the ensemble does for its finders.
+	CountedByCaller bool
+	CloneRootDir    string        // parent dir for per-invocation clones
+	LogsDir         string        // parent dir for raw stream-json logs
+	WallClock       time.Duration // hard wall-clock timeout for the agent subprocess, measured from spawn
 	// CappedDiffWallClock replaces WallClock when a lite prompt's inlined diff
 	// was cut at the cap (zero or smaller than WallClock = no change).
 	CappedDiffWallClock time.Duration
@@ -435,8 +438,8 @@ func RunAgentReview(
 	defer cancel()
 	agentStartedAt = time.Now().UTC()
 	defer func() {
-		if review != nil || returnErr != nil {
-			recordAgentCall(runtime.backend, "", "review", agentStartedAt, &returnErr, runCtx)
+		if !agentCfg.CountedByCaller && (review != nil || returnErr != nil) {
+			recordAgentCall(runtime.backend, depwatch.OpenRouterAgent, "review", agentStartedAt, &returnErr, runCtx)
 		}
 	}()
 	credentialKey, credentialValue := "ANTHROPIC_API_KEY", agentCfg.AnthropicAPIKey
@@ -776,15 +779,12 @@ func AgentErrorCode(err error) string {
 }
 
 // recordAgentCall counts one agent subprocess under claude_cli, or under
-// openRouterDep on the OpenRouter backend, where "" leaves the count to the
-// caller. A run stopped by our own cancel is not a call.
+// openRouterDep on the OpenRouter backend. A run stopped by our own cancel is
+// not a call.
 func recordAgentCall(backend, openRouterDep, op string, started time.Time, err *error, runCtx context.Context) {
 	dep := depwatch.ClaudeCLI
 	if backend == AgentBackendOpenRouter {
 		dep = openRouterDep
-	}
-	if dep == "" {
-		return
 	}
 	if *err == nil {
 		depwatch.Record(dep, op, true, "", time.Since(started))

@@ -133,6 +133,29 @@ func TestRuleTripsOnceThenWaitsForTheCooldown(t *testing.T) {
 	}
 }
 
+func TestRuleTripsWhenASuccessReachesTheMinimumCalls(t *testing.T) {
+	w, _, out := newTestWatcher(nil, nil)
+	record(w, Jev, 0, 19, CodeHTTP5xx)
+	if len(out.texts) != 0 {
+		t.Fatalf("alerted below the minimum calls: %v", out.texts)
+	}
+	record(w, Jev, 1, 0, "")
+	if len(out.texts) != 1 || !strings.Contains(out.texts[0], "19 of 20") {
+		t.Fatalf("texts = %v", out.texts)
+	}
+}
+
+func TestTickTripsADependencyThatHasNotFired(t *testing.T) {
+	w, _, out := newTestWatcher(nil, nil)
+	record(w, Jev, 1, 19, CodeHTTP5xx)
+	out.texts = nil
+	w.state = map[string]*ruleState{}
+	w.Tick()
+	if len(out.texts) != 1 || !strings.Contains(out.texts[0], "`jev`") {
+		t.Fatalf("texts = %v", out.texts)
+	}
+}
+
 func TestRuleBelowThresholdStaysSilent(t *testing.T) {
 	w, _, out := newTestWatcher(nil, nil)
 	record(w, GitHubGraphQL, 80, 19, CodeHTTP5xx)

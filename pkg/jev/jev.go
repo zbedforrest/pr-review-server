@@ -85,10 +85,7 @@ type Answer struct {
 // Ask sends state and questions and returns one answer per question. State
 // is scrubbed of credential-shaped strings first and keeps its field order. Rejections that carry no
 // usage are retried; anything else is the caller's cue to fall back.
-func (c *Client) Ask(ctx context.Context, state any, questions map[string]Question) (_ map[string]Answer, retErr error) {
-	started := time.Now()
-	status := 0
-	defer func() { record(started, status, retErr) }()
+func (c *Client) Ask(ctx context.Context, state any, questions map[string]Question) (map[string]Answer, error) {
 	scrubbed := Scrub(state)
 	if scrubbed == nil {
 		return nil, fmt.Errorf("could not prepare Jev state")
@@ -98,7 +95,10 @@ func (c *Client) Ask(ctx context.Context, state any, questions map[string]Questi
 		return nil, err
 	}
 	var raw []byte
+	var started time.Time
 	for attempt := 1; ; attempt++ {
+		var status int
+		started = time.Now()
 		raw, status, err = c.send(ctx, body)
 		if err == nil && status == http.StatusOK {
 			break
@@ -106,6 +106,7 @@ func (c *Client) Ask(ctx context.Context, state any, questions map[string]Questi
 		if err == nil {
 			err = fmt.Errorf("Jev HTTP status %d", status)
 		}
+		record(started, status, err)
 		if attempt >= maxAttempts || ctx.Err() != nil || !retryable(status) {
 			return nil, err
 		}
@@ -119,18 +120,23 @@ func (c *Client) Ask(ctx context.Context, state any, questions map[string]Questi
 		Answers map[string]Answer `json:"answers"`
 	}
 	if err := json.Unmarshal(raw, &reply); err != nil {
-		return nil, fmt.Errorf("invalid Jev response: %w", err)
+		err = fmt.Errorf("invalid Jev response: %w", err)
+		record(started, http.StatusOK, err)
+		return nil, err
 	}
 	for name := range questions {
 		if _, ok := reply.Answers[name]; !ok {
-			return nil, fmt.Errorf("Jev response missing answer %s", name)
+			err := fmt.Errorf("Jev response missing answer %s", name)
+			record(started, http.StatusOK, err)
+			return nil, err
 		}
 	}
+	record(started, http.StatusOK, nil)
 	return reply.Answers, nil
 }
 
-// record counts one Ask, after its retries, under the jev dependency. A
-// cancelled Ask is not counted.
+// record counts one HTTP attempt of an Ask under the jev dependency. A
+// cancelled attempt is not counted.
 func record(started time.Time, status int, err error) {
 	if err == nil {
 		depwatch.Record(depwatch.Jev, "ask", true, "", time.Since(started))

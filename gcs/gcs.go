@@ -94,45 +94,51 @@ func (c *Client) archiveExisting(ctx context.Context, filename string) {
 		return
 	}
 	src := c.bucket.Object(filename)
+	started := time.Now()
 	attrs, err := src.Attrs(ctx)
-	if err == storage.ErrObjectNotExist {
+	if errors.Is(err, storage.ErrObjectNotExist) {
+		recordCall("archive_attrs", started, nil)
 		return // first write, nothing to preserve
 	}
+	recordCall("archive_attrs", started, err)
 	if err != nil {
 		log.Printf("[GCS] WARN: archive check for %s failed: %v", filename, err)
 		return
 	}
 	archiveName := fmt.Sprintf("archive/%s.%d", filename, attrs.Updated.Unix())
-	if _, err := c.bucket.Object(archiveName).CopierFrom(src).Run(ctx); err != nil {
+	started = time.Now()
+	_, err = c.bucket.Object(archiveName).CopierFrom(src).Run(ctx)
+	recordCall("archive_copy", started, err)
+	if err != nil {
 		log.Printf("[GCS] WARN: archive copy %s -> %s failed: %v", filename, archiveName, err)
 		return
 	}
 	log.Printf("[GCS] Archived overwritten object: gs://%s/%s", c.bucketName, archiveName)
 }
 
-// recordUpload counts one upload under the gcs dependency. A cancelled
-// upload is not counted.
-func recordUpload(started time.Time, err error) {
+// recordCall counts one request under the gcs dependency. A cancelled
+// request is not counted.
+func recordCall(op string, started time.Time, err error) {
 	if err == nil {
-		depwatch.Record(depwatch.GCS, "upload", true, "", time.Since(started))
+		depwatch.Record(depwatch.GCS, op, true, "", time.Since(started))
 		return
 	}
 	var apiErr *googleapi.Error
 	if errors.As(err, &apiErr) {
 		if _, code := depwatch.HTTPCode(apiErr.Code); code != "" {
-			depwatch.Record(depwatch.GCS, "upload", false, code, time.Since(started))
+			depwatch.Record(depwatch.GCS, op, false, code, time.Since(started))
 			return
 		}
 	}
 	if code, counted := depwatch.ErrCode(err); counted {
-		depwatch.Record(depwatch.GCS, "upload", false, code, time.Since(started))
+		depwatch.Record(depwatch.GCS, op, false, code, time.Since(started))
 	}
 }
 
 // UploadReview uploads review content to GCS and returns the object path.
 func (c *Client) UploadReview(ctx context.Context, owner, repo string, prNumber int, commitSHA string, content []byte) (_ string, err error) {
 	started := time.Now()
-	defer func() { recordUpload(started, err) }()
+	defer func() { recordCall("upload", started, err) }()
 	filename := ReviewFileName(owner, repo, prNumber, commitSHA)
 
 	c.archiveExisting(ctx, filename)
@@ -177,7 +183,7 @@ func (c *Client) UploadImmutableReviewArtifact(ctx context.Context, filename, co
 
 func (c *Client) uploadReviewArtifact(ctx context.Context, filename, contentType string, content []byte, archive bool) (err error) {
 	started := time.Now()
-	defer func() { recordUpload(started, err) }()
+	defer func() { recordCall("upload", started, err) }()
 	if archive {
 		c.archiveExisting(ctx, filename)
 	}

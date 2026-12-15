@@ -998,16 +998,16 @@ func (p *Poller) finishReviewExecution(exec *reviewExecution, patch db.ReviewRun
 	patch.LeaseHolder = &emptyHolder
 	patch.LeaseExpiresAt = &zeroLease
 	for attempt := 1; attempt <= reviewLedgerRetryAttempts; attempt++ {
+		attemptStarted := time.Now()
 		updated, err := p.db.PatchReviewRunAsHolder(exec.Job.RunID, exec.Holder, time.Now().UTC(), patch)
+		recordLedgerWrite("finalize_run", attemptStarted, err)
 		if err == nil {
-			recordLedgerWrite("finalize_run", now, nil)
 			if updated {
 				p.alertTerminalFailure(exec, patch)
 			}
 			return updated
 		}
 		if attempt == reviewLedgerRetryAttempts {
-			recordLedgerWrite("finalize_run", now, err)
 			log.Printf("[REVIEWER] WARN: finalize review run %s failed after %d attempts: %v", exec.Job.RunID, attempt, err)
 			return false
 		}
@@ -1118,7 +1118,6 @@ func (p *Poller) projectReviewRunError(job ReviewJob, shownBeforeClaim *db.PR, m
 }
 
 func (p *Poller) renewReviewExecutionForPublication(exec *reviewExecution) bool {
-	started := time.Now()
 	for attempt := 1; attempt <= reviewLedgerRetryAttempts; attempt++ {
 		now := time.Now().UTC()
 		leaseExpiresAt := now.Add(ReviewLeaseCompletionGrace)
@@ -1126,12 +1125,11 @@ func (p *Poller) renewReviewExecutionForPublication(exec *reviewExecution) bool 
 			leaseExpiresAt = *run.LeaseExpiresAt
 		}
 		renewed, err := p.db.RenewReviewRunLease(exec.Job.RunID, exec.Holder, now, leaseExpiresAt)
+		recordLedgerWrite("renew_lease", now, err)
 		if err == nil {
-			recordLedgerWrite("renew_lease", started, nil)
 			return renewed
 		}
 		if attempt == reviewLedgerRetryAttempts {
-			recordLedgerWrite("renew_lease", started, err)
 			log.Printf("[REVIEWER] WARN: renew review run %s before publication failed after %d attempts: %v", exec.Job.RunID, attempt, err)
 			return false
 		}
@@ -1181,12 +1179,11 @@ func (p *Poller) finalizeCompletedReviewExecution(exec *reviewExecution, result 
 		ActualModelsJSON: string(modelsJSON), ReviewRunJSON: reviewRunJSON,
 	}
 	var finalizationErr error
-	started := time.Now()
 	for attempt := 1; attempt <= reviewLedgerRetryAttempts; attempt++ {
 		input.LeaseCheckedAt = time.Now().UTC()
 		outcome, err := ledger.FinalizeReviewRunSuccess(input)
+		recordLedgerWrite("finalize_success", input.LeaseCheckedAt, err)
 		if err == nil {
-			recordLedgerWrite("finalize_success", started, nil)
 			completed, success := db.ReviewRunStatusCompleted, "success"
 			crit, med, low := result.CriticalCount, result.MediumCount, result.LowCount
 			p.recordReviewTelemetry(exec, db.ReviewRunPatch{
@@ -1200,7 +1197,6 @@ func (p *Poller) finalizeCompletedReviewExecution(exec *reviewExecution, result 
 			time.Sleep(reviewLedgerRetryBaseDelay << (attempt - 1))
 		}
 	}
-	recordLedgerWrite("finalize_success", started, finalizationErr)
 	return db.ReviewRunFinalizationResult{}, fmt.Errorf("finalize review run %s after %d attempts: %w", exec.Job.RunID, reviewLedgerRetryAttempts, finalizationErr)
 }
 
@@ -1486,11 +1482,11 @@ func (p *Poller) providerAttemptObserver(exec *reviewExecution) service.Provider
 		}
 		attempt := reviewStageAttemptFromEvent(exec.Job.RunID, exec.ExecutionAttempt, event)
 		var persistErr error
-		started := time.Now()
 		for retry := 1; retry <= reviewLedgerRetryAttempts; retry++ {
-			accepted, err := ledger.UpsertReviewStageAttemptAsHolder(&attempt, exec.Holder, time.Now().UTC())
+			attemptStarted := time.Now()
+			accepted, err := ledger.UpsertReviewStageAttemptAsHolder(&attempt, exec.Holder, attemptStarted.UTC())
+			recordLedgerWrite("stage_attempt", attemptStarted, err)
 			if err == nil {
-				recordLedgerWrite("stage_attempt", started, nil)
 				if !accepted {
 					// A definitive fence rejection means this worker must stop doing
 					// provider work even though service-level telemetry observers are
@@ -1506,7 +1502,6 @@ func (p *Poller) providerAttemptObserver(exec *reviewExecution) service.Provider
 				time.Sleep(reviewLedgerRetryBaseDelay << (retry - 1))
 			}
 		}
-		recordLedgerWrite("stage_attempt", started, persistErr)
 		return fmt.Errorf("persist provider attempt for run %s after %d attempts: %w", exec.Job.RunID, reviewLedgerRetryAttempts, persistErr)
 	}
 }

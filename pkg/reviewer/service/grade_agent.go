@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"pr-review-server/pkg/depwatch"
 	"pr-review-server/pkg/grader"
 )
 
@@ -95,7 +96,7 @@ func RunAgentGrade(ctx context.Context, cfg AgentConfig, spawner Spawner, in Gra
 	}
 
 	log.Printf("%s spawning %s (model=%s, items=%d, prompt_chars=%d)", logPrefix, runtime.command, runtime.model, len(in.Items), len(prompt))
-	defer recordAgentCall(runtime.backend, "", "grade", time.Now(), &retErr, runCtx)
+	defer recordAgentCall(runtime.backend, depwatch.OpenRouterAgent, "grade", time.Now(), &retErr, runCtx)
 	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithTools(prompt, gradeAgentTools), headDir,
 		agentChildEnvironment(os.Environ(), "ANTHROPIC_API_KEY", cfg.AnthropicAPIKey))
 	if err != nil {

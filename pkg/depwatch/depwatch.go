@@ -21,6 +21,7 @@ const (
 	OpenRouterMerge     = "openrouter_merge"
 	OpenRouterVerify    = "openrouter_verify"
 	OpenRouterFirstPass = "openrouter_first_pass"
+	OpenRouterAgent     = "openrouter_agent"
 	Jev                 = "jev"
 	ClaudeCLI           = "claude_cli"
 	Gemini              = "gemini"
@@ -36,7 +37,7 @@ const (
 
 // Dependencies is the fixed set of names Record accepts in a rule.
 var Dependencies = []string{
-	OpenRouterFinder, OpenRouterMerge, OpenRouterVerify, OpenRouterFirstPass, Jev, ClaudeCLI, Gemini,
+	OpenRouterFinder, OpenRouterMerge, OpenRouterVerify, OpenRouterFirstPass, OpenRouterAgent, Jev, ClaudeCLI, Gemini,
 	GitHubREST, GitHubGraphQL, GitHubPublish, GitClone, GCS, Postgres, Slack, Jira,
 }
 
@@ -198,10 +199,7 @@ func (w *Watcher) Record(dep, op string, ok bool, code string, dur time.Duration
 		b.codes[code]++
 		roll.Failures++
 	}
-	var text string
-	if !ok || (w.state[dep] != nil && w.state[dep].fired) {
-		text = w.evaluateLocked(dep, now)
-	}
+	text := w.evaluateLocked(dep, now)
 	w.mu.Unlock()
 	w.deliver(dep, text)
 }
@@ -375,9 +373,8 @@ func (w *Watcher) deliver(dep, text string) {
 	w.send(text)
 }
 
-// Tick sends the recovery messages that fired rules owe. Record only
-// evaluates on a call, and a dependency that stopped being called still
-// recovers.
+// Tick evaluates every dependency's rule. Record only evaluates on a call,
+// and a dependency that stopped being called still recovers.
 func (w *Watcher) Tick() {
 	if w == nil {
 		return
@@ -386,11 +383,9 @@ func (w *Watcher) Tick() {
 	var out []owed
 	w.mu.Lock()
 	now := w.now()
-	for dep, st := range w.state {
-		if st.fired {
-			if text := w.evaluateLocked(dep, now); text != "" {
-				out = append(out, owed{dep, text})
-			}
+	for dep := range w.series {
+		if text := w.evaluateLocked(dep, now); text != "" {
+			out = append(out, owed{dep, text})
 		}
 	}
 	w.mu.Unlock()

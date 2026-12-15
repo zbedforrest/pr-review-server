@@ -55,25 +55,62 @@ func TestAgentRunsAreCountedUnderClaudeCLIAndTheirFetchUnderGitClone(t *testing.
 	}
 }
 
-func TestRecordAgentCallLeavesOpenRouterRunsToTheirCallerAndSkipsOurOwnCancel(t *testing.T) {
+func TestRecordAgentCallPicksTheDependencyByBackendAndSkipsOurOwnCancel(t *testing.T) {
 	w := depwatchtest.Install(t)
 	failed := errors.New("agent: codex exited with error: exit status 1")
 	var none error
-	recordAgentCall(AgentBackendOpenRouter, "", "review", time.Now(), &failed, context.Background())
+	recordAgentCall(AgentBackendOpenRouter, depwatch.OpenRouterAgent, "grade", time.Now(), &failed, context.Background())
 	recordAgentCall(AgentBackendOpenRouter, depwatch.OpenRouterVerify, "verify", time.Now(), &failed, context.Background())
-	recordAgentCall(AgentBackendClaude, "", "review", time.Now(), &none, context.Background())
+	recordAgentCall(AgentBackendClaude, depwatch.OpenRouterAgent, "review", time.Now(), &none, context.Background())
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	recordAgentCall(AgentBackendClaude, "", "review", time.Now(), &failed, cancelled)
+	recordAgentCall(AgentBackendClaude, depwatch.OpenRouterAgent, "review", time.Now(), &failed, cancelled)
 
 	if s := depwatchtest.Stats(w, depwatch.ClaudeCLI); s.Calls != 1 || s.Failures != 0 {
 		t.Fatalf("claude_cli = %+v", s)
 	}
-	if s := depwatchtest.Stats(w, depwatch.OpenRouterVerify); s.Calls != 1 || depwatchtest.Codes(w, depwatch.OpenRouterVerify) != "process_exit_error 1" {
-		t.Fatalf("openrouter_verify = %+v", s)
+	for _, dep := range []string{depwatch.OpenRouterAgent, depwatch.OpenRouterVerify} {
+		if s := depwatchtest.Stats(w, dep); s.Calls != 1 || depwatchtest.Codes(w, dep) != "process_exit_error 1" {
+			t.Fatalf("%s = %+v", dep, s)
+		}
 	}
-	if len(w.Snapshot(time.Hour)) != 2 {
-		t.Fatalf("snapshot = %+v", w.Snapshot(time.Hour))
+}
+
+func TestOpenRouterReviewOutsideTheEnsembleIsCountedUnderOpenRouterAgent(t *testing.T) {
+	w := depwatchtest.Install(t)
+	bare, sha := setupLocalBareRepo(t)
+	cloneRoot := t.TempDir()
+	seedAgentCache(t, cloneRoot, "acme", "example", bare)
+	run := func(countedByCaller bool, stream string) error {
+		spawner := &fakeSpawner{proc: &fakeProcess{stdout: bytes.NewBufferString(stream), stderr: &bytes.Buffer{}, killCh: make(chan struct{})}}
+		cfg := AgentConfig{
+			CloneRootDir: cloneRoot, LogsDir: t.TempDir(), WallClock: time.Minute, MaxTurns: 10,
+			Backend: AgentBackendOpenRouter, OpenRouterAPIKey: "fixture", CountedByCaller: countedByCaller,
+		}
+		_, err := RunAgentReview(context.Background(), cfg, spawner, "acme", "example", "main", 1, sha, nil)
+		return err
+	}
+	good := `{"type":"thread.started","thread_id":"thread_123"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"command_execution","status":"completed"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"[]"}}
+{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":20}}
+`
+	if err := run(false, good); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(false, `{"type":"thread.started","thread_id":"thread_123"}`+"\n"); err == nil {
+		t.Fatal("a run with no result succeeded")
+	}
+	if err := run(true, good); err != nil {
+		t.Fatal(err)
+	}
+	s := depwatchtest.Stats(w, depwatch.OpenRouterAgent)
+	if s.Calls != 2 || s.Failures != 1 {
+		t.Fatalf("openrouter_agent = %+v, want the fallback's two runs and not the finder", s)
+	}
+	if s := depwatchtest.Stats(w, depwatch.OpenRouterFinder); s.Calls != 0 {
+		t.Fatalf("the agent runner counted a finder: %+v", s)
 	}
 }
 

@@ -14,13 +14,14 @@ import (
 	"pr-review-server/pkg/depwatch/depwatchtest"
 )
 
-func TestStructuredCallIsCountedOnceUnderItsDependencyAfterRetries(t *testing.T) {
+func TestStructuredCallCountsEveryAttemptUnderItsDependency(t *testing.T) {
 	w := depwatchtest.Install(t)
 	structuredBackoff = []time.Duration{time.Millisecond}
-	status := http.StatusTooManyRequests
+	var failing []int
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
-		if status != http.StatusOK {
-			rw.WriteHeader(status)
+		if len(failing) > 0 {
+			rw.WriteHeader(failing[0])
+			failing = failing[1:]
 			return
 		}
 		_, _ = io.WriteString(rw, `{"choices":[{"message":{"content":"{}"}}]}`)
@@ -29,17 +30,21 @@ func TestStructuredCallIsCountedOnceUnderItsDependencyAfterRetries(t *testing.T)
 	req := StructuredRequest{User: "u", SchemaName: "s", Schema: json.RawMessage(`{}`)}
 
 	merge := NewOpenRouterClient("key", srv.URL, "vendor/model", false).For(depwatch.OpenRouterMerge)
-	if _, call, err := merge.CompleteStructured(context.Background(), req); err == nil || call.Attempts != structuredAttempts {
+	failing = []int{http.StatusTooManyRequests, http.StatusBadGateway}
+	if _, call, err := merge.CompleteStructured(context.Background(), req); err != nil || call.Attempts != 3 {
 		t.Fatalf("err=%v attempts=%d", err, call.Attempts)
 	}
-	status = http.StatusBadRequest
+	if s := depwatchtest.Stats(w, depwatch.OpenRouterMerge); s.Calls != 3 || s.Failures != 2 || depwatchtest.Codes(w, depwatch.OpenRouterMerge) != "http_429 1, http_5xx 1" {
+		t.Fatalf("merge after two failed attempts and a success = %+v", s)
+	}
+	failing = []int{http.StatusBadRequest}
 	if _, _, err := merge.CompleteStructured(context.Background(), req); err == nil {
 		t.Fatal("a 400 succeeded")
 	}
-	status = http.StatusOK
-	if _, _, err := merge.CompleteStructured(context.Background(), req); err != nil {
-		t.Fatal(err)
+	if s := depwatchtest.Stats(w, depwatch.OpenRouterMerge); s.Calls != 4 || s.Failures != 3 {
+		t.Fatalf("merge = %+v", s)
 	}
+
 	verify := NewOpenRouterClient("key", srv.URL, "vendor/model", false).For(depwatch.OpenRouterVerify)
 	if _, _, err := verify.CompleteStructured(context.Background(), req); err != nil {
 		t.Fatal(err)
@@ -51,10 +56,6 @@ func TestStructuredCallIsCountedOnceUnderItsDependencyAfterRetries(t *testing.T)
 	}
 	if _, _, err := NewOpenRouterClient("key", srv.URL, "m", false).CompleteStructured(context.Background(), req); err != nil {
 		t.Fatal(err)
-	}
-
-	if s := depwatchtest.Stats(w, depwatch.OpenRouterMerge); s.Calls != 3 || s.Failures != 2 || depwatchtest.Codes(w, depwatch.OpenRouterMerge) != "http_429 1, http_4xx 1" {
-		t.Fatalf("merge = %+v", s)
 	}
 	if s := depwatchtest.Stats(w, depwatch.OpenRouterVerify); s.Calls != 1 || s.Failures != 0 {
 		t.Fatalf("verify = %+v, a cancelled call must not count", s)

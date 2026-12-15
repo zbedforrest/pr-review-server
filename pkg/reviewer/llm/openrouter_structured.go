@@ -100,9 +100,7 @@ var (
 
 // CompleteStructured runs one schema-enforced completion and returns the
 // reply text (JSON matching the schema) and what served it.
-func (c *OpenRouterClient) CompleteStructured(ctx context.Context, req StructuredRequest) (_ string, _ Call, err error) {
-	started := time.Now()
-	defer func() { recordOpenRouter(c.dependency, "structured", started, err) }()
+func (c *OpenRouterClient) CompleteStructured(ctx context.Context, req StructuredRequest) (string, Call, error) {
 	model := req.Model
 	if model == "" {
 		model = c.model
@@ -127,7 +125,9 @@ func (c *OpenRouterClient) CompleteStructured(ctx context.Context, req Structure
 	var lastErr error
 	for attempt := 1; attempt <= structuredAttempts; attempt++ {
 		call.Attempts = attempt
+		attemptStarted := time.Now()
 		content, retry, err := c.structuredOnce(ctx, payload, &call)
+		recordOpenRouter(c.dependency, "structured", attemptStarted, err)
 		if err == nil {
 			call.Latency = time.Since(start)
 			return content, call, nil
