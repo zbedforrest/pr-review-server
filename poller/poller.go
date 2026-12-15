@@ -2470,7 +2470,7 @@ func buildReviewSidecar(owner, repo string, prNumber int, commitSHA string, rr *
 	pl.CarriedFindings = rr.Carried
 	pl.Scope = rr.Scope
 	if rr.InlinePreviewPolicy != nil {
-		publisher.StampInlinePreview(pl.Findings, rr.Diff, *rr.InlinePreviewPolicy)
+		pl.InlinePreview = publisher.StampInlinePreview(pl.Findings, rr.Diff, *rr.InlinePreviewPolicy)
 	}
 	pl.ReviewRun = rr.ReviewRun
 	body, err := json.Marshal(pl)

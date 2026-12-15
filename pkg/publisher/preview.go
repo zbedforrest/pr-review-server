@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"pr-review-server/pkg/reviewer/payload"
+	"pr-review-server/pkg/reviewer/types"
 )
 
 // Reasons PreviewInline gives for a finding that would not post inline. A
@@ -82,8 +83,38 @@ func (v InlinePreview) withSuggestion(f payload.Finding, commentable map[string]
 	return v
 }
 
-// StampInlinePreview writes PreviewInline's outcome onto each finding.
-func StampInlinePreview(findings []payload.Finding, diff string, p Policy) {
+// PreviewSettingsOf is the settings PreviewInline decides under right now:
+// the policy fields it reads and the process switches as they resolve.
+func PreviewSettingsOf(p Policy) payload.InlinePreviewSettings {
+	p = p.withDefaults()
+	return payload.InlinePreviewSettings{
+		InlineCap: p.InlineCap, InlinePRCap: p.InlinePRCap, InlineMinSeverity: p.InlineMinSeverity,
+		LibraryClaimHold: p.LibraryClaimHold, RegressionEvidence: p.RegressionEvidence,
+		LegacyTitles: p.LegacyTitles, LegacyClamp: p.LegacyClamp,
+		Switches: map[string]bool{
+			GateEndorsedInlineEnv:       GateEndorsesInline(&types.Verification{GateApplied: true, Gate: "GOOD"}),
+			InlineOperationalRiskEnv:    InlineOperationalRiskEnabled(),
+			RenderHygieneEnv:            RenderHygieneEnabled(),
+			types.DiscountGateEnv:       types.DiscountGateEnabled(),
+			types.ConditionHedgeGateEnv: types.ConditionHedgeGateEnabled(),
+		},
+	}
+}
+
+// PolicyFromPreviewSettings is the default policy with the recorded fields.
+// The switches are process environment, which the caller sets.
+func PolicyFromPreviewSettings(s payload.InlinePreviewSettings) Policy {
+	p := DefaultPolicy()
+	p.InlineCap, p.InlinePRCap, p.InlineMinSeverity = s.InlineCap, s.InlinePRCap, s.InlineMinSeverity
+	p.LibraryClaimHold, p.RegressionEvidence = s.LibraryClaimHold, s.RegressionEvidence
+	p.LegacyTitles, p.LegacyClamp = s.LegacyTitles, s.LegacyClamp
+	return p
+}
+
+// StampInlinePreview writes PreviewInline's outcome onto each finding and
+// returns the settings it decided under, for the sidecar to carry.
+func StampInlinePreview(findings []payload.Finding, diff string, p Policy) *payload.InlinePreviewSettings {
+	settings := PreviewSettingsOf(p)
 	preview := PreviewInline(findings, diff, p)
 	for i := range findings {
 		v := preview[findings[i].ID]
@@ -91,6 +122,7 @@ func StampInlinePreview(findings []payload.Finding, diff string, p Policy) {
 		f.WouldPost, f.WouldPostReason = &v.WouldPost, v.Reason
 		f.SuggestionPost, f.SuggestionStartLine, f.SuggestionEndLine = v.SuggestionPost, v.SuggestionStartLine, v.SuggestionEndLine
 	}
+	return &settings
 }
 
 // CommentableFromDiff is CommentableLines for every file of a unified diff,

@@ -166,6 +166,8 @@ func TestBuildReviewSidecar_StampsWouldPostOnlyWithAPreviewPolicy(t *testing.T) 
 	assert.Equal(t, want.Reason, got.Findings[0].WouldPostReason)
 	assert.NotEmpty(t, got.Findings[0].WouldPostReason)
 	assert.Equal(t, publisher.SuggestionNone, got.Findings[0].SuggestionPost)
+	require.NotNil(t, got.InlinePreview)
+	assert.Equal(t, publisher.PreviewSettingsOf(policy), *got.InlinePreview)
 }
 
 func TestSnapshotConfidence_IgnoresTheLiveLedger(t *testing.T) {

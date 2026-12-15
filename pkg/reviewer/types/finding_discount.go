@@ -5,12 +5,17 @@ import (
 	"strings"
 )
 
+const (
+	DiscountGateEnv       = "PUBLISH_DISCOUNT_GATE"
+	ConditionHedgeGateEnv = "PUBLISH_CONDITION_HEDGE_GATE"
+)
+
 // DiscountGateEnabled is the kill switch for the discount-aware gate: a
 // contract that discounts its own finding is capped at LOW and never goes
 // inline, and a CRITICAL needs the same contract as a MEDIUM to be shown.
 // PUBLISH_DISCOUNT_GATE=false restores the previous behaviour.
 func DiscountGateEnabled() bool {
-	return os.Getenv("PUBLISH_DISCOUNT_GATE") != "false"
+	return os.Getenv(DiscountGateEnv) != "false"
 }
 
 // ConditionHedgeGateEnabled extends the discount gate to an uncertainty line
@@ -19,7 +24,7 @@ func DiscountGateEnabled() bool {
 // rule hid 101 correct findings to remove 22 incorrect ones, so it ships
 // behind PUBLISH_CONDITION_HEDGE_GATE=true, default off.
 func ConditionHedgeGateEnabled() bool {
-	return os.Getenv("PUBLISH_CONDITION_HEDGE_GATE") == "true"
+	return os.Getenv(ConditionHedgeGateEnv) == "true"
 }
 
 const (

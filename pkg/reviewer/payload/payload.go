@@ -64,6 +64,9 @@ type Payload struct {
 	// staleness filter. Absent when the feature is off or no prior review
 	// exists, so legacy sidecars are byte-identical.
 	CarriedFindings *CarryForwardInfo `json:"carried_findings,omitempty"`
+	// InlinePreview is set with the findings' would_post stamps: the publish
+	// settings they were computed under.
+	InlinePreview *InlinePreviewSettings `json:"inline_preview,omitempty"`
 
 	// Scope records the base the review diffed against and the changed paths
 	// it left out because their content came from the base branch. Absent on
@@ -967,4 +970,19 @@ func HunkNewRange(hunk string) (newStart, newCount int, ok bool) {
 		return 0, 0, false
 	}
 	return parseHunkHeader(header)
+}
+
+// InlinePreviewSettings is every publish setting a would_post stamp depends
+// on. Switches holds the process switches by environment variable name,
+// which are not part of the publish policy and so cannot be read back from
+// the findings.
+type InlinePreviewSettings struct {
+	InlineCap          int             `json:"inline_cap"`
+	InlinePRCap        int             `json:"inline_pr_cap"`
+	InlineMinSeverity  string          `json:"inline_min_severity"`
+	LibraryClaimHold   bool            `json:"library_claim_hold"`
+	RegressionEvidence bool            `json:"regression_evidence"`
+	LegacyTitles       bool            `json:"legacy_titles"`
+	LegacyClamp        bool            `json:"legacy_clamp"`
+	Switches           map[string]bool `json:"switches"`
 }
