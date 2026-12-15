@@ -15,20 +15,22 @@ type transport struct {
 }
 
 // Transport wraps base so every round trip is recorded on the default
-// watcher under the dependency classify returns.
+// watcher under the dependency classify returns. A nil base is
+// http.DefaultTransport as it stands at request time.
 func Transport(base http.RoundTripper, classify Classify) http.RoundTripper {
-	if base == nil {
-		base = http.DefaultTransport
-	}
 	return &transport{base: base, classify: classify}
 }
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
 	if Default() == nil {
-		return t.base.RoundTrip(req)
+		return base.RoundTrip(req)
 	}
 	start := time.Now()
-	resp, err := t.base.RoundTrip(req)
+	resp, err := base.RoundTrip(req)
 	if err != nil {
 		if code, counted := ErrCode(err); counted {
 			if dep, _, _ := t.classify(req, nil); dep != "" {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"pr-review-server/pkg/depwatch"
 	"pr-review-server/pkg/reviewer/ensemble"
 	"pr-review-server/pkg/reviewer/llm"
 	"pr-review-server/pkg/reviewer/runconfig"
@@ -42,6 +43,7 @@ type EnsembleRun struct {
 	Status        string  `json:"status"` // valid, valid_unmerged, parse_fallback, failed, cancelled
 	Error         string  `json:"error,omitempty"`
 	ErrorClass    string  `json:"error_class,omitempty"`
+	ErrorCode     string  `json:"error_code,omitempty"`
 	DurationMS    int64   `json:"duration_ms"`
 	Findings      int     `json:"findings"`
 	CostUSD       float64 `json:"cost_usd"`
@@ -116,6 +118,7 @@ func (p *Poller) runEnsembleStage(ctx context.Context, execution *reviewExecutio
 	review, report, err := p.runEnsembleAgentsForExecution(ctx, execution, ens, base, pr.Owner, pr.Repo, result.BaseRef, pr.Number, pr.CommitSHA)
 	defer func() { execution.Ensemble = &report }()
 	p.recordEnsembleFinderOutcomes(report.Runs, base.Model)
+	recordFinderCalls(report.Runs, base.Backend)
 	if errors.Is(err, errEnsembleTooFewValid) {
 		report.StopReason, report.Fallback = "fallback", ens.FallbackProfile
 		logEnsembleReport(pr.Owner, pr.Repo, pr.Number, report)
@@ -378,7 +381,7 @@ func (p *Poller) mergeEnsemble(ctx context.Context, execution *reviewExecution, 
 		}
 		attempt++
 		started := time.Now().UTC()
-		client := llm.NewOpenRouterClient(p.cfg.OpenRouterAPIKey, p.cfg.OpenRouterBaseURL, m, false)
+		client := llm.NewOpenRouterClient(p.cfg.OpenRouterAPIKey, p.cfg.OpenRouterBaseURL, m, false).For(depwatch.OpenRouterMerge)
 		last = ensemble.Merge(ctx, runs, &ensemble.LLMAuthor{Client: client, Model: m}, opts)
 		completed := time.Now().UTC()
 		totalCost += last.Call.CostUSD
@@ -486,15 +489,19 @@ func ensembleRuns(all, merged []ensembleOutcome, cancelled map[int]bool, parentD
 		case containsInvocation(merged, o.invocation):
 			r.Status, r.Merged = "valid", true
 		case o.err == nil && o.review != nil && o.review.ParseFallback:
-			r.Status = "parse_fallback"
+			r.Status, r.ErrorCode = "parse_fallback", "parse_fallback"
 		case o.err == nil && o.review != nil:
 			r.Status = "valid_unmerged"
 		case !o.invoked || cancelled[o.invocation] || (!parentDeadline && errors.Is(o.err, context.Canceled)):
 			r.Status = "cancelled"
 		default:
-			r.Status, r.Error = "failed", errString(o.err)
+			r.Status, r.Error, r.ErrorCode = "failed", errString(o.err), service.AgentErrorCode(o.err)
 			if errors.Is(o.err, service.ErrCloneFailed) || errors.Is(o.err, service.ErrCloneTimeout) {
 				r.ErrorClass = ensembleErrorClassCheckout
+			}
+			// The review's own budget ran out under the run.
+			if parentDeadline && r.ErrorCode == "context_canceled" {
+				r.ErrorCode = "deadline_exceeded"
 			}
 		}
 		if o.review != nil {

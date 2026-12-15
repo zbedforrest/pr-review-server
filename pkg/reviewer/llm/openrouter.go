@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/fatih/color"
+
+	"pr-review-server/pkg/depwatch"
 )
 
 const (
@@ -31,6 +33,14 @@ type OpenRouterClient struct {
 	apiKey     string
 	model      string
 	verbose    bool
+	// dependency is the depwatch name structured calls are counted under.
+	dependency string
+}
+
+// For makes the client count its structured calls under dep and returns it.
+func (c *OpenRouterClient) For(dep string) *OpenRouterClient {
+	c.dependency = dep
+	return c
 }
 
 // NewOpenRouterClient creates a new OpenRouter API client. Empty baseURL and
@@ -126,7 +136,9 @@ func (c *OpenRouterClient) GetReviewStream(prompt string, w io.Writer) (string, 
 	return reviewContent, promptTokens, completionTokens, totalTokens, nil
 }
 
-func (c *OpenRouterClient) chatCompletion(ctx context.Context, reqBody openRouterChatRequest, requireContent bool) (string, int32, int32, int32, error) {
+func (c *OpenRouterClient) chatCompletion(ctx context.Context, reqBody openRouterChatRequest, requireContent bool) (_ string, _, _, _ int32, err error) {
+	started := time.Now()
+	defer func() { recordOpenRouter(depwatch.OpenRouterFirstPass, "chat", started, err) }()
 	payload, err := json.Marshal(reqBody)
 	if err != nil {
 		return "", 0, 0, 0, fmt.Errorf("OpenRouter request encoding failed: %w", err)
@@ -151,10 +163,10 @@ func (c *OpenRouterClient) chatCompletion(ctx context.Context, reqBody openRoute
 	}
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return "", 0, 0, 0, fmt.Errorf("OpenRouter API authentication failed - your OPENROUTER_API_KEY may be invalid or expired: %s", errorSummary(body, resp.StatusCode))
+		return "", 0, 0, 0, &apiError{resp.StatusCode, fmt.Sprintf("OpenRouter API authentication failed - your OPENROUTER_API_KEY may be invalid or expired: %s", errorSummary(body, resp.StatusCode))}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", 0, 0, 0, fmt.Errorf("OpenRouter API request failed: %s", errorSummary(body, resp.StatusCode))
+		return "", 0, 0, 0, &apiError{resp.StatusCode, fmt.Sprintf("OpenRouter API request failed: %s", errorSummary(body, resp.StatusCode))}
 	}
 
 	var parsed openRouterChatResponse
@@ -163,7 +175,7 @@ func (c *OpenRouterClient) chatCompletion(ctx context.Context, reqBody openRoute
 	}
 	// OpenRouter can report provider failures inside an HTTP 200 body.
 	if parsed.Error != nil {
-		return "", 0, 0, 0, fmt.Errorf("OpenRouter API error: %s", parsed.Error.Message)
+		return "", 0, 0, 0, bodyError(parsed.Error)
 	}
 	if len(parsed.Choices) == 0 {
 		return "", 0, 0, 0, fmt.Errorf("no response from OpenRouter API")

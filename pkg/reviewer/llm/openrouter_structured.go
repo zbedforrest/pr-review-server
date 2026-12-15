@@ -100,7 +100,9 @@ var (
 
 // CompleteStructured runs one schema-enforced completion and returns the
 // reply text (JSON matching the schema) and what served it.
-func (c *OpenRouterClient) CompleteStructured(ctx context.Context, req StructuredRequest) (string, Call, error) {
+func (c *OpenRouterClient) CompleteStructured(ctx context.Context, req StructuredRequest) (_ string, _ Call, err error) {
+	started := time.Now()
+	defer func() { recordOpenRouter(c.dependency, "structured", started, err) }()
 	model := req.Model
 	if model == "" {
 		model = c.model
@@ -163,17 +165,17 @@ func (c *OpenRouterClient) structuredOnce(ctx context.Context, payload []byte, c
 		return "", true, fmt.Errorf("OpenRouter API response read failed: %w", err)
 	}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError {
-		return "", true, fmt.Errorf("OpenRouter API request failed: %s", errorSummary(body, resp.StatusCode))
+		return "", true, &apiError{resp.StatusCode, fmt.Sprintf("OpenRouter API request failed: %s", errorSummary(body, resp.StatusCode))}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", false, fmt.Errorf("OpenRouter API request failed: %s", errorSummary(body, resp.StatusCode))
+		return "", false, &apiError{resp.StatusCode, fmt.Sprintf("OpenRouter API request failed: %s", errorSummary(body, resp.StatusCode))}
 	}
 	var r structuredReply
 	if err := json.Unmarshal(body, &r); err != nil {
 		return "", true, fmt.Errorf("OpenRouter API returned unparseable response: %w", err)
 	}
 	if r.Error != nil {
-		return "", true, fmt.Errorf("OpenRouter API error: %s", r.Error.Message)
+		return "", true, bodyError(r.Error)
 	}
 	if len(r.Choices) == 0 || r.Choices[0].Message.Content == "" {
 		return "", true, fmt.Errorf("OpenRouter API returned no content")

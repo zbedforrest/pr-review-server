@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"pr-review-server/pkg/depwatch"
 )
 
 const (
@@ -77,9 +79,19 @@ func NewClaudeCodeClient(model, thinking string, verbose bool) *ClaudeCodeClient
 	}
 }
 
-func (c *ClaudeCodeClient) GetReview(prompt string) (string, int32, int32, int32, error) {
+func (c *ClaudeCodeClient) GetReview(prompt string) (_ string, _, _, _ int32, retErr error) {
 	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
 	defer cancel()
+	started := time.Now()
+	defer func() {
+		code := ""
+		if ctx.Err() == context.DeadlineExceeded {
+			code = "deadline_exceeded"
+		} else if retErr != nil {
+			code = "process_exit_error"
+		}
+		depwatch.Record(depwatch.ClaudeCLI, "first_pass", retErr == nil, code, time.Since(started))
+	}()
 
 	args := []string{
 		"-p",

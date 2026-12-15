@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"regexp"
 	"time"
+
+	"pr-review-server/pkg/depwatch"
 )
 
 const (
@@ -83,7 +85,10 @@ type Answer struct {
 // Ask sends state and questions and returns one answer per question. State
 // is scrubbed of credential-shaped strings first and keeps its field order. Rejections that carry no
 // usage are retried; anything else is the caller's cue to fall back.
-func (c *Client) Ask(ctx context.Context, state any, questions map[string]Question) (map[string]Answer, error) {
+func (c *Client) Ask(ctx context.Context, state any, questions map[string]Question) (_ map[string]Answer, retErr error) {
+	started := time.Now()
+	status := 0
+	defer func() { record(started, status, retErr) }()
 	scrubbed := Scrub(state)
 	if scrubbed == nil {
 		return nil, fmt.Errorf("could not prepare Jev state")
@@ -94,7 +99,6 @@ func (c *Client) Ask(ctx context.Context, state any, questions map[string]Questi
 	}
 	var raw []byte
 	for attempt := 1; ; attempt++ {
-		var status int
 		raw, status, err = c.send(ctx, body)
 		if err == nil && status == http.StatusOK {
 			break
@@ -123,6 +127,28 @@ func (c *Client) Ask(ctx context.Context, state any, questions map[string]Questi
 		}
 	}
 	return reply.Answers, nil
+}
+
+// record counts one Ask, after its retries, under the jev dependency. A
+// cancelled Ask is not counted.
+func record(started time.Time, status int, err error) {
+	if err == nil {
+		depwatch.Record(depwatch.Jev, "ask", true, "", time.Since(started))
+		return
+	}
+	code := "bad_response"
+	if ok, httpCode := depwatch.HTTPCode(status); status != 0 && status != http.StatusOK {
+		code = httpCode
+		if ok {
+			code = depwatch.CodeHTTP4xx
+		}
+	} else if status == 0 {
+		var counted bool
+		if code, counted = depwatch.ErrCode(err); !counted {
+			return
+		}
+	}
+	depwatch.Record(depwatch.Jev, "ask", false, code, time.Since(started))
 }
 
 func retryable(status int) bool {

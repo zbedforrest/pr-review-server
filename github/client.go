@@ -79,7 +79,7 @@ func (c *Client) clientFor(ctx context.Context, owner, repo string) (*github.Cli
 		return gh, nil
 	}
 	ts := &installationTokenSource{appClient: c.appClient, installationID: installationID}
-	gh := github.NewClient(oauth2.NewClient(context.Background(), ts))
+	gh := github.NewClient(watched(oauth2.NewClient(context.Background(), ts)))
 	if base := c.appClient.baseURL(); base != githubAPIBase {
 		u, err := url.Parse(base + "/")
 		if err != nil {
@@ -130,7 +130,7 @@ func (c *Client) SetAppClient(ac *AppClient) {
 
 	// Replace the static token source with one that refreshes via AppClient
 	ts := &appTokenSource{appClient: ac}
-	tc := oauth2.NewClient(context.Background(), ts)
+	tc := watched(oauth2.NewClient(context.Background(), ts))
 	c.gh = github.NewClient(tc)
 	c.ghv4 = githubv4.NewClient(tc)
 	c.httpClient = tc
@@ -491,7 +491,7 @@ func NewClient(token, username string) *Client {
 	ts := oauth2.StaticTokenSource(
 		&oauth2.Token{AccessToken: token},
 	)
-	tc := oauth2.NewClient(ctx, ts)
+	tc := watched(oauth2.NewClient(ctx, ts))
 
 	return &Client{
 		gh:         github.NewClient(tc),

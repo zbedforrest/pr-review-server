@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"pr-review-server/pkg/depwatch"
+	"pr-review-server/pkg/depwatch/depwatchtest"
 )
 
 func newJiraServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, *JiraFetcher) {
@@ -152,4 +156,25 @@ func TestFetchAllSkipsFailuresAndLogsThem(t *testing.T) {
 func TestFetchAllWithNilFetcherOrNoKeysReturnsNothing(t *testing.T) {
 	assert.Empty(t, FetchAll(context.Background(), nil, []string{"XO-1"}, nil))
 	assert.Empty(t, FetchAll(context.Background(), &fakeFetcher{}, nil, nil))
+}
+
+func TestJiraFetchIsCountedAndAMissingTicketIsNotAFailure(t *testing.T) {
+	w := depwatchtest.Install(t)
+	status := http.StatusNotFound
+	_, f := newJiraServer(t, func(rw http.ResponseWriter, _ *http.Request) {
+		if status != http.StatusOK {
+			http.Error(rw, "nope", status)
+			return
+		}
+		_, _ = io.WriteString(rw, `{"key":"XO-1","fields":{"summary":"s"}}`)
+	})
+	_, _ = f.Fetch(context.Background(), "XO-404")
+	status = http.StatusServiceUnavailable
+	_, _ = f.Fetch(context.Background(), "XO-503")
+	status = http.StatusOK
+	_, err := f.Fetch(context.Background(), "XO-1")
+	require.NoError(t, err)
+	s := depwatchtest.Stats(w, depwatch.Jira)
+	assert.Equal(t, 3, s.Calls)
+	assert.Equal(t, []depwatch.CodeCount{{Code: depwatch.CodeHTTP5xx, Count: 1}}, s.TopCodes)
 }

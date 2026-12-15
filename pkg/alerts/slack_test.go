@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"pr-review-server/pkg/depwatch"
+	"pr-review-server/pkg/depwatch/depwatchtest"
 )
 
 func TestSlackPostsOncePerKeyPerWindow(t *testing.T) {
@@ -109,5 +112,28 @@ func TestSlackErrorsDoNotLeakTheWebhookURL(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "secret-token") {
 		t.Fatalf("error leaks the webhook URL: %v", err)
+	}
+}
+
+func TestSlackPostOutcomeIsCountedOncePerPost(t *testing.T) {
+	w := depwatchtest.Install(t)
+	status := http.StatusBadGateway
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { rw.WriteHeader(status) }))
+	defer srv.Close()
+	s := NewSlack(srv.URL)
+	s.Backoff = time.Millisecond
+	if sent, err := s.Post(context.Background(), "a", "text"); sent || err == nil {
+		t.Fatalf("sent=%t err=%v", sent, err)
+	}
+	status = http.StatusOK
+	if sent, err := s.Post(context.Background(), "a", "text"); !sent || err != nil {
+		t.Fatalf("sent=%t err=%v", sent, err)
+	}
+	if sent, _ := s.Post(context.Background(), "a", "text"); sent {
+		t.Fatal("a deduped post went out")
+	}
+	got := depwatchtest.Stats(w, depwatch.Slack)
+	if got.Calls != 2 || got.Failures != 1 || depwatchtest.Codes(w, depwatch.Slack) != "http_5xx 1" {
+		t.Fatalf("slack = %+v", got)
 	}
 }

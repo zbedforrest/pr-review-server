@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"pr-review-server/pkg/depwatch"
 )
 
 const (
@@ -80,7 +82,10 @@ type jiraComment struct {
 	Body    json.RawMessage              `json:"body"`
 }
 
-func (f *JiraFetcher) Fetch(ctx context.Context, key string) (Ticket, error) {
+func (f *JiraFetcher) Fetch(ctx context.Context, key string) (_ Ticket, err error) {
+	started := time.Now()
+	status := 0
+	defer func() { recordFetch(started, status, err) }()
 	base := strings.TrimRight(f.BaseURL, "/")
 	endpoint := base + "/rest/api/3/issue/" + url.PathEscape(key) +
 		"?fields=" + url.QueryEscape("summary,status,issuetype,description,comment") + "&expand=renderedFields"
@@ -100,6 +105,7 @@ func (f *JiraFetcher) Fetch(ctx context.Context, key string) (Ticket, error) {
 		return Ticket{}, fmt.Errorf("jira %s: %w", key, err)
 	}
 	defer resp.Body.Close()
+	status = resp.StatusCode
 	if resp.StatusCode == http.StatusNotFound {
 		return Ticket{}, fmt.Errorf("jira %s: %w", key, ErrNotFound)
 	}
@@ -118,6 +124,25 @@ func (f *JiraFetcher) Fetch(ctx context.Context, key string) (Ticket, error) {
 		issue.Key = key
 	}
 	return ticketFromIssue(base, issue), nil
+}
+
+// recordFetch counts one ticket fetch under the jira dependency. A missing
+// ticket is an answer and a cancelled fetch is not counted.
+func recordFetch(started time.Time, status int, err error) {
+	if err == nil || status == http.StatusNotFound {
+		depwatch.Record(depwatch.Jira, "fetch", true, "", time.Since(started))
+		return
+	}
+	code := "bad_response"
+	if ok, httpCode := depwatch.HTTPCode(status); status != 0 && !ok {
+		code = httpCode
+	} else if status == 0 {
+		var counted bool
+		if code, counted = depwatch.ErrCode(err); !counted {
+			return
+		}
+	}
+	depwatch.Record(depwatch.Jira, "fetch", false, code, time.Since(started))
 }
 
 func ticketFromIssue(base string, issue jiraIssue) Ticket {

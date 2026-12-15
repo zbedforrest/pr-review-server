@@ -2,6 +2,7 @@ package gcs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -10,7 +11,10 @@ import (
 	"time"
 
 	"cloud.google.com/go/storage"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
+
+	"pr-review-server/pkg/depwatch"
 )
 
 // Client wraps the GCS storage client
@@ -106,8 +110,29 @@ func (c *Client) archiveExisting(ctx context.Context, filename string) {
 	log.Printf("[GCS] Archived overwritten object: gs://%s/%s", c.bucketName, archiveName)
 }
 
+// recordUpload counts one upload under the gcs dependency. A cancelled
+// upload is not counted.
+func recordUpload(started time.Time, err error) {
+	if err == nil {
+		depwatch.Record(depwatch.GCS, "upload", true, "", time.Since(started))
+		return
+	}
+	var apiErr *googleapi.Error
+	if errors.As(err, &apiErr) {
+		if _, code := depwatch.HTTPCode(apiErr.Code); code != "" {
+			depwatch.Record(depwatch.GCS, "upload", false, code, time.Since(started))
+			return
+		}
+	}
+	if code, counted := depwatch.ErrCode(err); counted {
+		depwatch.Record(depwatch.GCS, "upload", false, code, time.Since(started))
+	}
+}
+
 // UploadReview uploads review content to GCS and returns the object path.
-func (c *Client) UploadReview(ctx context.Context, owner, repo string, prNumber int, commitSHA string, content []byte) (string, error) {
+func (c *Client) UploadReview(ctx context.Context, owner, repo string, prNumber int, commitSHA string, content []byte) (_ string, err error) {
+	started := time.Now()
+	defer func() { recordUpload(started, err) }()
 	filename := ReviewFileName(owner, repo, prNumber, commitSHA)
 
 	c.archiveExisting(ctx, filename)
@@ -150,7 +175,9 @@ func (c *Client) UploadImmutableReviewArtifact(ctx context.Context, filename, co
 	return c.uploadReviewArtifact(ctx, filename, contentType, content, false)
 }
 
-func (c *Client) uploadReviewArtifact(ctx context.Context, filename, contentType string, content []byte, archive bool) error {
+func (c *Client) uploadReviewArtifact(ctx context.Context, filename, contentType string, content []byte, archive bool) (err error) {
+	started := time.Now()
+	defer func() { recordUpload(started, err) }()
 	if archive {
 		c.archiveExisting(ctx, filename)
 	}

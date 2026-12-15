@@ -37,7 +37,7 @@ const rewriteTools = "Read"
 // RunRewrite asks the model for a short title and a direct body for each
 // item. It reads no repository: the rewrite may use only what the finding
 // already says.
-func RunRewrite(ctx context.Context, cfg AgentConfig, spawner Spawner, in RewriteInput) (*RewriteResult, error) {
+func RunRewrite(ctx context.Context, cfg AgentConfig, spawner Spawner, in RewriteInput) (_ *RewriteResult, retErr error) {
 	if cfg.MaxTurns <= 0 || cfg.WallClock <= 0 {
 		return nil, errors.New("rewrite: MaxTurns and WallClock must be > 0")
 	}
@@ -67,6 +67,7 @@ func RunRewrite(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rewrit
 	runCtx, cancel := context.WithTimeout(ctx, cfg.WallClock)
 	defer cancel()
 	started := time.Now()
+	defer recordAgentCall(runtime.backend, "", "rewrite", time.Now(), &retErr, runCtx)
 	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithToolsAndSchema(prompt, rewriteTools, rewrite.JSONSchema), dir,
 		agentChildEnvironment(os.Environ(), "ANTHROPIC_API_KEY", cfg.AnthropicAPIKey))
 	if err != nil {

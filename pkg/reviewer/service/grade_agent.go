@@ -38,7 +38,7 @@ const gradeAgentTools = "Read,Grep,Glob"
 
 // RunAgentGrade runs a read-only agent over a head worktree, with a second
 // worktree at the diff base, and returns its grades for in.Items.
-func RunAgentGrade(ctx context.Context, cfg AgentConfig, spawner Spawner, in GradeAgentInput) (*GradeAgentResult, error) {
+func RunAgentGrade(ctx context.Context, cfg AgentConfig, spawner Spawner, in GradeAgentInput) (_ *GradeAgentResult, retErr error) {
 	if cfg.MaxTurns <= 0 || cfg.WallClock <= 0 {
 		return nil, errors.New("grade agent: MaxTurns and WallClock must be > 0")
 	}
@@ -95,6 +95,7 @@ func RunAgentGrade(ctx context.Context, cfg AgentConfig, spawner Spawner, in Gra
 	}
 
 	log.Printf("%s spawning %s (model=%s, items=%d, prompt_chars=%d)", logPrefix, runtime.command, runtime.model, len(in.Items), len(prompt))
+	defer recordAgentCall(runtime.backend, "", "grade", time.Now(), &retErr, runCtx)
 	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithTools(prompt, gradeAgentTools), headDir,
 		agentChildEnvironment(os.Environ(), "ANTHROPIC_API_KEY", cfg.AnthropicAPIKey))
 	if err != nil {

@@ -89,7 +89,7 @@ func NewAppClient(appID, privateKeyPath, installationID string) (*AppClient, err
 		appID:          appID,
 		installationID: installationID,
 		privateKey:     key,
-		httpClient:     &http.Client{Timeout: 30 * time.Second},
+		httpClient:     watched(&http.Client{Timeout: 30 * time.Second}),
 		apiBase:        githubAPIBase,
 	}
 
@@ -345,7 +345,7 @@ func (c *AppClient) updateGitHubClients(token string) {
 
 	ctx := context.Background()
 	ts := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})
-	tc := oauth2.NewClient(ctx, ts)
+	tc := watched(oauth2.NewClient(ctx, ts))
 
 	c.gh = gogithub.NewClient(tc)
 	c.ghv4 = githubv4.NewClient(tc)

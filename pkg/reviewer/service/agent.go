@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"pr-review-server/pkg/depwatch"
 	"pr-review-server/pkg/reviewer/heal"
 	"pr-review-server/pkg/reviewer/llm"
 	"pr-review-server/pkg/reviewer/payload"
@@ -433,6 +434,11 @@ func RunAgentReview(
 	runCtx, cancel := context.WithTimeout(ctx, wallClock)
 	defer cancel()
 	agentStartedAt = time.Now().UTC()
+	defer func() {
+		if review != nil || returnErr != nil {
+			recordAgentCall(runtime.backend, "", "review", agentStartedAt, &returnErr, runCtx)
+		}
+	}()
 	credentialKey, credentialValue := "ANTHROPIC_API_KEY", agentCfg.AnthropicAPIKey
 	if runtime.backend == AgentBackendOpenRouter {
 		credentialKey, credentialValue = "OPENROUTER_API_KEY", agentCfg.OpenRouterAPIKey
@@ -748,6 +754,45 @@ func agentServingMetadata(runtime agentRuntime, servedModels []string) (primary,
 		}
 	}
 	return
+}
+
+// AgentErrorCode is the error code of a failed agent run as its attempt row
+// records it, for callers that hold only the returned error.
+func AgentErrorCode(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, ErrCloneTimeout):
+		return "clone_timeout"
+	case errors.Is(err, ErrCloneFailed):
+		return "clone_failed"
+	case errors.Is(err, ErrAgentWallClockTimeout), errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		return "context_canceled"
+	}
+	_, code := agentAttemptFailure(err, context.Background())
+	return code
+}
+
+// recordAgentCall counts one agent subprocess under claude_cli, or under
+// openRouterDep on the OpenRouter backend, where "" leaves the count to the
+// caller. A run stopped by our own cancel is not a call.
+func recordAgentCall(backend, openRouterDep, op string, started time.Time, err *error, runCtx context.Context) {
+	dep := depwatch.ClaudeCLI
+	if backend == AgentBackendOpenRouter {
+		dep = openRouterDep
+	}
+	if dep == "" {
+		return
+	}
+	if *err == nil {
+		depwatch.Record(dep, op, true, "", time.Since(started))
+		return
+	}
+	if _, code := agentAttemptFailure(*err, runCtx); code != "context_canceled" {
+		depwatch.Record(dep, op, false, code, time.Since(started))
+	}
 }
 
 func agentAttemptFailure(err error, runCtx context.Context) (stopReason, errorCode string) {
@@ -1359,7 +1404,10 @@ func cloneForAgent(ctx context.Context, cloneRoot, dir, owner, repo, defaultBran
 		release()
 		return noopCleanup, err
 	}
-	if err := fetchAgentRefs(ctx, owner+"/"+repo, cacheDir, defaultBranch, prNumber, commitSHA, token, logPrefix); err != nil {
+	fetchStarted := time.Now()
+	err = fetchAgentRefs(ctx, owner+"/"+repo, cacheDir, defaultBranch, prNumber, commitSHA, token, logPrefix)
+	recordCheckout(ctx, "fetch", fetchStarted, err)
+	if err != nil {
 		release()
 		return noopCleanup, err
 	}
@@ -1377,6 +1425,19 @@ func cloneForAgent(ctx context.Context, cloneRoot, dir, owner, repo, defaultBran
 	log.Printf("%s git worktree add DONE in %s", logPrefix, time.Since(t2))
 
 	return removeWorktree(cloneRoot, cacheDir, absDir, logPrefix, release), nil
+}
+
+// recordCheckout counts one git clone or fetch under git_clone. A checkout our own cancel stopped is not a call.
+func recordCheckout(ctx context.Context, op string, started time.Time, err error) {
+	switch {
+	case err == nil:
+		depwatch.Record(depwatch.GitClone, op, true, "", time.Since(started))
+	case errors.Is(ctx.Err(), context.Canceled):
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		depwatch.Record(depwatch.GitClone, op, false, depwatch.CodeTimeout, time.Since(started))
+	default:
+		depwatch.Record(depwatch.GitClone, op, false, "failed", time.Since(started))
+	}
 }
 
 // removeWorktree is the cleanup a checkout returns: it removes the worktree
@@ -1446,7 +1507,9 @@ func ensureAgentCache(ctx context.Context, cloneRoot, owner, repo, defaultBranch
 			cloneArgs = append(cloneArgs, "--branch", defaultBranch)
 		}
 		cloneArgs = append(cloneArgs, cloneURL, cacheDir)
-		if out, err := runGit(ctx, "", cloneArgs...); err != nil {
+		out, err := runGit(ctx, "", cloneArgs...)
+		recordCheckout(ctx, "clone", t0, err)
+		if err != nil {
 			// Remove the partial directory so a future run won't see a half-clone
 			// as a cache hit and try to fetch into a corrupt repo. Diagnostics
 			// are in the returned error + log, not the on-disk leftovers.

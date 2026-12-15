@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"pr-review-server/pkg/depwatch"
 	"pr-review-server/pkg/reviewer/types"
 	"pr-review-server/pkg/reviewer/verify"
 )
@@ -47,7 +48,7 @@ const verifyAgentTools = "Read,Grep,Glob"
 // RunAgentVerify runs a read-only agent over a head worktree, with a second
 // worktree at the merge-base, and returns its decisions with every cite
 // checked against those worktrees before they are removed.
-func RunAgentVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in VerifyAgentInput) (*VerifyAgentResult, error) {
+func RunAgentVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in VerifyAgentInput) (_ *VerifyAgentResult, retErr error) {
 	if cfg.MaxTurns <= 0 || cfg.WallClock <= 0 {
 		return nil, errors.New("verify agent: MaxTurns and WallClock must be > 0")
 	}
@@ -103,6 +104,7 @@ func RunAgentVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 		credentialKey, credentialValue = "OPENROUTER_API_KEY", cfg.OpenRouterAPIKey
 	}
 	log.Printf("%s spawning %s (model=%s, effort=%s, findings=%d, prompt_chars=%d)", logPrefix, runtime.command, runtime.model, runtime.effort, len(in.Findings), len(prompt))
+	defer recordAgentCall(runtime.backend, depwatch.OpenRouterVerify, "verify", time.Now(), &retErr, runCtx)
 	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithTools(prompt, verifyAgentTools), headDir,
 		agentChildEnvironment(os.Environ(), credentialKey, credentialValue))
 	if err != nil {

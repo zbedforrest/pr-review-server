@@ -8,6 +8,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"pr-review-server/pkg/depwatch"
+	"pr-review-server/pkg/depwatch/depwatchtest"
 )
 
 func TestNew_WithoutAKeyIsNil(t *testing.T) {
@@ -83,5 +86,36 @@ func TestScrub_KeepsTheFieldOrderOfTheState(t *testing.T) {
 	}{"z first", "a second", 3}
 	if got := string(Scrub(state)); got != `{"finding":"z first","author_reply":"a second","count":3}` {
 		t.Fatalf("state = %s", got)
+	}
+}
+
+func TestAsk_IsCountedOnceAfterItsRetries(t *testing.T) {
+	w := depwatchtest.Install(t)
+	status := http.StatusTooManyRequests
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		calls++
+		if status != http.StatusOK {
+			rw.WriteHeader(status)
+			return
+		}
+		_ = json.NewEncoder(rw).Encode(map[string]any{"answers": map[string]any{"same": map[string]any{"type": "noul", "noul": 0.9}}})
+	}))
+	defer srv.Close()
+	c := New(Config{APIKey: "fixture", Endpoint: srv.URL})
+	questions := map[string]Question{"same": Noul("Same?", "yes", "no")}
+	if _, err := c.Ask(context.Background(), "state", questions); err == nil || calls != maxAttempts {
+		t.Fatalf("err=%v calls=%d", err, calls)
+	}
+	status = http.StatusOK
+	if _, err := c.Ask(context.Background(), "state", questions); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Ask(context.Background(), "state", map[string]Question{"other": Noul("Other?", "yes", "no")}); err == nil {
+		t.Fatal("a missing answer succeeded")
+	}
+	s := depwatchtest.Stats(w, depwatch.Jev)
+	if s.Calls != 3 || s.Failures != 2 || depwatchtest.Codes(w, depwatch.Jev) != "bad_response 1, http_429 1" {
+		t.Fatalf("jev = %+v", s)
 	}
 }
