@@ -2319,3 +2319,37 @@ func TestFetchPRInputsReportsWhetherThePRIsMerged(t *testing.T) {
 		})
 	}
 }
+
+type costedLLM struct{ *MockLLMClient }
+
+func (c costedLLM) GetReviewWithCost(prompt string) (string, int32, int32, int32, float64, error) {
+	content, in, out, total, err := c.GetReview(prompt)
+	return content, in, out, total, 0.42, err
+}
+
+func TestRunPromptsRecordsProviderReportedCost(t *testing.T) {
+	var mu sync.Mutex
+	var terminal []ProviderAttemptEvent
+	observer := func(event ProviderAttemptEvent) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if event.Status == "completed" {
+			terminal = append(terminal, event)
+		}
+		return nil
+	}
+	reply := func(string) (string, int32, int32, int32, error) {
+		return `[{"file_path":"main.go","line_number":1,"comment_body":"ok"}]`, 11, 7, 18, nil
+	}
+	service := NewService(&MockGithubClient{}, costedLLM{&MockLLMClient{GetReviewFunc: reply}}, nil)
+	result := service.runPrompts(context.Background(), PerformReviewConfig{AttemptObserver: observer}, []Prompt{
+		{Name: "a", Content: "a"}, {Name: "b", Content: "b"},
+	}, service.parseAIResponse)
+
+	assert.Equal(t, int64(2), result.SuccessCount)
+	assert.Len(t, terminal, 2)
+	for _, event := range terminal {
+		assert.Equal(t, 0.42, event.CostUSD)
+		assert.Equal(t, int64(11), event.InputTokens)
+	}
+}

@@ -144,3 +144,22 @@ func TestNewOpenRouterClient_Defaults(t *testing.T) {
 	assert.Equal(t, DefaultOpenRouterBaseURL, client.baseURL)
 	assert.Equal(t, DefaultOpenRouterModel, client.model)
 }
+
+func TestOpenRouterGetReviewWithCost_AsksForAndReturnsCost(t *testing.T) {
+	var gotBody map[string]json.RawMessage
+	client := openRouterTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&gotBody))
+		_, _ = w.Write([]byte(`{
+			"choices": [{"message": {"role": "assistant", "content": "looks good"}}],
+			"usage": {"prompt_tokens": 12, "completion_tokens": 34, "total_tokens": 46, "cost": 0.0137}
+		}`))
+	})
+
+	var costed CostedClient = client
+	content, promptTokens, _, _, cost, err := costed.GetReviewWithCost("review this diff")
+	require.NoError(t, err)
+	assert.Equal(t, "looks good", content)
+	assert.Equal(t, int32(12), promptTokens)
+	assert.Equal(t, 0.0137, cost)
+	assert.JSONEq(t, `{"include":true}`, string(gotBody["usage"]))
+}
