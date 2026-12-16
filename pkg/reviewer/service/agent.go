@@ -974,7 +974,11 @@ func buildAgentPromptContent(baseBranch string, diffFiles []diffFile, prContext 
 	}
 	var b strings.Builder
 	b.WriteString(promptAgentReview)
-	b.WriteString(claimEvidenceSection())
+	severityV2 := runconfig.AgentSeverityV2Enabled()
+	if severityV2 {
+		b.WriteString(promptAgentSeverityV2)
+	}
+	b.WriteString(claimEvidenceSection(severityV2))
 	b.WriteString(prScopeSection(baseBranch, diffFiles))
 	b.WriteString(prContext)
 	if len(gates) > 0 {
@@ -1066,9 +1070,12 @@ func buildLitePromptV2Content(baseBranch string, diff liteDiff, prContext string
 
 // claimEvidenceSection is the claim-evidence block, or nothing when
 // AGENT_CLAIM_EVIDENCE is off, so the prompt stays byte-identical.
-func claimEvidenceSection() string {
+func claimEvidenceSection(anyImportance bool) string {
 	if !runconfig.ClaimEvidenceEnabled() {
 		return ""
+	}
+	if anyImportance {
+		return promptClaimEvidenceAnyImportance
 	}
 	return promptClaimEvidence
 }
@@ -1089,7 +1096,7 @@ func buildLitePromptV2With(opening, baseBranch string, diff liteDiff, prContext 
 	if runconfig.LiteCurrentImpactFailuresEnabled() {
 		b.WriteString(promptLiteCurrentImpactFailures)
 	}
-	b.WriteString(claimEvidenceSection())
+	b.WriteString(claimEvidenceSection(false))
 	b.WriteString("\n<diff>\n")
 	b.WriteString(diff.Text)
 	if !strings.HasSuffix(diff.Text, "\n") {
@@ -1149,7 +1156,7 @@ func buildLitePromptContent(baseBranch string, diff liteDiff, prContext string, 
 		b.WriteString(promptLiteSubAgents)
 	}
 	b.WriteString(promptLiteOutputFormat)
-	b.WriteString(claimEvidenceSection())
+	b.WriteString(claimEvidenceSection(false))
 	b.WriteString("\n<diff>\n")
 	b.WriteString(diff.Text)
 	if !strings.HasSuffix(diff.Text, "\n") {
