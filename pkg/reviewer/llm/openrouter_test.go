@@ -163,3 +163,17 @@ func TestOpenRouterGetReviewWithCost_AsksForAndReturnsCost(t *testing.T) {
 	assert.Equal(t, 0.0137, cost)
 	assert.JSONEq(t, `{"include":true}`, string(gotBody["usage"]))
 }
+
+func TestOpenRouterGetReviewWithCost_KeepsCostWhenContentIsEmpty(t *testing.T) {
+	client := openRouterTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"choices": [{"message": {"role": "assistant", "content": ""}}],
+			"usage": {"prompt_tokens": 12, "completion_tokens": 0, "total_tokens": 12, "cost": 0.004}
+		}`))
+	})
+
+	_, promptTokens, _, _, cost, err := client.GetReviewWithCost("review this diff")
+	require.Error(t, err)
+	assert.Equal(t, int32(12), promptTokens)
+	assert.Equal(t, 0.004, cost)
+}

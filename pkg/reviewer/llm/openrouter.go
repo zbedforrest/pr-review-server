@@ -170,20 +170,20 @@ func (c *OpenRouterClient) chatCompletion(ctx context.Context, reqBody openRoute
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return "", 0, 0, 0, 0, fmt.Errorf("OpenRouter API returned unparseable response: %w", err)
 	}
+	usage := parsed.Usage
 	// OpenRouter can report provider failures inside an HTTP 200 body.
 	if parsed.Error != nil {
-		return "", 0, 0, 0, 0, fmt.Errorf("OpenRouter API error: %s", parsed.Error.Message)
+		return "", usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens, usage.Cost, fmt.Errorf("OpenRouter API error: %s", parsed.Error.Message)
 	}
 	if len(parsed.Choices) == 0 {
-		return "", 0, 0, 0, 0, fmt.Errorf("no response from OpenRouter API")
+		return "", usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens, usage.Cost, fmt.Errorf("no response from OpenRouter API")
 	}
 
 	content := parsed.Choices[0].Message.Content
 	if requireContent && content == "" {
-		return "", 0, 0, 0, 0, fmt.Errorf("unexpected response format from OpenRouter API: empty message content")
+		return "", usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens, usage.Cost, fmt.Errorf("unexpected response format from OpenRouter API: empty message content")
 	}
 
-	usage := parsed.Usage
 	return content, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens, usage.Cost, nil
 }
 
