@@ -7,6 +7,7 @@ import (
 
 func TestAgentSeverityV2Prompt(t *testing.T) {
 	t.Setenv("AGENT_CLAIM_EVIDENCE", "true")
+	t.Setenv("AGENT_SEVERITY_V2", "")
 	build := func() string {
 		t.Helper()
 		got, err := buildAgentPromptContent("main", nil, "", nil, nil, nil, nil, nil)
