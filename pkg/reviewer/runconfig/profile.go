@@ -466,3 +466,11 @@ func promptFitsProfile(profile, prompt string) bool {
 	}
 	return LitePrompt(prompt)
 }
+
+// AgentSeverityV2Enabled gives the full agent the verifier's severity
+// definitions in place of its one-line importance guidance, and stops asking
+// it to rate an unverified library claim LOW. The lite prompts are unchanged.
+// A prompt change, so AGENT_SEVERITY_V2=true, default off.
+func AgentSeverityV2Enabled() bool {
+	return os.Getenv("AGENT_SEVERITY_V2") == "true"
+}

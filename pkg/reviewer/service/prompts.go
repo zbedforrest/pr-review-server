@@ -285,9 +285,19 @@ If non-security harm requires another future change that this PR does not introd
 // ("unverified against the pinned version", "from memory") and a
 // regression claim whose quoted code is still in the diff; a plain uncited
 // claim is held only when the agent words it this way.
-const promptClaimEvidence = `
+const promptClaimEvidence = promptClaimEvidenceHead + promptClaimEvidenceLowRule + promptClaimEvidenceTail
+
+// promptClaimEvidenceAnyImportance is the same block without the LOW rule,
+// for the full agent under AGENT_SEVERITY_V2.
+const promptClaimEvidenceAnyImportance = promptClaimEvidenceHead + promptClaimEvidenceTail
+
+const promptClaimEvidenceLowRule = `keep the importance at LOW, `
+
+const promptClaimEvidenceHead = `
 Evidence rules for two kinds of claim:
-- A claim about how a third-party library, framework, GitHub action, package or runtime behaves (a default, an option, what a call does) must cite where you read it in this checkout: the file under node_modules, vendor, site-packages or the lock file, or a doc in the repo, with its path and line. If you could not read the pinned version, say "unverified against the pinned version" in "uncertainty", keep the importance at LOW, and never write that the behaviour is certain or that you recall it.
+- A claim about how a third-party library, framework, GitHub action, package or runtime behaves (a default, an option, what a call does) must cite where you read it in this checkout: the file under node_modules, vendor, site-packages or the lock file, or a doc in the repo, with its path and line. If you could not read the pinned version, say "unverified against the pinned version" in "uncertainty", `
+
+const promptClaimEvidenceTail = `and never write that the behaviour is certain or that you recall it.
 - A claim that this PR removed, dropped or no longer applies behaviour the base branch had must quote the removed line from the diff (a "-" line) or the base-branch code at its path. If the code you would quote is still in the diff as context, the behaviour was not removed: describe what the code does now instead, and do not call it a regression.
 `
 
@@ -368,6 +378,16 @@ Each finding is an object with:
   Constraints: "latent_hazard" requires "future_condition_only", and "future_condition_only" requires "latent_hazard" or "security_risk"; "design_opinion" and "description_drift" are "not_falsifiable" with materiality "no_user_impact" ("design_opinion" may also be "unknown"); "test_quality" is "no_user_impact" or "unknown". Sentences are single-line and at most 500 characters. Findings with no current user impact are LOW.
 Add exactly one summary entry {"file_path": "SUMMARY", "line_number": 0, "summary": {"verdict": "approve" | "approve_suggestions" | "request_changes", "upshot": one sentence on the practical consequence for the author, "priority_ids": zero to three finding ids in the order to address them, "notes": two to four sentences on what the PR does, whether it does it, and what you verified}} with no "id", "comment_body", "importance" or "finding_contract". The summary must not name any tool or model.
 If you find no issues worth flagging, return the SUMMARY entry only, with "approve".
+`
+
+// promptAgentSeverityV2 is added to the full agent prompt under AGENT_SEVERITY_V2.
+const promptAgentSeverityV2 = `
+Importance rules. These replace the one-line guidance on "importance" above:
+- CRITICAL: data loss, a security hole, a crash, or a broken core flow for real users now.
+- MEDIUM: a defect or likely bug in behaviour this PR adds or changes. That covers wrong output, state left broken after a failure, a validation or access gap, a regression for users outside the intended audience of the change, and a build, deploy or CI step that does the wrong thing.
+- LOW: maintainability, naming, tests, docs, or performance with no stated effect on users or operators.
+Rate the harm that follows if the claim is true. A rare trigger, a narrow audience or an easy fix is not a reason to pick LOW for a real defect. Doubt about whether the claim holds belongs in "uncertainty", not in a lower importance.
+Materiality of failure paths: a failure, cancellation, timeout, retry, partial write or concurrent request that can happen with this PR's code as merged is "current_impact", even when it takes bad luck or load to occur. Use "future_condition_only" only when the harm needs a further code or configuration change that this PR does not make.
 `
 
 // promptLiteCurrentImpactFailures is added under LITE_CURRENT_IMPACT_FAILURES.
