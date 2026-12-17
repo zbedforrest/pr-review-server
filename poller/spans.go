@@ -174,6 +174,14 @@ func (e *reviewExecution) buildSpans(completedAt time.Time) (spans []payload.Spa
 	for _, ev := range events {
 		spans = append(spans, spansFromAttemptEvent(rootID, ev)...)
 	}
+	for _, sp := range spans[1:] {
+		if !sp.Start.IsZero() && (spans[0].Start.IsZero() || sp.Start.Before(spans[0].Start)) {
+			spans[0].Start = sp.Start
+		}
+		if !sp.End.IsZero() && (spans[0].End.IsZero() || sp.End.After(spans[0].End)) {
+			spans[0].End = sp.End
+		}
+	}
 	return spans
 }
 

@@ -435,6 +435,33 @@ func TestSpansSubAgentUsageTreeSumMatchesEventTotals(t *testing.T) {
 	assert.Equal(t, 2, gotTools)
 }
 
+func TestBuildSpansRootContainsChildren(t *testing.T) {
+	runStart := time.Date(2026, 12, 17, 12, 0, 10, 0, time.UTC)
+	completedAt := time.Date(2026, 12, 17, 12, 0, 20, 0, time.UTC)
+	earlyStart := runStart.Add(-3 * time.Second)
+	lateEnd := completedAt.Add(4 * time.Second)
+
+	exec := &reviewExecution{RunStartedAt: runStart}
+	exec.recordProviderAttempt(service.ProviderAttemptEvent{
+		Stage: "agent", InvocationNumber: 1, AttemptNumber: 1, Status: "completed",
+		StartedAt: &earlyStart, CompletedAt: &completedAt,
+		SubSpans: []payload.Span{
+			{ID: "turn-1", Kind: "turn", Start: earlyStart, End: lateEnd, Status: "completed"},
+		},
+	})
+
+	spans := exec.buildSpans(completedAt)
+	require.GreaterOrEqual(t, len(spans), 2)
+	root := spans[0]
+	assert.Equal(t, "review_run", root.Stage)
+	assert.Equal(t, earlyStart, root.Start)
+	assert.Equal(t, lateEnd, root.End)
+	for _, sp := range spans[1:] {
+		assert.False(t, root.Start.After(sp.Start), "root start %s after child %s start %s", root.Start, sp.ID, sp.Start)
+		assert.False(t, sp.End.After(root.End), "child %s end %s after root end %s", sp.ID, sp.End, root.End)
+	}
+}
+
 func TestTranscriptPolicyAndLocalSink(t *testing.T) {
 	t.Run("failed policy", func(t *testing.T) {
 		assert.False(t, shouldPersistTranscript("failed", "run-1", "/tmp/a.jsonl", "completed"))

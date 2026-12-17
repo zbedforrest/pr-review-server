@@ -184,11 +184,23 @@ func TestStreamSpans_Codex(t *testing.T) {
 				`{"type":"item.completed","item":{"id":"it_bwrap","type":"command_execution","command":"cat /etc/shadow","status":"completed","exit_code":1,"aggregated_output":"bwrap: execvp failed"}}`,
 				`{"type":"turn.failed","error":{"message":"aborted"}}`,
 			}, "\n") + "\n",
-			wantTurns:      0,
+			wantTurns:      1,
 			wantTools:      1,
 			wantToolCalls:  0,
 			wantOutBytes:   len("bwrap: execvp failed"),
-			wantToolStatus: "completed",
+			wantToolStatus: "failed",
+		},
+		{
+			name: "non-success item status is preserved",
+			stream: strings.Join([]string{
+				`{"type":"turn.started"}`,
+				`{"type":"item.completed","item":{"id":"it_declined","type":"command_execution","command":"rm -rf acme/example","status":"declined","exit_code":1,"aggregated_output":"refused"}}`,
+			}, "\n") + "\n",
+			wantTurns:      1,
+			wantTools:      1,
+			wantToolCalls:  0,
+			wantOutBytes:   len("refused"),
+			wantToolStatus: "declined",
 		},
 	}
 
@@ -529,6 +541,41 @@ func TestStreamSpans_Containment(t *testing.T) {
 		}
 		if !byID["turn-2"].End.Equal(t0.Add(15 * time.Second)) {
 			t.Errorf("turn-2 end=%s want Finish time %s", byID["turn-2"].End, t0.Add(15*time.Second))
+		}
+	})
+
+	t.Run("codex turn.started clears parent for item.completed without item.started", func(t *testing.T) {
+		rec := newTurnRecorder(t0, "")
+		rec.ObserveCodex(map[string]any{"type": "turn.started"}, t0.Add(time.Second))
+		rec.ObserveCodex(map[string]any{
+			"type": "item.started",
+			"item": map[string]any{"id": "it1", "type": "command_execution", "command": "git status"},
+		}, t0.Add(2*time.Second))
+		rec.ObserveCodex(map[string]any{
+			"type": "item.completed",
+			"item": map[string]any{"id": "it1", "type": "command_execution", "command": "git status", "status": "completed", "exit_code": float64(0)},
+		}, t0.Add(3*time.Second))
+		rec.ObserveCodex(map[string]any{"type": "turn.started"}, t0.Add(4*time.Second))
+		rec.ObserveCodex(map[string]any{
+			"type": "item.completed",
+			"item": map[string]any{"id": "it2", "type": "command_execution", "command": "git diff acme/example", "status": "completed", "exit_code": float64(0)},
+		}, t0.Add(6*time.Second))
+
+		spans := rec.Finish(t0.Add(7 * time.Second))
+		assertSpanContainment(t, spans)
+
+		byID := map[string]payload.Span{}
+		for _, sp := range spans {
+			byID[sp.ID] = sp
+		}
+		if byID["tool-1"].ParentID != "turn-1" {
+			t.Errorf("tool-1 parent=%q want turn-1", byID["tool-1"].ParentID)
+		}
+		if byID["tool-2"].ParentID != "turn-2" {
+			t.Errorf("tool-2 parent=%q want fresh turn-2", byID["tool-2"].ParentID)
+		}
+		if !byID["turn-2"].Start.Equal(t0.Add(4*time.Second)) || !byID["turn-2"].End.Equal(t0.Add(6*time.Second)) {
+			t.Errorf("turn-2 bounds=[%s, %s] want [%s, %s]", byID["turn-2"].Start, byID["turn-2"].End, t0.Add(4*time.Second), t0.Add(6*time.Second))
 		}
 	})
 }

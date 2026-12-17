@@ -248,6 +248,7 @@ func (r *turnRecorder) ObserveCodex(ev map[string]any, now time.Time) {
 	switch eventType {
 	case "thread.started", "turn.started":
 		r.lastBoundary = ts
+		r.currentTurnID = ""
 	case "item.started":
 		item, _ := ev["item"].(map[string]any)
 		itemType, _ := item["type"].(string)
@@ -318,6 +319,23 @@ func (r *turnRecorder) ObserveCodex(ev map[string]any, now time.Time) {
 				idx, ok = r.openTools[itemID]
 			}
 			if !ok {
+				if r.currentTurnID == "" && len(r.openTools) == 0 && !r.lastBoundary.IsZero() && len(r.spans) < maxAgentSubSpans {
+					r.turnSeq++
+					turnID := "turn-" + strconv.Itoa(r.turnSeq)
+					turnStart := r.lastBoundary
+					if turnStart.After(ts) {
+						turnStart = ts
+					}
+					tIdx := r.appendSpan(payload.Span{
+						ID:     turnID,
+						Kind:   "turn",
+						Start:  turnStart,
+						End:    ts,
+						Status: "completed",
+					})
+					r.currentTurnID = turnID
+					r.lastTurnIdx = tIdx
+				}
 				if len(r.spans) < maxAgentSubSpans {
 					r.toolSeq++
 					toolID := "tool-" + strconv.Itoa(r.toolSeq)
@@ -356,7 +374,7 @@ func (r *turnRecorder) ObserveCodex(ev map[string]any, now time.Time) {
 					sp.ToolCalls = 1
 				} else {
 					sp.Status = "failed"
-					if st, _ := item["status"].(string); st != "" {
+					if st, _ := item["status"].(string); st != "" && st != "completed" && st != "ok" && st != "success" {
 						sp.Status = st
 					}
 				}
