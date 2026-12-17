@@ -357,9 +357,6 @@ func TestSpansNoDoubleCounting(t *testing.T) {
 			var gotCost float64
 			var gotTools int
 			for _, sp := range spans {
-				if sp.Kind == "subagent_turn" || sp.Kind == "subagent_tool" {
-					continue
-				}
 				gotIn += sp.InputTokens
 				gotCached += sp.CacheReadInputTokens
 				gotOut += sp.OutputTokens
@@ -392,15 +389,15 @@ func TestSpansSubAgentUsageTreeSumMatchesEventTotals(t *testing.T) {
 		SubSpans: []payload.Span{
 			{ID: "turn-1", Kind: "turn", InputTokens: 500, CacheReadInputTokens: 250, OutputTokens: 90, ReasoningOutputTokens: 40, Start: t0, End: t1, Status: "completed"},
 			{ID: "tool-1", ParentID: "turn-1", Kind: "tool", ToolName: "Agent", ToolCalls: 1, Start: t1, End: t2, Status: "completed"},
-			{ID: "turn-2", ParentID: "tool-1", Kind: "subagent_turn", InputTokens: 450, CacheReadInputTokens: 300, OutputTokens: 120, Start: t1, End: t2, Status: "completed"},
-			{ID: "tool-2", ParentID: "turn-2", Kind: "subagent_tool", ToolName: "Grep", ToolCalls: 1, Start: t1, End: t2, Status: "completed"},
+			{ID: "turn-2", ParentID: "tool-1", Kind: "subagent_turn", ResponseModel: "claude-fable-5-1", Start: t1, End: t2, Status: "completed"},
+			{ID: "tool-2", ParentID: "turn-2", Kind: "subagent_tool", ToolName: "Grep", Start: t1, End: t2, Status: "completed"},
 			{ID: "turn-3", Kind: "turn", InputTokens: 300, CacheReadInputTokens: 150, OutputTokens: 60, Start: t2, End: t3, Status: "completed"},
 			{ID: "tool-3", ParentID: "turn-3", Kind: "tool", ToolName: "Read", ToolCalls: 1, Start: t2, End: t3, Status: "completed"},
 		},
 	})
 
 	spans := exec.buildSpans(t3)
-	var stageSpan, subTurnSpan payload.Span
+	var stageSpan, subTurnSpan, subToolSpan payload.Span
 	var gotIn, gotCached, gotOut, gotReasoning int64
 	var gotCost float64
 	var gotTools int
@@ -410,10 +407,9 @@ func TestSpansSubAgentUsageTreeSumMatchesEventTotals(t *testing.T) {
 		}
 		if sp.Kind == "subagent_turn" {
 			subTurnSpan = sp
-			continue
 		}
 		if sp.Kind == "subagent_tool" {
-			continue
+			subToolSpan = sp
 		}
 		gotIn += sp.InputTokens
 		gotCached += sp.CacheReadInputTokens
@@ -427,8 +423,9 @@ func TestSpansSubAgentUsageTreeSumMatchesEventTotals(t *testing.T) {
 	assert.Equal(t, int64(100), stageSpan.CacheReadInputTokens)
 	assert.Equal(t, int64(50), stageSpan.OutputTokens)
 	assert.Equal(t, int64(20), stageSpan.ReasoningOutputTokens)
-	assert.Equal(t, int64(450), subTurnSpan.InputTokens)
 	assert.Equal(t, "agent:i1:a1/tool-1", subTurnSpan.ParentID)
+	assert.Equal(t, "claude-fable-5-1", subTurnSpan.ResponseModel)
+	assert.Equal(t, "Grep", subToolSpan.ToolName)
 
 	assert.Equal(t, int64(1000), gotIn)
 	assert.Equal(t, int64(500), gotCached)
@@ -465,7 +462,7 @@ func TestTranscriptPolicyAndLocalSink(t *testing.T) {
 		assert.Less(t, kept, 200)
 	})
 
-	t.Run("local directory gzip sink and retry key", func(t *testing.T) {
+	t.Run("local directory gzip sink execution attempts and retry key", func(t *testing.T) {
 		reviewDir := t.TempDir()
 		logDir := t.TempDir()
 		rawLog := filepath.Join(logDir, "acme__example__pr1__i2.jsonl")
@@ -476,18 +473,24 @@ func TestTranscriptPolicyAndLocalSink(t *testing.T) {
 			cfg:       &config.Config{ReviewSpans: true, ReviewTranscripts: "all", AgentLogsDir: logDir},
 			reviewDir: reviewDir,
 		}
-		p.agentLogSink("run-acme-42", 1)(rawLog, "agent", 2, "completed")
-		p.agentLogSink("run-acme-42", 2)(rawLog, "quality_gate", 1, "failed")
+		p.agentLogSink("run-acme-42", 1, 1)(rawLog, "agent", 2, "completed")
+		p.agentLogSink("run-acme-42", 2, 1)(rawLog, "agent", 2, "completed")
+		p.agentLogSink("run-acme-42", 2, 2)(rawLog, "quality_gate", 1, "failed")
 
-		gzPath := filepath.Join(reviewDir, "agent-logs", "run-acme-42", "agent-i2.jsonl.gz")
-		got := readGzipFile(t, gzPath)
-		lines := strings.Split(strings.TrimSpace(got), "\n")
-		require.Len(t, lines, 3)
-		assert.Contains(t, lines[0], `"prism.transcript.meta"`)
-		assert.Contains(t, lines[0], `"run-acme-42"`)
-		assert.Equal(t, strings.TrimSpace(rawBody), strings.Join(lines[1:], "\n"))
+		gzPath1 := filepath.Join(reviewDir, "agent-logs", "run-acme-42", "e1", "agent-i2.jsonl.gz")
+		gzPath2 := filepath.Join(reviewDir, "agent-logs", "run-acme-42", "e2", "agent-i2.jsonl.gz")
+		got1 := readGzipFile(t, gzPath1)
+		lines1 := strings.Split(strings.TrimSpace(got1), "\n")
+		require.Len(t, lines1, 3)
+		assert.Contains(t, lines1[0], `"prism.transcript.meta"`)
+		assert.Contains(t, lines1[0], `"run-acme-42"`)
+		assert.Contains(t, lines1[0], `"execution_attempt":1`)
+		assert.Equal(t, strings.TrimSpace(rawBody), strings.Join(lines1[1:], "\n"))
 
-		retryPath := filepath.Join(reviewDir, "agent-logs", "run-acme-42", "quality_gate-i1-a2.jsonl.gz")
+		got2 := readGzipFile(t, gzPath2)
+		assert.Contains(t, strings.Split(strings.TrimSpace(got2), "\n")[0], `"execution_attempt":2`)
+
+		retryPath := filepath.Join(reviewDir, "agent-logs", "run-acme-42", "e2", "quality_gate-i1-a2.jsonl.gz")
 		assert.FileExists(t, retryPath)
 	})
 
@@ -501,17 +504,64 @@ func TestTranscriptPolicyAndLocalSink(t *testing.T) {
 			cfg:     &config.Config{ReviewSpans: true, ReviewTranscripts: "all"},
 			storage: store,
 		}
-		p.agentLogSink("run-acme-99", 1)(rawLog, "verify_agent", 3, "completed")
-		require.Contains(t, store.saved, "agent-logs/run-acme-99/verify_agent-i3.jsonl.gz")
-		assert.Equal(t, "application/gzip", store.contentTypes["agent-logs/run-acme-99/verify_agent-i3.jsonl.gz"])
+		p.agentLogSink("run-acme-99", 3, 1)(rawLog, "verify_agent", 3, "completed")
+		require.Contains(t, store.saved, "agent-logs/run-acme-99/e3/verify_agent-i3.jsonl.gz")
+		assert.Equal(t, "application/gzip", store.contentTypes["agent-logs/run-acme-99/e3/verify_agent-i3.jsonl.gz"])
 
 		// Missing source file and failing sink must log and swallow without panicking.
 		store.err = errors.New("storage down")
 		assert.NotPanics(t, func() {
-			p.agentLogSink("run-acme-99", 1)(rawLog, "agent", 1, "failed")
-			p.agentLogSink("run-acme-99", 1)(filepath.Join(logDir, "missing.jsonl"), "agent", 1, "failed")
+			p.agentLogSink("run-acme-99", 3, 1)(rawLog, "agent", 1, "failed")
+			p.agentLogSink("run-acme-99", 3, 1)(filepath.Join(logDir, "missing.jsonl"), "agent", 1, "failed")
 		})
 	})
+}
+
+func TestTranscriptsIndependentOfReviewSpans(t *testing.T) {
+	t.Setenv("REVIEW_SPANS", "off")
+	t.Setenv("REVIEW_TRANSCRIPTS", "all")
+	cfg := config.Load()
+	require.False(t, cfg.ReviewSpans)
+	require.Equal(t, "all", cfg.ReviewTranscripts)
+
+	database, err := db.NewGormSQLite(":memory:")
+	require.NoError(t, err)
+	defer database.Close()
+
+	reviewDir := t.TempDir()
+	logDir := t.TempDir()
+	cfg.AgentLogsDir = logDir
+
+	p := &Poller{cfg: cfg, db: database, reviewDir: reviewDir}
+	job := customReviewJob(t, "run-transcripts-only-1")
+	job.PR.Owner = "acme"
+	job.PR.Repo = "example"
+	exec, err := p.beginReviewExecution(job)
+	require.NoError(t, err)
+	exec.ExecutionAttempt = 2
+
+	agentCfg := p.agentConfigForExecution(exec, "")
+	assert.False(t, agentCfg.RecordSpans)
+	assert.NotNil(t, agentCfg.LogSink)
+	assert.Nil(t, agentCfg.FailureLogSink)
+
+	verifyCfg := p.verifyAgentConfigForRun(context.Background(), t.TempDir(), job.RunID, exec.ExecutionAttempt)
+	assert.False(t, verifyCfg.RecordSpans)
+	assert.NotNil(t, verifyCfg.LogSink)
+	assert.Nil(t, verifyCfg.FailureLogSink)
+
+	rawLog := filepath.Join(logDir, "acme__example__pr7.jsonl")
+	require.NoError(t, os.WriteFile(rawLog, []byte(`{"type":"result","result":"[]"}`+"\n"), 0o600))
+	agentCfg.LogSink(rawLog, "agent", 1, "completed")
+	assert.FileExists(t, filepath.Join(reviewDir, "agent-logs", job.RunID, "e2", "agent-i1.jsonl.gz"))
+
+	rr := &ReviewResult{}
+	if p.spansEnabled() {
+		rr.Spans = exec.buildSpans(time.Now().UTC())
+	}
+	sidecar, err := buildReviewSidecar("acme", "example", 7, "abc1234567890", rr)
+	require.NoError(t, err)
+	assert.NotContains(t, string(sidecar), `"spans"`)
 }
 
 func TestAttemptDetailJSONSanitizesNaNCost(t *testing.T) {

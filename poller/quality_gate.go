@@ -129,7 +129,7 @@ func (p *Poller) qualityGateReview(ctx context.Context, execution *reviewExecuti
 	if review.Scope != nil {
 		in.BaseSHA = review.Scope.MergeBase
 	}
-	cfg := p.verifyAgentConfigForRun(ctx, base.CloneRootDir, job.RunID)
+	cfg := p.verifyAgentConfigForRun(ctx, base.CloneRootDir, job.RunID, execution.ExecutionAttempt)
 	cfg.Backend, cfg.Model = service.AgentBackendClaude, p.cfg.GraderModel
 	cfg.WallClock = time.Duration(p.cfg.GraderWallClockSec) * time.Second
 	cfg.MaxTurns = p.cfg.GraderMaxTurns
@@ -201,12 +201,12 @@ func (p *Poller) runGate(ctx context.Context, exec *reviewExecution, run func(co
 	if err != nil && ctx.Err() == nil {
 		rep.Retried = true
 		retryCfg := cfg
-		if p.spansEnabled() {
-			runID := ""
+		if p.transcriptSinkEnabled() {
+			runID, execAttempt := "", 0
 			if exec != nil {
-				runID = exec.Job.RunID
+				runID, execAttempt = exec.Job.RunID, exec.ExecutionAttempt
 			}
-			retryCfg.LogSink = p.agentLogSink(runID, 2)
+			retryCfg.LogSink = p.agentLogSink(runID, execAttempt, 2)
 		}
 		retryStart := time.Now().UTC()
 		res, err = run(ctx, retryCfg, p.agentSpawner, in)

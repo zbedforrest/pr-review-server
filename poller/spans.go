@@ -32,6 +32,10 @@ func (p *Poller) transcriptPolicy() string {
 	return p.cfg.ReviewTranscripts
 }
 
+func (p *Poller) transcriptSinkEnabled() bool {
+	return p.spansEnabled() || p.transcriptPolicy() != "failed"
+}
+
 func sanitizeCost(v float64) float64 {
 	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 		return 0
@@ -54,9 +58,6 @@ func spansFromAttemptEvent(parentID string, ev service.ProviderAttemptEvent) []p
 	var childCost float64
 	var childTools int
 	for _, sub := range ev.SubSpans {
-		if sub.Kind == "subagent_turn" || sub.Kind == "subagent_tool" {
-			continue
-		}
 		childIn += sub.InputTokens
 		childCached += sub.CacheReadInputTokens
 		childOut += sub.OutputTokens
@@ -215,7 +216,7 @@ func shouldPersistTranscript(policy, runID, logPath, outcome string) bool {
 	return false
 }
 
-func transcriptObjectName(runID, stage string, invocation, attempt int, logPath string) string {
+func transcriptObjectName(runID string, execAttempt int, stage string, invocation, attempt int, logPath string) string {
 	if stage == "" {
 		stage = "agent"
 	}
@@ -229,23 +230,26 @@ func transcriptObjectName(runID, stage string, invocation, attempt int, logPath 
 		}
 		return fmt.Sprintf("agent-logs/no-run/%s.jsonl.gz", base)
 	}
-	if attempt > 1 {
-		return fmt.Sprintf("agent-logs/%s/%s-i%d-a%d.jsonl.gz", runID, stage, invocation, attempt)
+	if execAttempt <= 0 {
+		execAttempt = 1
 	}
-	return fmt.Sprintf("agent-logs/%s/%s-i%d.jsonl.gz", runID, stage, invocation)
+	if attempt > 1 {
+		return fmt.Sprintf("agent-logs/%s/e%d/%s-i%d-a%d.jsonl.gz", runID, execAttempt, stage, invocation, attempt)
+	}
+	return fmt.Sprintf("agent-logs/%s/e%d/%s-i%d.jsonl.gz", runID, execAttempt, stage, invocation)
 }
 
-func (p *Poller) agentLogSink(runID string, attempt int) func(logPath, stage string, invocation int, outcome string) {
+func (p *Poller) agentLogSink(runID string, execAttempt, attempt int) func(logPath, stage string, invocation int, outcome string) {
 	return func(logPath, stage string, invocation int, outcome string) {
 		if !shouldPersistTranscript(p.transcriptPolicy(), runID, logPath, outcome) {
 			return
 		}
-		p.persistAgentTranscript(runID, logPath, stage, invocation, attempt, outcome)
+		p.persistAgentTranscript(runID, execAttempt, logPath, stage, invocation, attempt, outcome)
 	}
 }
 
-func (p *Poller) persistAgentTranscript(runID, logPath, stage string, invocation, attempt int, outcome string) {
-	objectName := transcriptObjectName(runID, stage, invocation, attempt, logPath)
+func (p *Poller) persistAgentTranscript(runID string, execAttempt int, logPath, stage string, invocation, attempt int, outcome string) {
+	objectName := transcriptObjectName(runID, execAttempt, stage, invocation, attempt, logPath)
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[AGENT] WARN: persist transcript %s panicked: %v", objectName, r)
@@ -260,21 +264,23 @@ func (p *Poller) persistAgentTranscript(runID, logPath, stage string, invocation
 	defer src.Close()
 
 	meta, err := json.Marshal(struct {
-		Type       string    `json:"type"`
-		RunID      string    `json:"run_id,omitempty"`
-		Stage      string    `json:"stage"`
-		Invocation int       `json:"invocation"`
-		Attempt    int       `json:"attempt,omitempty"`
-		Outcome    string    `json:"outcome"`
-		RecordedAt time.Time `json:"recorded_at"`
+		Type             string    `json:"type"`
+		RunID            string    `json:"run_id,omitempty"`
+		ExecutionAttempt int       `json:"execution_attempt,omitempty"`
+		Stage            string    `json:"stage"`
+		Invocation       int       `json:"invocation"`
+		Attempt          int       `json:"attempt,omitempty"`
+		Outcome          string    `json:"outcome"`
+		RecordedAt       time.Time `json:"recorded_at"`
 	}{
-		Type:       "prism.transcript.meta",
-		RunID:      runID,
-		Stage:      stage,
-		Invocation: invocation,
-		Attempt:    attempt,
-		Outcome:    outcome,
-		RecordedAt: time.Now().UTC(),
+		Type:             "prism.transcript.meta",
+		RunID:            runID,
+		ExecutionAttempt: execAttempt,
+		Stage:            stage,
+		Invocation:       invocation,
+		Attempt:          attempt,
+		Outcome:          outcome,
+		RecordedAt:       time.Now().UTC(),
 	})
 	if err != nil {
 		log.Printf("[AGENT] WARN: persist transcript %s: %v", objectName, err)

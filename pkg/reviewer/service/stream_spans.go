@@ -50,7 +50,7 @@ func (r *turnRecorder) ObserveClaude(ev map[string]any, now time.Time) {
 		subtype, _ := ev["subtype"].(string)
 		switch subtype {
 		case "init":
-			if r.lastBoundary.IsZero() {
+			if len(r.spans) == 0 {
 				r.lastBoundary = ts
 			}
 		case "thinking_tokens":
@@ -77,10 +77,12 @@ func (r *turnRecorder) ObserveClaude(ev map[string]any, now time.Time) {
 			model = ""
 		}
 		var inTok, cachedTok, outTok int64
-		if usage, ok := msg["usage"].(map[string]any); ok {
-			cachedTok = jsonInt64(usage["cache_read_input_tokens"])
-			inTok = jsonInt64(usage["input_tokens"]) + cachedTok + jsonInt64(usage["cache_creation_input_tokens"])
-			outTok = jsonInt64(usage["output_tokens"])
+		if !isSubAgent {
+			if usage, ok := msg["usage"].(map[string]any); ok {
+				cachedTok = jsonInt64(usage["cache_read_input_tokens"])
+				inTok = jsonInt64(usage["input_tokens"]) + cachedTok + jsonInt64(usage["cache_creation_input_tokens"])
+				outTok = jsonInt64(usage["output_tokens"])
+			}
 		}
 
 		var turnID string
@@ -167,7 +169,9 @@ func (r *turnRecorder) ObserveClaude(ev map[string]any, now time.Time) {
 				sp.Status = "error"
 			} else {
 				sp.Status = "completed"
-				sp.ToolCalls = 1
+				if sp.Kind == "tool" {
+					sp.ToolCalls = 1
+				}
 			}
 			delete(r.openTools, useID)
 		}

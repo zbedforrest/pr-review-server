@@ -811,9 +811,9 @@ func (p *Poller) agentConfigForExecution(exec *reviewExecution, gitToken string)
 		AttemptObserver: p.providerAttemptObserver(exec),
 		PriorFindings:   priors,
 	}
-	if p.spansEnabled() {
-		cfg.RecordSpans = true
-		cfg.LogSink = p.agentLogSink(exec.Job.RunID, 1)
+	cfg.RecordSpans = p.spansEnabled()
+	if p.transcriptSinkEnabled() {
+		cfg.LogSink = p.agentLogSink(exec.Job.RunID, exec.ExecutionAttempt, 1)
 	} else {
 		cfg.FailureLogSink = p.persistAgentFailureLog
 	}

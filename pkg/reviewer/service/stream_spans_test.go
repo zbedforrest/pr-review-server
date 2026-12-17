@@ -94,12 +94,15 @@ func TestStreamSpans_Claude(t *testing.T) {
 					}
 					toolCalls += sp.ToolCalls
 				case "subagent_turn":
-					if sp.InputTokens == 0 {
-						t.Errorf("subagent_turn %s should keep its own observed usage", sp.ID)
+					if sp.InputTokens != 0 || sp.CacheReadInputTokens != 0 || sp.OutputTokens != 0 || sp.ReasoningOutputTokens != 0 {
+						t.Errorf("subagent_turn %s must not carry token usage: %+v", sp.ID, sp)
+					}
+					if sp.ResponseModel == "" || sp.Start.IsZero() || sp.End.IsZero() {
+						t.Errorf("subagent_turn %s should retain model and timing: %+v", sp.ID, sp)
 					}
 				case "subagent_tool":
-					if sp.ToolName == "" {
-						t.Errorf("subagent_tool %s missing tool_name", sp.ID)
+					if sp.ToolName == "" || sp.ToolCalls != 0 {
+						t.Errorf("subagent_tool %s unexpected tool_name=%q tool_calls=%d", sp.ID, sp.ToolName, sp.ToolCalls)
 					}
 				default:
 					t.Errorf("unexpected sub-span kind %q", sp.Kind)
@@ -368,4 +371,31 @@ func TestStreamSpans_RedactsCredentialInCommand(t *testing.T) {
 			t.Fatalf("command=%q want %q", cmd, rawCmd)
 		}
 	})
+}
+
+func TestStreamSpans_ClaudeInitSetsFirstTurnStart(t *testing.T) {
+	spawnAt := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	initAt := time.Date(2026, 12, 17, 10, 0, 5, 0, time.UTC)
+	turnEnd := time.Date(2026, 12, 17, 10, 0, 7, 0, time.UTC)
+
+	stream := strings.Join([]string{
+		`{"type":"system","subtype":"init","timestamp":"` + initAt.Format(time.RFC3339Nano) + `","model":"claude-fable-5-1"}`,
+		`{"type":"assistant","timestamp":"` + turnEnd.Format(time.RFC3339Nano) + `","message":{"id":"m1","model":"claude-fable-5-1","usage":{"input_tokens":100,"output_tokens":20},"content":[{"type":"text","text":"[]"}]}}`,
+		`{"type":"result","subtype":"success","timestamp":"` + turnEnd.Format(time.RFC3339Nano) + `","result":"[]"}`,
+	}, "\n") + "\n"
+
+	proc := &fakeProcess{stdout: bytes.NewBufferString(stream), stderr: &bytes.Buffer{}, killCh: make(chan struct{})}
+	res, err := parseAgentStreamWithRecorder(proc, &bytes.Buffer{}, 5, newTurnRecorder(spawnAt, ""))
+	if err != nil {
+		t.Fatalf("parseAgentStreamWithRecorder: %v", err)
+	}
+	if len(res.spans) != 1 {
+		t.Fatalf("len(spans)=%d want 1", len(res.spans))
+	}
+	if !res.spans[0].Start.Equal(initAt) {
+		t.Errorf("first turn start=%s want init time %s", res.spans[0].Start, initAt)
+	}
+	if !res.spans[0].End.Equal(turnEnd) {
+		t.Errorf("first turn end=%s want %s", res.spans[0].End, turnEnd)
+	}
 }

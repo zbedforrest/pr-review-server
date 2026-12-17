@@ -275,9 +275,9 @@ func (p *Poller) replyResponder() publisher.Responder {
 			GitHubToken: token, Backend: p.cfg.AgentBackend, Model: model, Effort: p.cfg.AgentEffort,
 			AnthropicAPIKey: p.cfg.AnthropicAPIKey, OpenRouterAPIKey: p.cfg.OpenRouterAPIKey, OpenRouterBaseURL: p.cfg.OpenRouterBaseURL,
 		}
-		if p.spansEnabled() {
-			cfg.RecordSpans = true
-			cfg.LogSink = p.agentLogSink("", 1)
+		cfg.RecordSpans = p.spansEnabled()
+		if p.transcriptSinkEnabled() {
+			cfg.LogSink = p.agentLogSink("", 0, 1)
 		} else {
 			cfg.FailureLogSink = p.persistAgentFailureLog
 		}

@@ -292,11 +292,11 @@ func (p *Poller) escalateVerify(ctx context.Context, t verifyTarget, in verify.I
 		rep.AgentError = "over_budget"
 		return
 	}
-	runID := ""
+	runID, execAttempt := "", 0
 	if t.Exec != nil {
-		runID = t.Exec.Job.RunID
+		runID, execAttempt = t.Exec.Job.RunID, t.Exec.ExecutionAttempt
 	}
-	cfg := p.verifyAgentConfigForRun(ctx, t.CloneRoot, runID)
+	cfg := p.verifyAgentConfigForRun(ctx, t.CloneRoot, runID, execAttempt)
 	res, err := escalateVerifyFn(ctx, cfg, p.agentSpawner, service.VerifyAgentInput{
 		Owner: t.Owner, Repo: t.Repo, DefaultBranch: t.BaseRef, PRNumber: t.Number,
 		HeadSHA: in.Head, BaseSHA: in.Base, Packet: pkt, Findings: in.Findings, Slots: p.ensembleSlots,
@@ -338,10 +338,10 @@ func (p *Poller) verifyAgentBackendModel() (backend, model string) {
 }
 
 func (p *Poller) verifyAgentConfig(ctx context.Context, cloneRoot string) service.AgentConfig {
-	return p.verifyAgentConfigForRun(ctx, cloneRoot, "")
+	return p.verifyAgentConfigForRun(ctx, cloneRoot, "", 0)
 }
 
-func (p *Poller) verifyAgentConfigForRun(ctx context.Context, cloneRoot, runID string) service.AgentConfig {
+func (p *Poller) verifyAgentConfigForRun(ctx context.Context, cloneRoot, runID string, execAttempt int) service.AgentConfig {
 	backend, model := p.verifyAgentBackendModel()
 	token := ""
 	if p.ghClientConcrete != nil {
@@ -354,10 +354,10 @@ func (p *Poller) verifyAgentConfigForRun(ctx context.Context, cloneRoot, runID s
 		WallClock: time.Duration(p.cfg.VerifyAgentWallClockSec) * time.Second, MaxTurns: p.cfg.VerifyAgentMaxTurns,
 		GitHubToken: token, Backend: backend, Model: model, Effort: p.cfg.AgentEffort,
 		AnthropicAPIKey: p.cfg.AnthropicAPIKey, OpenRouterAPIKey: p.cfg.OpenRouterAPIKey, OpenRouterBaseURL: p.cfg.OpenRouterBaseURL,
+		RecordSpans: p.spansEnabled(),
 	}
-	if p.spansEnabled() {
-		cfg.RecordSpans = true
-		cfg.LogSink = p.agentLogSink(runID, 1)
+	if p.transcriptSinkEnabled() {
+		cfg.LogSink = p.agentLogSink(runID, execAttempt, 1)
 	} else {
 		cfg.FailureLogSink = p.persistAgentFailureLog
 	}
