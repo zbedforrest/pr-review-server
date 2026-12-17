@@ -399,3 +399,136 @@ func TestStreamSpans_ClaudeInitSetsFirstTurnStart(t *testing.T) {
 		t.Errorf("first turn end=%s want %s", res.spans[0].End, turnEnd)
 	}
 }
+
+func assertSpanContainment(t *testing.T, spans []payload.Span) {
+	t.Helper()
+	byID := make(map[string]payload.Span, len(spans))
+	for _, sp := range spans {
+		byID[sp.ID] = sp
+	}
+	checked := 0
+	for _, child := range spans {
+		if child.ParentID == "" {
+			continue
+		}
+		parent, ok := byID[child.ParentID]
+		if !ok {
+			continue
+		}
+		checked++
+		if parent.Start.After(child.Start) {
+			t.Errorf("span %s start %s precedes parent %s start %s", child.ID, child.Start, parent.ID, parent.Start)
+		}
+		if child.End.After(parent.End) {
+			t.Errorf("span %s end %s exceeds parent %s end %s", child.ID, child.End, parent.ID, parent.End)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("expected at least one child span with a parent in the recorder")
+	}
+}
+
+func TestStreamSpans_Containment(t *testing.T) {
+	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+
+	t.Run("claude nested tools subagent and unclosed tool", func(t *testing.T) {
+		rec := newTurnRecorder(t0, "")
+		rec.ObserveClaude(map[string]any{
+			"type": "system", "subtype": "init", "timestamp": t0.Add(time.Second).Format(time.RFC3339Nano),
+		}, t0.Add(time.Second))
+		rec.ObserveClaude(map[string]any{
+			"type": "assistant", "timestamp": t0.Add(3 * time.Second).Format(time.RFC3339Nano),
+			"message": map[string]any{
+				"id": "m1", "model": "claude-fable-5-1",
+				"usage": map[string]any{"input_tokens": 100, "output_tokens": 20},
+				"content": []any{
+					map[string]any{"type": "tool_use", "id": "tu_agent", "name": "Agent", "input": map[string]any{"description": "check acme/example"}},
+				},
+			},
+		}, t0.Add(3*time.Second))
+		rec.ObserveClaude(map[string]any{
+			"type": "assistant", "parent_tool_use_id": "tu_agent",
+			"timestamp": t0.Add(4 * time.Second).Format(time.RFC3339Nano),
+			"message": map[string]any{
+				"id": "m_sub", "model": "claude-fable-5-1",
+				"content": []any{
+					map[string]any{"type": "tool_use", "id": "tu_grep", "name": "Grep", "input": map[string]any{"pattern": "Run"}},
+				},
+			},
+		}, t0.Add(4*time.Second))
+		rec.ObserveClaude(map[string]any{
+			"type": "user", "parent_tool_use_id": "tu_agent",
+			"timestamp": t0.Add(6 * time.Second).Format(time.RFC3339Nano),
+			"message": map[string]any{
+				"content": []any{
+					map[string]any{"type": "tool_result", "tool_use_id": "tu_grep", "content": "acme/example/app.go:1"},
+				},
+			},
+		}, t0.Add(6*time.Second))
+		rec.ObserveClaude(map[string]any{
+			"type": "user", "timestamp": t0.Add(8 * time.Second).Format(time.RFC3339Nano),
+			"message": map[string]any{
+				"content": []any{
+					map[string]any{"type": "tool_result", "tool_use_id": "tu_agent", "content": "done"},
+				},
+			},
+		}, t0.Add(8*time.Second))
+		rec.ObserveClaude(map[string]any{
+			"type": "assistant", "timestamp": t0.Add(9 * time.Second).Format(time.RFC3339Nano),
+			"message": map[string]any{
+				"id": "m2", "model": "claude-fable-5-1",
+				"content": []any{
+					map[string]any{"type": "tool_use", "id": "tu_dangling", "name": "Read", "input": map[string]any{"file_path": "acme/example/app.go"}},
+				},
+			},
+		}, t0.Add(9*time.Second))
+
+		spans := rec.Finish(t0.Add(12 * time.Second))
+		assertSpanContainment(t, spans)
+
+		byID := map[string]payload.Span{}
+		for _, sp := range spans {
+			byID[sp.ID] = sp
+		}
+		if !byID["turn-1"].End.Equal(t0.Add(8 * time.Second)) {
+			t.Errorf("turn-1 end=%s want %s", byID["turn-1"].End, t0.Add(8*time.Second))
+		}
+		if !byID["turn-2"].End.Equal(t0.Add(6 * time.Second)) {
+			t.Errorf("subagent turn-2 end=%s want %s", byID["turn-2"].End, t0.Add(6*time.Second))
+		}
+		if !byID["turn-3"].End.Equal(t0.Add(12 * time.Second)) {
+			t.Errorf("turn-3 end=%s want Finish time %s", byID["turn-3"].End, t0.Add(12*time.Second))
+		}
+	})
+
+	t.Run("codex tools and unclosed tool", func(t *testing.T) {
+		rec := newTurnRecorder(t0, "")
+		rec.ObserveCodex(map[string]any{"type": "turn.started"}, t0.Add(time.Second))
+		rec.ObserveCodex(map[string]any{
+			"type": "item.started",
+			"item": map[string]any{"id": "it1", "type": "command_execution", "command": "git diff acme/example"},
+		}, t0.Add(3*time.Second))
+		rec.ObserveCodex(map[string]any{
+			"type": "item.completed",
+			"item": map[string]any{"id": "it1", "type": "command_execution", "command": "git diff acme/example", "status": "completed", "exit_code": float64(0)},
+		}, t0.Add(7*time.Second))
+		rec.ObserveCodex(map[string]any{
+			"type": "item.started",
+			"item": map[string]any{"id": "it2", "type": "command_execution", "command": "rg foo acme/example"},
+		}, t0.Add(9*time.Second))
+
+		spans := rec.Finish(t0.Add(15 * time.Second))
+		assertSpanContainment(t, spans)
+
+		byID := map[string]payload.Span{}
+		for _, sp := range spans {
+			byID[sp.ID] = sp
+		}
+		if !byID["turn-1"].End.Equal(t0.Add(7 * time.Second)) {
+			t.Errorf("turn-1 end=%s want %s", byID["turn-1"].End, t0.Add(7*time.Second))
+		}
+		if !byID["turn-2"].End.Equal(t0.Add(15 * time.Second)) {
+			t.Errorf("turn-2 end=%s want Finish time %s", byID["turn-2"].End, t0.Add(15*time.Second))
+		}
+	})
+}

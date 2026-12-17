@@ -17,6 +17,7 @@ const (
 type turnRecorder struct {
 	secret          string
 	spans           []payload.Span
+	spanByID        map[string]int
 	turnSeq         int
 	toolSeq         int
 	lastBoundary    time.Time
@@ -31,6 +32,7 @@ type turnRecorder struct {
 func newTurnRecorder(start time.Time, secret string) *turnRecorder {
 	return &turnRecorder{
 		secret:          secret,
+		spanByID:        make(map[string]int),
 		lastBoundary:    start.UTC(),
 		msgTurns:        make(map[string]int),
 		openTools:       make(map[string]int),
@@ -91,6 +93,7 @@ func (r *turnRecorder) ObserveClaude(ev map[string]any, now time.Time) {
 				sp := &r.spans[idx]
 				if ts.After(sp.End) {
 					sp.End = ts
+					r.extendAncestors(idx)
 				}
 				if model != "" && sp.ResponseModel == "" {
 					sp.ResponseModel = model
@@ -131,7 +134,7 @@ func (r *turnRecorder) ObserveClaude(ev map[string]any, now time.Time) {
 				r.toolSeq++
 				toolID := "tool-" + strconv.Itoa(r.toolSeq)
 				name, _ := block["name"].(string)
-				r.spans = append(r.spans, payload.Span{
+				idx := r.appendSpan(payload.Span{
 					ID:       toolID,
 					ParentID: turnID,
 					Kind:     toolKind,
@@ -141,7 +144,7 @@ func (r *turnRecorder) ObserveClaude(ev map[string]any, now time.Time) {
 					Status:   "started",
 				})
 				if useID != "" {
-					r.openTools[useID] = len(r.spans) - 1
+					r.openTools[useID] = idx
 					r.toolSpanByUseID[useID] = toolID
 				}
 			}
@@ -163,6 +166,9 @@ func (r *turnRecorder) ObserveClaude(ev map[string]any, now time.Time) {
 				continue
 			}
 			sp := &r.spans[idx]
+			if !sp.Start.IsZero() && ts.Before(sp.Start) {
+				sp.Start = ts
+			}
 			sp.End = ts
 			sp.OutputBytes = contentByteLen(block["content"])
 			if isErr, _ := block["is_error"].(bool); isErr {
@@ -174,6 +180,7 @@ func (r *turnRecorder) ObserveClaude(ev map[string]any, now time.Time) {
 				}
 			}
 			delete(r.openTools, useID)
+			r.extendAncestors(idx)
 		}
 		if ts.After(r.lastBoundary) {
 			r.lastBoundary = ts
@@ -210,7 +217,7 @@ func (r *turnRecorder) appendClaudeTurn(kind, parentID, msgID, model string, ts 
 		reasoning = r.pendingThinking
 		r.pendingThinking = 0
 	}
-	r.spans = append(r.spans, payload.Span{
+	idx := r.appendSpan(payload.Span{
 		ID:                    turnID,
 		ParentID:              parentID,
 		Kind:                  kind,
@@ -223,7 +230,6 @@ func (r *turnRecorder) appendClaudeTurn(kind, parentID, msgID, model string, ts 
 		OutputTokens:          outTok,
 		ReasoningOutputTokens: reasoning,
 	})
-	idx := len(r.spans) - 1
 	if kind == "turn" {
 		r.lastTurnIdx = idx
 	}
@@ -255,7 +261,7 @@ func (r *turnRecorder) ObserveCodex(ev map[string]any, now time.Time) {
 			if turnStart.After(ts) {
 				turnStart = ts
 			}
-			r.spans = append(r.spans, payload.Span{
+			idx := r.appendSpan(payload.Span{
 				ID:     turnID,
 				Kind:   "turn",
 				Start:  turnStart,
@@ -263,14 +269,14 @@ func (r *turnRecorder) ObserveCodex(ev map[string]any, now time.Time) {
 				Status: "completed",
 			})
 			r.currentTurnID = turnID
-			r.lastTurnIdx = len(r.spans) - 1
+			r.lastTurnIdx = idx
 		}
 		if len(r.spans) >= maxAgentSubSpans {
 			return
 		}
 		r.toolSeq++
 		toolID := "tool-" + strconv.Itoa(r.toolSeq)
-		r.spans = append(r.spans, payload.Span{
+		idx := r.appendSpan(payload.Span{
 			ID:       toolID,
 			ParentID: r.currentTurnID,
 			Kind:     "tool",
@@ -280,7 +286,7 @@ func (r *turnRecorder) ObserveCodex(ev map[string]any, now time.Time) {
 			Status:   "started",
 		})
 		if itemID, _ := item["id"].(string); itemID != "" {
-			r.openTools[itemID] = len(r.spans) - 1
+			r.openTools[itemID] = idx
 		}
 	case "item.completed":
 		item, _ := ev["item"].(map[string]any)
@@ -294,7 +300,7 @@ func (r *turnRecorder) ObserveCodex(ev map[string]any, now time.Time) {
 				if turnStart.IsZero() || turnStart.After(ts) {
 					turnStart = ts
 				}
-				r.spans = append(r.spans, payload.Span{
+				idx := r.appendSpan(payload.Span{
 					ID:     turnID,
 					Kind:   "turn",
 					Start:  turnStart,
@@ -302,7 +308,7 @@ func (r *turnRecorder) ObserveCodex(ev map[string]any, now time.Time) {
 					Status: "completed",
 				})
 				r.currentTurnID = turnID
-				r.lastTurnIdx = len(r.spans) - 1
+				r.lastTurnIdx = idx
 			}
 			r.lastBoundary = ts
 		case codexToolItemTypes[itemType]:
@@ -315,7 +321,7 @@ func (r *turnRecorder) ObserveCodex(ev map[string]any, now time.Time) {
 				if len(r.spans) < maxAgentSubSpans {
 					r.toolSeq++
 					toolID := "tool-" + strconv.Itoa(r.toolSeq)
-					r.spans = append(r.spans, payload.Span{
+					idx = r.appendSpan(payload.Span{
 						ID:       toolID,
 						ParentID: r.currentTurnID,
 						Kind:     "tool",
@@ -323,12 +329,14 @@ func (r *turnRecorder) ObserveCodex(ev map[string]any, now time.Time) {
 						Command:  r.formatCommand(codexItemCommand(item)),
 						Start:    ts,
 					})
-					idx = len(r.spans) - 1
 					ok = true
 				}
 			}
 			if ok {
 				sp := &r.spans[idx]
+				if !sp.Start.IsZero() && ts.Before(sp.Start) {
+					sp.Start = ts
+				}
 				sp.End = ts
 				if sp.ToolName == "" {
 					sp.ToolName = codexToolName(itemType, item)
@@ -355,6 +363,7 @@ func (r *turnRecorder) ObserveCodex(ev map[string]any, now time.Time) {
 				if itemID != "" {
 					delete(r.openTools, itemID)
 				}
+				r.extendAncestors(idx)
 			}
 			if len(r.openTools) == 0 {
 				r.lastBoundary = ts
@@ -380,16 +389,56 @@ func (r *turnRecorder) Finish(now time.Time) []payload.Span {
 	return out
 }
 
+func (r *turnRecorder) appendSpan(sp payload.Span) int {
+	idx := len(r.spans)
+	r.spans = append(r.spans, sp)
+	r.spanByID[sp.ID] = idx
+	r.extendAncestors(idx)
+	return idx
+}
+
+func (r *turnRecorder) extendAncestors(idx int) {
+	for range len(r.spans) {
+		child := r.spans[idx]
+		if child.ParentID == "" {
+			return
+		}
+		parentIdx, ok := r.spanByID[child.ParentID]
+		if !ok || parentIdx == idx {
+			return
+		}
+		parent := &r.spans[parentIdx]
+		changed := false
+		if !child.Start.IsZero() && (parent.Start.IsZero() || child.Start.Before(parent.Start)) {
+			parent.Start = child.Start
+			changed = true
+		}
+		if !child.End.IsZero() && (parent.End.IsZero() || child.End.After(parent.End)) {
+			parent.End = child.End
+			changed = true
+		}
+		if !changed {
+			return
+		}
+		idx = parentIdx
+	}
+}
+
 func (r *turnRecorder) closeOpenTools(ts time.Time, status string) {
 	for id, idx := range r.openTools {
 		sp := &r.spans[idx]
 		if sp.End.IsZero() {
-			sp.End = ts
+			if !sp.Start.IsZero() && ts.Before(sp.Start) {
+				sp.End = sp.Start
+			} else {
+				sp.End = ts
+			}
 		}
 		if sp.Status == "started" || sp.Status == "" {
 			sp.Status = status
 		}
 		delete(r.openTools, id)
+		r.extendAncestors(idx)
 	}
 }
 
