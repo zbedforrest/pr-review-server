@@ -272,6 +272,8 @@ type Config struct {
 	// AutoReviewNoDailyRoundCap (AUTO_REVIEW_DAILY_ROUND_CAP=false) admits
 	// every push whatever auto_review_daily_round_cap says.
 	AutoReviewNoDailyRoundCap bool
+	ReviewSpans               bool
+	ReviewTranscripts         string
 	// ReviewDefaultProfile is the profile used when a caller names none:
 	// automatic reviews, the Generate button, and profile-less API requests.
 	ReviewDefaultProfile string
@@ -592,7 +594,37 @@ func Load() *Config {
 		AutoReviewSyncDebounceSec:   getNonNegativeEnvIntOrDefault("AUTO_REVIEW_SYNC_DEBOUNCE_SEC", defaultAutoReviewSyncDebounceSec),
 		AutoReviewSkipUnchangedDiff: getEnvBoolOrDefault("AUTO_REVIEW_SKIP_UNCHANGED_DIFF", false),
 		AutoReviewNoDailyRoundCap:   !getEnvBoolOrDefault("AUTO_REVIEW_DAILY_ROUND_CAP", true),
+		ReviewSpans:                 reviewSpansEnabled(os.Getenv("REVIEW_SPANS")),
+		ReviewTranscripts:           reviewTranscriptPolicy(os.Getenv("REVIEW_TRANSCRIPTS")),
 	}
+}
+
+func reviewSpansEnabled(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "on":
+		return true
+	case "", "off":
+	default:
+		log.Printf("[CONFIG] REVIEW_SPANS=%q is not off or on; review spans are off", raw)
+	}
+	return false
+}
+
+func reviewTranscriptPolicy(raw string) string {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "failed":
+		return "failed"
+	case "all":
+		return "all"
+	}
+	if strings.HasPrefix(v, "sample:") {
+		if n, err := strconv.Atoi(strings.TrimPrefix(v, "sample:")); err == nil && n > 0 {
+			return "sample:" + strconv.Itoa(n)
+		}
+	}
+	log.Printf("[CONFIG] REVIEW_TRANSCRIPTS=%q is not failed, all or sample:N; using failed", raw)
+	return "failed"
 }
 
 // getEnvBoolOrDefault parses the usual true/false spellings; unset or

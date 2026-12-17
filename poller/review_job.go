@@ -183,6 +183,8 @@ func (e *reviewExecution) recordProviderAttempt(event service.ProviderAttemptEve
 		e.providerAttempts = make(map[string]service.ProviderAttemptEvent)
 	}
 	event.ObservedServedModels = append([]string(nil), event.ObservedServedModels...)
+	event.GenerationIDs = append([]string(nil), event.GenerationIDs...)
+	event.SubSpans = append([]payload.Span(nil), event.SubSpans...)
 	key := fmt.Sprintf("%s/%09d/%09d", event.Stage, event.InvocationNumber, event.AttemptNumber)
 	e.providerAttempts[key] = event
 }
@@ -794,7 +796,7 @@ func (p *Poller) agentConfigForExecution(exec *reviewExecution, gitToken string)
 		sized = sizeWallClock(effective, p.wallClockCeiling())
 		capped = time.Duration(runconfig.CappedDiffWallClockSeconds(effective)) * time.Second
 	}
-	return service.AgentConfig{
+	cfg := service.AgentConfig{
 		CloneRootDir: p.cfg.AgentCloneRootDir, LogsDir: p.cfg.AgentLogsDir,
 		WallClock: time.Duration(agent.WallClockSeconds) * time.Second, MaxTurns: agent.MaxTurns,
 		CappedDiffWallClock: capped,
@@ -805,10 +807,17 @@ func (p *Poller) agentConfigForExecution(exec *reviewExecution, gitToken string)
 		AnthropicAPIKey:   p.cfg.AnthropicAPIKey,
 		OpenRouterAPIKey:  p.cfg.OpenRouterAPIKey,
 		OpenRouterBaseURL: p.cfg.OpenRouterBaseURL, BugMemory: bugMemory,
-		RequiredChecks: effective.RequiredChecks, FailureLogSink: p.persistAgentFailureLog,
+		RequiredChecks:  effective.RequiredChecks,
 		AttemptObserver: p.providerAttemptObserver(exec),
 		PriorFindings:   priors,
 	}
+	if p.spansEnabled() {
+		cfg.RecordSpans = true
+		cfg.LogSink = p.agentLogSink(exec.Job.RunID, 1)
+	} else {
+		cfg.FailureLogSink = p.persistAgentFailureLog
+	}
+	return cfg
 }
 
 func (p *Poller) ensureReviewRun(job ReviewJob) error {
@@ -1403,6 +1412,9 @@ func (p *Poller) recordAuxStageAttempt(exec *reviewExecution, sync bool, event s
 	updatedPR := false
 	if p.db != nil && exec.ExecutionAttempt > 0 {
 		attempt := reviewStageAttemptFromEvent(exec.Job.RunID, exec.ExecutionAttempt, event)
+		if p.spansEnabled() {
+			attempt.DetailJSON = attemptDetailJSON(event)
+		}
 		if err := p.db.UpsertReviewStageAttempt(&attempt); err != nil {
 			log.Printf("[REVIEWER] WARN: record background %s attempt for run %s: %v", event.Stage, exec.Job.RunID, err)
 		} else if event.Status == "completed" || event.CostUSD > 0 {
@@ -1477,6 +1489,9 @@ func (p *Poller) providerAttemptObserver(exec *reviewExecution) service.Provider
 			return fmt.Errorf("%w: persist provider attempt for run %s: database does not support worker ledger writes", service.ErrProviderAttemptAborted, exec.Job.RunID)
 		}
 		attempt := reviewStageAttemptFromEvent(exec.Job.RunID, exec.ExecutionAttempt, event)
+		if p.spansEnabled() {
+			attempt.DetailJSON = attemptDetailJSON(event)
+		}
 		var persistErr error
 		for retry := 1; retry <= reviewLedgerRetryAttempts; retry++ {
 			accepted, err := ledger.UpsertReviewStageAttemptAsHolder(&attempt, exec.Holder, time.Now().UTC())

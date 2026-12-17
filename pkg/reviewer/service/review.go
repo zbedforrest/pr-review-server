@@ -14,6 +14,7 @@ import (
 	"pr-review-server/github"
 	"pr-review-server/pkg/reviewer/html"
 	"pr-review-server/pkg/reviewer/llm"
+	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/types"
 )
 
@@ -120,36 +121,41 @@ var ErrProviderAttemptAborted = errors.New("provider attempt aborted")
 // durable review-stage-attempt shape without depending on the database package
 // or carrying run/execution identifiers, which the caller already owns.
 type ProviderAttemptEvent struct {
-	Stage                string
-	InvocationNumber     int
-	AttemptNumber        int
-	Provider             string
-	Backend              string
-	RequestedModel       string
-	ResolvedModel        string
-	ObservedServedModels []string
-	PrimaryServedModel   string
-	ServedModelSource    string
-	ServingModelVerified bool
-	Fallback             bool
-	FallbackReason       string
-	MatcherVersion       string
-	Effort               string
-	Status               string
-	AssistantTurns       int
-	BudgetUnitsUsed      int
-	TurnBudgetUnit       string
-	TurnBudgetVersion    int
-	InputTokens          int64
-	OutputTokens         int64
-	TotalTokens          int64
-	CostUSD              float64
-	StartedAt            *time.Time
-	CompletedAt          *time.Time
-	DurationMS           int64
-	StopReason           string
-	ErrorCode            string
-	ErrorSummary         string
+	Stage                 string
+	InvocationNumber      int
+	AttemptNumber         int
+	Provider              string
+	Backend               string
+	RequestedModel        string
+	ResolvedModel         string
+	ObservedServedModels  []string
+	PrimaryServedModel    string
+	ServedModelSource     string
+	ServingModelVerified  bool
+	Fallback              bool
+	FallbackReason        string
+	MatcherVersion        string
+	Effort                string
+	Status                string
+	AssistantTurns        int
+	BudgetUnitsUsed       int
+	TurnBudgetUnit        string
+	TurnBudgetVersion     int
+	InputTokens           int64
+	CachedInputTokens     int64
+	OutputTokens          int64
+	ReasoningOutputTokens int64
+	TotalTokens           int64
+	CostUSD               float64
+	ToolCalls             int
+	GenerationIDs         []string
+	SubSpans              []payload.Span
+	StartedAt             *time.Time
+	CompletedAt           *time.Time
+	DurationMS            int64
+	StopReason            string
+	ErrorCode             string
+	ErrorSummary          string
 }
 
 func observeProviderAttempt(observer ProviderAttemptObserver, event ProviderAttemptEvent) error {
@@ -159,6 +165,8 @@ func observeProviderAttempt(observer ProviderAttemptObserver, event ProviderAtte
 	// The event owns its slice even when the parser continues to reuse its
 	// internal result after this synchronous callback returns.
 	event.ObservedServedModels = append([]string(nil), event.ObservedServedModels...)
+	event.GenerationIDs = append([]string(nil), event.GenerationIDs...)
+	event.SubSpans = append([]payload.Span(nil), event.SubSpans...)
 	if err := observer(event); err != nil {
 		log.Printf("[REVIEWER] WARN: provider attempt observer failed for %s/%d/%d: %v",
 			event.Stage, event.InvocationNumber, event.AttemptNumber, err)

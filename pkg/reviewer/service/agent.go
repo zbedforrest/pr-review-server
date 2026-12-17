@@ -128,6 +128,9 @@ type AgentConfig struct {
 	// LogsDir is ephemeral, so this is the log's only path off the instance.
 	FailureLogSink func(logPath string)
 
+	LogSink     func(logPath, stage string, invocation int, outcome string)
+	RecordSpans bool
+
 	// AttemptObserver receives a started event immediately before Spawn and one
 	// terminal event afterward under the same natural key. Clone and prompt-build
 	// failures emit nothing because execution never reached a provider attempt;
@@ -184,9 +187,13 @@ type AgentReview struct {
 	PrepDurationMS int64
 	// CostUSD and the token counts are the provider-reported usage from the
 	// CLI result event; zero when the backend does not report them.
-	CostUSD      float64
-	InputTokens  int64
-	OutputTokens int64
+	CostUSD               float64
+	InputTokens           int64
+	CachedInputTokens     int64
+	OutputTokens          int64
+	ReasoningOutputTokens int64
+	ToolCalls             int
+	Spans                 []payload.Span
 	// DiffSource is "git" or "api" for prompts that inline the diff, "" otherwise.
 	DiffSource string
 	// Scope is the base the diff was taken against and the paths left out as
@@ -321,6 +328,13 @@ func RunAgentReview(
 		}
 		return nil, fmt.Errorf("agent: %w: %w", ErrCloneFailed, err)
 	}
+	var finalizeLog func()
+	// Registered before cleanupClone so LIFO defer order releases the worktree before uploading transcripts.
+	defer func() {
+		if finalizeLog != nil {
+			finalizeLog()
+		}
+	}()
 	// Remove the per-run worktree once we're done with it. On Cloud Run the
 	// clones live on /tmp (= memory), so leaking a per-review worktree on
 	// every successful run would OOM the instance after a handful of large-
@@ -475,8 +489,12 @@ func RunAgentReview(
 			event.AssistantTurns = parseResult.assistantTurns
 			event.BudgetUnitsUsed = parseResult.budgetUnits
 			event.InputTokens, event.OutputTokens = parseResult.inputTokens, parseResult.outputTokens
+			event.CachedInputTokens = parseResult.cachedInputTokens
+			event.ReasoningOutputTokens = parseResult.reasoningOutputTokens
 			event.TotalTokens = parseResult.inputTokens + parseResult.outputTokens
 			event.CostUSD = parseResult.costUSD
+			event.ToolCalls = parseResult.toolCalls
+			event.SubSpans = append([]payload.Span(nil), parseResult.spans...)
 			event.ObservedServedModels = append([]string(nil), parseResult.servedModels...)
 			event.PrimaryServedModel, event.ServedModelSource, event.ServingModelVerified,
 				event.Fallback, event.FallbackReason = agentServingMetadata(runtime, parseResult.servedModels)
@@ -520,16 +538,18 @@ func RunAgentReview(
 		_ = proc.Wait()
 		return nil, fmt.Errorf("agent: create log: %w", err)
 	}
-	defer logFile.Close()
-
-	// LogsDir is /tmp (= instance memory on Cloud Run): remove the jsonl once
-	// it isn't the sole record of the run. No sink (local dev) = keep on failure.
-	logRemovable := false
 	defer func() {
-		if logRemovable {
-			_ = os.Remove(logPath)
-		}
+		_ = logFile.Sync()
+		_ = logFile.Close()
 	}()
+
+	logOutcome := "failed"
+	finalizeLog = func() {
+		if logOutcome != "completed" && errors.Is(ctx.Err(), context.Canceled) {
+			logOutcome = "cancelled"
+		}
+		finishAgentLog(agentCfg, logPath, "agent", agentCfg.invocation(), logOutcome)
+	}
 
 	// Stream stdout: tee to log file and parse turn-by-turn.
 	var parseErr error
@@ -545,28 +565,16 @@ func RunAgentReview(
 	// case the CLI ever echoes it.
 	redact := func(s string) string { return truncate(redactToken(s, credentialValue), 1000) }
 
-	persistFailureLog := func() {
-		if agentCfg.FailureLogSink == nil {
-			return
-		}
-		_ = logFile.Sync()
-		agentCfg.FailureLogSink(logPath)
-		logRemovable = true
-	}
-
 	if parseErr != nil && strings.Contains(parseErr.Error(), "max-turns") {
-		persistFailureLog()
 		return nil, fmt.Errorf("agent: %w (%s; stderr: %s)", parseErr, usage, redact(stderrBuf))
 	}
 
 	if runCtx.Err() == context.DeadlineExceeded {
-		persistFailureLog()
 		return nil, fmt.Errorf("agent: %w (%s; %s; stderr: %s)",
 			ErrAgentWallClockTimeout, wallClock, usage, redact(stderrBuf))
 	}
 
 	if parseErr != nil {
-		persistFailureLog()
 		return nil, fmt.Errorf("agent: %w (%s; stderr: %s)", parseErr, usage, redact(stderrBuf))
 	}
 
@@ -577,20 +585,17 @@ func RunAgentReview(
 	// exit-0 case, where the error text would otherwise publish as a
 	// "successful" SUMMARY review.
 	if parseResult.streamErr != "" {
-		persistFailureLog()
 		return nil, fmt.Errorf("agent: CLI reported error in stream: %s (%s; exit: %v; stderr: %s)",
 			redact(parseResult.streamErr), usage, waitErr, redact(stderrBuf))
 	}
 
 	if waitErr != nil {
-		persistFailureLog()
 		return nil, fmt.Errorf("agent: %s exited with error: %w (%s; stream: %s; stderr: %s)",
 			runtime.command, waitErr, usage, redact(parseResult.diagnostic()), redact(stderrBuf))
 	}
 
 	if parseResult.finalOutput == "" {
 		log.Printf("%s %s finished with no final result (%s)", logPrefix, runtime.command, usage)
-		persistFailureLog()
 		return nil, fmt.Errorf("agent: no final result emitted (%s; stream: %s; stderr: %s)",
 			usage, redact(parseResult.diagnostic()), redact(stderrBuf))
 	}
@@ -599,7 +604,6 @@ func RunAgentReview(
 	// inlined diff alone; the audit's false positives all came from such runs.
 	if parseResult.toolCalls == 0 && runconfig.LitePrompt(agentCfg.Prompt) && runconfig.LiteHygieneEnabled() {
 		log.Printf("%s %s finished without executing any tool (%s)", logPrefix, runtime.command, usage)
-		persistFailureLog()
 		return nil, fmt.Errorf("agent: lite run executed no tool, so it read nothing beyond the prompt (%s; stderr: %s)",
 			usage, redact(stderrBuf))
 	}
@@ -686,40 +690,44 @@ func RunAgentReview(
 	log.Printf("%s complete in %s agent + %s prep (%s, comments=%d, model=%s, cost_usd=%.4f)",
 		logPrefix, agentDuration, prepDuration, usage, len(comments), servedModel, parseResult.costUSD)
 
-	logRemovable = true
+	logOutcome = "completed"
 	return &AgentReview{
-		ParseFallback:        parseErr != nil,
-		Comments:             CommentsInScope(comments, scope),
-		FirstPassActive:      firstPassActive,
-		Records:              CommentsInScope(records, scope),
-		Gates:                gates,
-		BugMemory:            memMatch,
-		PriorShown:           priorShown,
-		PriorRefs:            priorRefs,
-		Checks:               checkTel,
-		CheckFindings:        checkFindings,
-		RawFinal:             parseResult.finalOutput,
-		CloneDir:             cloneDir,
-		LogPath:              logPath,
-		RequestedModel:       runtime.model,
-		ServedModel:          servedModel,
-		ObservedServedModels: append([]string(nil), parseResult.servedModels...),
-		ModelFallback:        modelFallback,
-		Backend:              runtime.backend,
-		Effort:               runtime.effort,
-		AssistantTurns:       parseResult.assistantTurns,
-		BudgetUnitsUsed:      parseResult.budgetUnits,
-		DurationMS:           agentDuration.Milliseconds(),
-		PrepDurationMS:       prepDuration.Milliseconds(),
-		CostUSD:              parseResult.costUSD,
-		InputTokens:          parseResult.inputTokens,
-		OutputTokens:         parseResult.outputTokens,
-		DiffSource:           diffSource,
-		Scope:                scope,
-		CitedFileContents:    citedFiles,
-		GatesStartedAt:       gatesStartedAt,
-		GatesDurationMS:      gatesDurationMS,
-		ServingModelVerified: runtime.reportsServingModel && len(parseResult.servedModels) > 0,
+		ParseFallback:         parseErr != nil,
+		Comments:              CommentsInScope(comments, scope),
+		FirstPassActive:       firstPassActive,
+		Records:               CommentsInScope(records, scope),
+		Gates:                 gates,
+		BugMemory:             memMatch,
+		PriorShown:            priorShown,
+		PriorRefs:             priorRefs,
+		Checks:                checkTel,
+		CheckFindings:         checkFindings,
+		RawFinal:              parseResult.finalOutput,
+		CloneDir:              cloneDir,
+		LogPath:               logPath,
+		RequestedModel:        runtime.model,
+		ServedModel:           servedModel,
+		ObservedServedModels:  append([]string(nil), parseResult.servedModels...),
+		ModelFallback:         modelFallback,
+		Backend:               runtime.backend,
+		Effort:                runtime.effort,
+		AssistantTurns:        parseResult.assistantTurns,
+		BudgetUnitsUsed:       parseResult.budgetUnits,
+		DurationMS:            agentDuration.Milliseconds(),
+		PrepDurationMS:        prepDuration.Milliseconds(),
+		CostUSD:               parseResult.costUSD,
+		InputTokens:           parseResult.inputTokens,
+		CachedInputTokens:     parseResult.cachedInputTokens,
+		OutputTokens:          parseResult.outputTokens,
+		ReasoningOutputTokens: parseResult.reasoningOutputTokens,
+		ToolCalls:             parseResult.toolCalls,
+		Spans:                 append([]payload.Span(nil), parseResult.spans...),
+		DiffSource:            diffSource,
+		Scope:                 scope,
+		CitedFileContents:     citedFiles,
+		GatesStartedAt:        gatesStartedAt,
+		GatesDurationMS:       gatesDurationMS,
+		ServingModelVerified:  runtime.reportsServingModel && len(parseResult.servedModels) > 0,
 	}, nil
 }
 
@@ -1668,17 +1676,20 @@ func runGit(ctx context.Context, cwd string, args ...string) (string, error) {
 // counts assistant turns, extracts the final result, and tees the raw bytes
 // into a log file. Kills the subprocess when maxTurns is exceeded.
 type agentParseResult struct {
-	finalOutput    string
-	assistantTurns int
-	budgetUnits    int      // equals assistantTurns for Claude; counts completed work items for Codex
-	streamErr      string   // error the CLI reported inside the stream (result event with error subtype)
-	lastEvent      string   // raw last stream line, fallback diagnostic when no structured error arrived
-	servedModels   []string // distinct models the stream reported, in first-seen order; empty if never reported
-	costUSD        float64  // total_cost_usd from the Claude result event
-	inputTokens    int64    // usage.input_tokens plus cache reads and cache creation
-	outputTokens   int64
-	subAgentTurns  int // assistant events from Agent-tool sub-agents, outside the turn budget
-	toolCalls      int // non-error tool_result blocks (Claude) or completed command, file, MCP and search items (Codex) of the top-level agent
+	finalOutput           string
+	assistantTurns        int
+	budgetUnits           int      // equals assistantTurns for Claude; counts completed work items for Codex
+	streamErr             string   // error the CLI reported inside the stream (result event with error subtype)
+	lastEvent             string   // raw last stream line, fallback diagnostic when no structured error arrived
+	servedModels          []string // distinct models the stream reported, in first-seen order; empty if never reported
+	costUSD               float64  // total_cost_usd from the Claude result event
+	inputTokens           int64    // usage.input_tokens plus cache reads and cache creation
+	cachedInputTokens     int64
+	outputTokens          int64
+	reasoningOutputTokens int64
+	subAgentTurns         int // assistant events from Agent-tool sub-agents, outside the turn budget
+	toolCalls             int // non-error tool_result blocks (Claude) or completed command, file, MCP and search items (Codex) of the top-level agent
+	spans                 []payload.Span
 }
 
 // noteUsage records the result event's spend and token usage. Cache reads and
@@ -1687,6 +1698,17 @@ type agentParseResult struct {
 func (r *agentParseResult) noteUsage(ev map[string]any) {
 	if cost, ok := ev["total_cost_usd"].(float64); ok {
 		r.costUSD = cost
+	}
+	if modelUsage, ok := ev["modelUsage"].(map[string]any); ok {
+		var thinking int64
+		for _, raw := range modelUsage {
+			if m, ok := raw.(map[string]any); ok {
+				thinking += jsonInt64(m["thinkingTokens"])
+			}
+		}
+		if thinking > 0 {
+			r.reasoningOutputTokens = thinking
+		}
 	}
 	usage, ok := ev["usage"].(map[string]any)
 	if !ok {
@@ -1698,8 +1720,16 @@ func (r *agentParseResult) noteUsage(ev map[string]any) {
 		}
 		return 0
 	}
-	r.inputTokens = count("input_tokens") + count("cache_read_input_tokens") + count("cache_creation_input_tokens")
+	r.cachedInputTokens = count("cache_read_input_tokens")
+	r.inputTokens = count("input_tokens") + r.cachedInputTokens + count("cache_creation_input_tokens")
 	r.outputTokens = count("output_tokens")
+	if r.reasoningOutputTokens == 0 {
+		if t := count("thinking_tokens"); t > 0 {
+			r.reasoningOutputTokens = t
+		} else if t := count("reasoning_output_tokens"); t > 0 {
+			r.reasoningOutputTokens = t
+		}
+	}
 }
 
 func agentChildEnvironment(base []string, credentialKey, credentialValue string) []string {
@@ -1750,7 +1780,16 @@ func modelMatches(requested, served string) bool {
 }
 
 func parseAgentStream(proc SpawnedProcess, logFile io.Writer, maxTurns int) (*agentParseResult, error) {
+	return parseAgentStreamWithRecorder(proc, logFile, maxTurns, nil)
+}
+
+func parseAgentStreamWithRecorder(proc SpawnedProcess, logFile io.Writer, maxTurns int, rec *turnRecorder) (*agentParseResult, error) {
 	result := &agentParseResult{}
+	defer func() {
+		if rec != nil {
+			result.spans = rec.Finish(time.Now())
+		}
+	}()
 	scanner := bufio.NewScanner(proc.Stdout())
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
 
@@ -1765,6 +1804,9 @@ func parseAgentStream(proc SpawnedProcess, logFile io.Writer, maxTurns int) (*ag
 		var ev map[string]any
 		if err := json.Unmarshal(line, &ev); err != nil {
 			continue
+		}
+		if rec != nil {
+			rec.ObserveClaude(ev, time.Now())
 		}
 
 		switch ev["type"] {
@@ -1866,6 +1908,22 @@ func truncate(s string, max int) string {
 // parent rather than orphaned. The Windows stub exists only so the package
 // compiles; agent reviews are not supported on Windows (no test, no deploy
 // target).
+
+func finishAgentLog(cfg AgentConfig, logPath, stage string, invocation int, outcome string) {
+	if cfg.LogSink != nil {
+		cfg.LogSink(logPath, stage, invocation, outcome)
+		_ = os.Remove(logPath)
+		return
+	}
+	if outcome == "completed" {
+		_ = os.Remove(logPath)
+		return
+	}
+	if cfg.FailureLogSink != nil {
+		cfg.FailureLogSink(logPath)
+		_ = os.Remove(logPath)
+	}
+}
 
 func (c AgentConfig) invocation() int {
 	if c.Invocation > 0 {

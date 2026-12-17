@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"pr-review-server/pkg/grader"
+	"pr-review-server/pkg/reviewer/payload"
 )
 
 // GradeAgentInput is one grading run: one PR head and the comments posted on it.
@@ -25,13 +26,17 @@ type GradeAgentInput struct {
 
 // GradeAgentResult is one grading run's grades and cost.
 type GradeAgentResult struct {
-	Grades         []grader.Grade
-	Model          string
-	AssistantTurns int
-	InputTokens    int64
-	OutputTokens   int64
-	CostUSD        float64
-	DurationMS     int64
+	Grades                []grader.Grade
+	Model                 string
+	AssistantTurns        int
+	InputTokens           int64
+	CachedInputTokens     int64
+	OutputTokens          int64
+	ReasoningOutputTokens int64
+	CostUSD               float64
+	ToolCalls             int
+	Spans                 []payload.Span
+	DurationMS            int64
 }
 
 const gradeAgentTools = "Read,Grep,Glob"
@@ -69,6 +74,12 @@ func RunAgentGrade(ctx context.Context, cfg AgentConfig, spawner Spawner, in Gra
 	defer cancel()
 	started := time.Now()
 
+	var finalizeLog func()
+	defer func() {
+		if finalizeLog != nil {
+			finalizeLog()
+		}
+	}()
 	cleanupHead, err := cloneForAgent(runCtx, cfg.CloneRootDir, headDir, in.Owner, in.Repo, in.DefaultBranch, in.PRNumber, in.HeadSHA, cfg.GitHubToken, cfg.BasePin)
 	if err != nil {
 		return nil, fmt.Errorf("grade agent: clone: %w", err)
@@ -107,19 +118,17 @@ func RunAgentGrade(ctx context.Context, cfg AgentConfig, spawner Spawner, in Gra
 		_ = proc.Wait()
 		return nil, fmt.Errorf("grade agent: create log: %w", err)
 	}
-	defer logFile.Close()
-	succeeded := false
 	defer func() {
-		if succeeded {
-			_ = os.Remove(logPath)
-			return
-		}
-		if cfg.FailureLogSink != nil {
-			_ = logFile.Sync()
-			cfg.FailureLogSink(logPath)
-			_ = os.Remove(logPath)
-		}
+		_ = logFile.Sync()
+		_ = logFile.Close()
 	}()
+	logOutcome := "failed"
+	finalizeLog = func() {
+		if logOutcome != "completed" && errors.Is(ctx.Err(), context.Canceled) {
+			logOutcome = "cancelled"
+		}
+		finishAgentLog(cfg, logPath, "quality_gate", cfg.invocation(), logOutcome)
+	}
 
 	parsed, parseErr := runtime.parseStream(proc, logFile, cfg.MaxTurns)
 	waitErr := proc.Wait()
@@ -127,8 +136,11 @@ func RunAgentGrade(ctx context.Context, cfg AgentConfig, spawner Spawner, in Gra
 	redact := func(s string) string { return truncate(redactToken(s, cfg.AnthropicAPIKey), 600) }
 	spent := &GradeAgentResult{
 		Model: runtime.model, AssistantTurns: parsed.assistantTurns,
-		InputTokens: parsed.inputTokens, OutputTokens: parsed.outputTokens,
-		CostUSD: parsed.costUSD, DurationMS: time.Since(started).Milliseconds(),
+		InputTokens: parsed.inputTokens, CachedInputTokens: parsed.cachedInputTokens,
+		OutputTokens: parsed.outputTokens, ReasoningOutputTokens: parsed.reasoningOutputTokens,
+		CostUSD: parsed.costUSD, ToolCalls: parsed.toolCalls,
+		Spans:      append([]payload.Span(nil), parsed.spans...),
+		DurationMS: time.Since(started).Milliseconds(),
 	}
 	switch {
 	case parseErr != nil && strings.Contains(parseErr.Error(), "max-turns"):
@@ -148,7 +160,7 @@ func RunAgentGrade(ctx context.Context, cfg AgentConfig, spawner Spawner, in Gra
 	if err != nil {
 		return spent, err
 	}
-	succeeded = true
+	logOutcome = "completed"
 	spent.Grades = grades
 	return spent, nil
 }

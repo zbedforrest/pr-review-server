@@ -137,6 +137,8 @@ type ReviewResult struct {
 	// LinkedTickets lists the Jira keys whose content reached the agent
 	// prompt; copied onto the sidecar's ReviewRunInfo. Nil when none did.
 	LinkedTickets []string
+
+	Spans []payload.Span
 }
 
 // ReviewGeneratorConfig contains configuration for generating a review

@@ -12,6 +12,7 @@ import (
 
 	"pr-review-server/gcs"
 	"pr-review-server/pkg/reviewer/llm"
+	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/pkg/reviewer/types"
 	"pr-review-server/pkg/reviewer/verify"
@@ -291,7 +292,11 @@ func (p *Poller) escalateVerify(ctx context.Context, t verifyTarget, in verify.I
 		rep.AgentError = "over_budget"
 		return
 	}
-	cfg := p.verifyAgentConfig(ctx, t.CloneRoot)
+	runID := ""
+	if t.Exec != nil {
+		runID = t.Exec.Job.RunID
+	}
+	cfg := p.verifyAgentConfigForRun(ctx, t.CloneRoot, runID)
 	res, err := escalateVerifyFn(ctx, cfg, p.agentSpawner, service.VerifyAgentInput{
 		Owner: t.Owner, Repo: t.Repo, DefaultBranch: t.BaseRef, PRNumber: t.Number,
 		HeadSHA: in.Head, BaseSHA: in.Base, Packet: pkt, Findings: in.Findings, Slots: p.ensembleSlots,
@@ -333,6 +338,10 @@ func (p *Poller) verifyAgentBackendModel() (backend, model string) {
 }
 
 func (p *Poller) verifyAgentConfig(ctx context.Context, cloneRoot string) service.AgentConfig {
+	return p.verifyAgentConfigForRun(ctx, cloneRoot, "")
+}
+
+func (p *Poller) verifyAgentConfigForRun(ctx context.Context, cloneRoot, runID string) service.AgentConfig {
 	backend, model := p.verifyAgentBackendModel()
 	token := ""
 	if p.ghClientConcrete != nil {
@@ -340,13 +349,19 @@ func (p *Poller) verifyAgentConfig(ctx context.Context, cloneRoot string) servic
 			token = tok
 		}
 	}
-	return service.AgentConfig{
+	cfg := service.AgentConfig{
 		CloneRootDir: cloneRoot, LogsDir: p.cfg.AgentLogsDir,
 		WallClock: time.Duration(p.cfg.VerifyAgentWallClockSec) * time.Second, MaxTurns: p.cfg.VerifyAgentMaxTurns,
 		GitHubToken: token, Backend: backend, Model: model, Effort: p.cfg.AgentEffort,
 		AnthropicAPIKey: p.cfg.AnthropicAPIKey, OpenRouterAPIKey: p.cfg.OpenRouterAPIKey, OpenRouterBaseURL: p.cfg.OpenRouterBaseURL,
-		FailureLogSink: p.persistAgentFailureLog,
 	}
+	if p.spansEnabled() {
+		cfg.RecordSpans = true
+		cfg.LogSink = p.agentLogSink(runID, 1)
+	} else {
+		cfg.FailureLogSink = p.persistAgentFailureLog
+	}
+	return cfg
 }
 
 // verifyWallClock bounds one verification: the packet call, plus one agent
@@ -438,12 +453,18 @@ func verifyPacketAttemptEvent(verifyModel string, call llm.Call, started, comple
 		Stage: "verify", InvocationNumber: 1, AttemptNumber: 1,
 		Provider: "openrouter", Backend: "openrouter_api",
 		RequestedModel: requested, ResolvedModel: requested,
-		PrimaryServedModel: call.ServedModel,
-		InputTokens:        int64(call.PromptTokens), OutputTokens: int64(call.CompletionTokens),
-		TotalTokens: int64(call.PromptTokens + call.CompletionTokens),
-		CostUSD:     call.CostUSD,
-		StartedAt:   &started, CompletedAt: &completed, DurationMS: durationMS,
+		PrimaryServedModel:    call.ServedModel,
+		InputTokens:           int64(call.PromptTokens),
+		CachedInputTokens:     int64(call.CachedTokens),
+		OutputTokens:          int64(call.CompletionTokens),
+		ReasoningOutputTokens: int64(call.ReasoningTokens),
+		TotalTokens:           int64(call.PromptTokens + call.CompletionTokens),
+		CostUSD:               call.CostUSD,
+		StartedAt:             &started, CompletedAt: &completed, DurationMS: durationMS,
 		Status: "completed", StopReason: "completed", MatcherVersion: "v1",
+	}
+	if call.GenerationID != "" {
+		event.GenerationIDs = []string{call.GenerationID}
 	}
 	if err != nil {
 		event.Status = "failed"
@@ -467,12 +488,17 @@ func verifyAgentAttemptEvent(cfg service.AgentConfig, res service.EscalationResu
 		Stage: "verify_agent", InvocationNumber: 1, AttemptNumber: 1,
 		Provider: providerForBackend(cfg.Backend), Backend: cfg.Backend,
 		RequestedModel: cfg.Model, ResolvedModel: cfg.Model, Effort: cfg.Effort,
-		PrimaryServedModel: res.Model,
-		AssistantTurns:     res.AssistantTurns,
-		InputTokens:        res.InputTokens, OutputTokens: res.OutputTokens,
-		TotalTokens: res.InputTokens + res.OutputTokens,
-		CostUSD:     res.CostUSD,
-		StartedAt:   &started, CompletedAt: &completed, DurationMS: durationMS,
+		PrimaryServedModel:    res.Model,
+		AssistantTurns:        res.AssistantTurns,
+		InputTokens:           res.InputTokens,
+		CachedInputTokens:     res.CachedInputTokens,
+		OutputTokens:          res.OutputTokens,
+		ReasoningOutputTokens: res.ReasoningOutputTokens,
+		TotalTokens:           res.InputTokens + res.OutputTokens,
+		CostUSD:               res.CostUSD,
+		ToolCalls:             res.ToolCalls,
+		SubSpans:              append([]payload.Span(nil), res.Spans...),
+		StartedAt:             &started, CompletedAt: &completed, DurationMS: durationMS,
 		Status: "completed", StopReason: "completed", MatcherVersion: "v1",
 	}
 	if err != nil {

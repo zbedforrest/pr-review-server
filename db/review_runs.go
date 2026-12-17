@@ -233,6 +233,7 @@ type ReviewStageAttempt struct {
 	StopReason           string
 	ErrorCode            string
 	ErrorSummary         string
+	DetailJSON           string
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
 }

@@ -274,7 +274,12 @@ func (p *Poller) replyResponder() publisher.Responder {
 			WallClock: time.Duration(p.cfg.ReplyWallClockSec) * time.Second, MaxTurns: p.cfg.ReplyMaxTurns,
 			GitHubToken: token, Backend: p.cfg.AgentBackend, Model: model, Effort: p.cfg.AgentEffort,
 			AnthropicAPIKey: p.cfg.AnthropicAPIKey, OpenRouterAPIKey: p.cfg.OpenRouterAPIKey, OpenRouterBaseURL: p.cfg.OpenRouterBaseURL,
-			FailureLogSink: p.persistAgentFailureLog,
+		}
+		if p.spansEnabled() {
+			cfg.RecordSpans = true
+			cfg.LogSink = p.agentLogSink("", 1)
+		} else {
+			cfg.FailureLogSink = p.persistAgentFailureLog
 		}
 		ourID := req.Root.AuthorID
 		started := time.Now()

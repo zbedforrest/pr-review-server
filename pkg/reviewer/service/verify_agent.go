@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/types"
 	"pr-review-server/pkg/reviewer/verify"
 )
@@ -30,14 +31,18 @@ type VerifyAgentInput struct {
 
 // VerifyAgentResult is the escalation run's resolved decisions and cost.
 type VerifyAgentResult struct {
-	Decisions      []verify.AgentDecision
-	RequestedModel string
-	ServedModel    string
-	AssistantTurns int
-	InputTokens    int64
-	OutputTokens   int64
-	CostUSD        float64
-	DurationMS     int64
+	Decisions             []verify.AgentDecision
+	RequestedModel        string
+	ServedModel           string
+	AssistantTurns        int
+	InputTokens           int64
+	CachedInputTokens     int64
+	OutputTokens          int64
+	ReasoningOutputTokens int64
+	CostUSD               float64
+	ToolCalls             int
+	Spans                 []payload.Span
+	DurationMS            int64
 }
 
 // verifyAgentTools omits Bash: the prompt carries PR and finding text, so
@@ -69,6 +74,12 @@ func RunAgentVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 	defer cancel()
 	started := time.Now()
 
+	var finalizeLog func()
+	defer func() {
+		if finalizeLog != nil {
+			finalizeLog()
+		}
+	}()
 	cleanupHead, err := cloneForAgent(runCtx, cfg.CloneRootDir, headDir, in.Owner, in.Repo, in.DefaultBranch, in.PRNumber, in.HeadSHA, cfg.GitHubToken, cfg.BasePin)
 	if err != nil {
 		return nil, fmt.Errorf("verify agent: clone: %w", err)
@@ -115,19 +126,17 @@ func RunAgentVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 		_ = proc.Wait()
 		return nil, fmt.Errorf("verify agent: create log: %w", err)
 	}
-	defer logFile.Close()
-	succeeded := false
 	defer func() {
-		if succeeded {
-			_ = os.Remove(logPath)
-			return
-		}
-		if cfg.FailureLogSink != nil {
-			_ = logFile.Sync()
-			cfg.FailureLogSink(logPath)
-			_ = os.Remove(logPath)
-		}
+		_ = logFile.Sync()
+		_ = logFile.Close()
 	}()
+	logOutcome := "failed"
+	finalizeLog = func() {
+		if logOutcome != "completed" && errors.Is(ctx.Err(), context.Canceled) {
+			logOutcome = "cancelled"
+		}
+		finishAgentLog(cfg, logPath, "verify_agent", cfg.invocation(), logOutcome)
+	}
 
 	parsed, parseErr := runtime.parseStream(proc, logFile, cfg.MaxTurns)
 	waitErr := proc.Wait()
@@ -137,8 +146,11 @@ func RunAgentVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 	// reported so callers can count it against the budget.
 	spent := &VerifyAgentResult{
 		RequestedModel: runtime.model, AssistantTurns: parsed.assistantTurns,
-		InputTokens: parsed.inputTokens, OutputTokens: parsed.outputTokens,
-		CostUSD: parsed.costUSD, DurationMS: time.Since(started).Milliseconds(),
+		InputTokens: parsed.inputTokens, CachedInputTokens: parsed.cachedInputTokens,
+		OutputTokens: parsed.outputTokens, ReasoningOutputTokens: parsed.reasoningOutputTokens,
+		CostUSD: parsed.costUSD, ToolCalls: parsed.toolCalls,
+		Spans:      append([]payload.Span(nil), parsed.spans...),
+		DurationMS: time.Since(started).Milliseconds(),
 	}
 	switch {
 	case parseErr != nil && strings.Contains(parseErr.Error(), "max-turns"):
@@ -161,11 +173,14 @@ func RunAgentVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 	if keys := verify.ConfirmStatedIntent(decisions, in.Packet.PRText()); len(keys) > 0 {
 		log.Printf("[VERIFY %s/%s#%d] stated intent not confirmed by a quote for %s: posting as notes", in.Owner, in.Repo, in.PRNumber, strings.Join(keys, ","))
 	}
-	succeeded = true
+	logOutcome = "completed"
 	out := &VerifyAgentResult{
 		Decisions: decisions, RequestedModel: runtime.model, AssistantTurns: parsed.assistantTurns,
-		InputTokens: parsed.inputTokens, OutputTokens: parsed.outputTokens,
-		CostUSD: parsed.costUSD, DurationMS: time.Since(started).Milliseconds(),
+		InputTokens: parsed.inputTokens, CachedInputTokens: parsed.cachedInputTokens,
+		OutputTokens: parsed.outputTokens, ReasoningOutputTokens: parsed.reasoningOutputTokens,
+		CostUSD: parsed.costUSD, ToolCalls: parsed.toolCalls,
+		Spans:      append([]payload.Span(nil), parsed.spans...),
+		DurationMS: time.Since(started).Milliseconds(),
 	}
 	out.ServedModel, _, _, _, _ = agentServingMetadata(runtime, parsed.servedModels)
 	return out, nil
@@ -198,16 +213,20 @@ func baseWorktree(ctx context.Context, cloneRoot, owner, repo, dir, sha string) 
 
 // EscalationResult is what EscalateVerify did.
 type EscalationResult struct {
-	Escalated      int
-	Batches        int
-	FailedBatches  int
-	Decisions      map[string]int
-	AssistantTurns int
-	InputTokens    int64
-	OutputTokens   int64
-	CostUSD        float64
-	Model          string
-	DurationMS     int64
+	Escalated             int
+	Batches               int
+	FailedBatches         int
+	Decisions             map[string]int
+	AssistantTurns        int
+	InputTokens           int64
+	CachedInputTokens     int64
+	OutputTokens          int64
+	ReasoningOutputTokens int64
+	CostUSD               float64
+	ToolCalls             int
+	Spans                 []payload.Span
+	Model                 string
+	DurationMS            int64
 }
 
 // AgentBatchParallel bounds how many escalation batches run at once.
@@ -247,9 +266,9 @@ func EscalateVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 	var errs []error
 	sem := make(chan struct{}, max(1, AgentBatchParallel))
 	var wg sync.WaitGroup
-	for _, batch := range batches {
+	for batchIdx, batch := range batches {
 		wg.Add(1)
-		go func(batch []verify.Finding) {
+		go func(batchNum int, batch []verify.Finding) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
@@ -270,14 +289,30 @@ func EscalateVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 			if in.Packet != nil {
 				sub.Packet = in.Packet.Subset(batch)
 			}
-			out, runErr := runVerifyAgentFn(ctx, cfg, spawner, sub)
+			subCfg := cfg
+			subCfg.Invocation = batchNum
+			out, runErr := runVerifyAgentFn(ctx, subCfg, spawner, sub)
 			mu.Lock()
 			defer mu.Unlock()
 			if out != nil {
 				res.CostUSD += out.CostUSD
 				res.AssistantTurns += out.AssistantTurns
 				res.InputTokens += out.InputTokens
+				res.CachedInputTokens += out.CachedInputTokens
 				res.OutputTokens += out.OutputTokens
+				res.ReasoningOutputTokens += out.ReasoningOutputTokens
+				res.ToolCalls += out.ToolCalls
+				prefix := fmt.Sprintf("b%d:", batchNum)
+				for _, sp := range out.Spans {
+					if len(res.Spans) >= maxAgentSubSpans {
+						break
+					}
+					sp.ID = prefix + sp.ID
+					if sp.ParentID != "" {
+						sp.ParentID = prefix + sp.ParentID
+					}
+					res.Spans = append(res.Spans, sp)
+				}
 			}
 			if runErr == nil && out == nil {
 				runErr = errors.New("verify agent: no result")
@@ -299,7 +334,7 @@ func EscalateVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 				comments[i] = c
 				res.Decisions[c.Verification.Status]++
 			}
-		}(batch)
+		}(batchIdx+1, batch)
 	}
 	wg.Wait()
 	for _, i := range index {
