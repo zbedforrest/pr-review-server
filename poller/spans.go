@@ -75,7 +75,8 @@ func stageSpanStatus(ctx context.Context, err error) string {
 		return "completed"
 	}
 	if errors.Is(err, service.ErrAgentWallClockTimeout) || errors.Is(err, service.ErrCloneTimeout) ||
-		errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+		errors.Is(err, context.DeadlineExceeded) ||
+		(ctx != nil && (errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(context.Cause(ctx), errReviewRunBudgetExceeded))) {
 		return "timeout"
 	}
 	if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
@@ -143,10 +144,12 @@ func (e *reviewExecution) reconcileEnsembleFinderSpans(all []ensembleOutcome, la
 		}
 		var status, stopReason string
 		switch {
-		case !o.invoked || cancelled[o.invocation] || (!parentDeadline && errors.Is(o.err, context.Canceled)):
+		case parentDeadline && !cancelled[o.invocation] && (!o.invoked || errors.Is(o.err, context.Canceled)):
+			status, stopReason = "timeout", "wall_clock_timeout"
+		case !o.invoked || cancelled[o.invocation] || errors.Is(o.err, context.Canceled):
 			status, stopReason = "cancelled", "cancelled"
 		case errors.Is(o.err, service.ErrAgentWallClockTimeout) || errors.Is(o.err, service.ErrCloneTimeout) ||
-			errors.Is(o.err, context.DeadlineExceeded) || (parentDeadline && errors.Is(o.err, context.Canceled)):
+			errors.Is(o.err, context.DeadlineExceeded):
 			status, stopReason = "timeout", "wall_clock_timeout"
 		default:
 			status, stopReason = "failed", "error"

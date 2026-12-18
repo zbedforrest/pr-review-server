@@ -1196,3 +1196,17 @@ func TestFinderFailedBeforeParentDeadlineStaysFailed(t *testing.T) {
 		t.Fatalf("finder 2 status = %q, want timeout", got)
 	}
 }
+
+func TestReviewBudgetExpiryIsATimeoutForStagesAndWaitingFinders(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(errReviewRunBudgetExceeded)
+	if got := stageSpanStatus(ctx, ctx.Err()); got != "timeout" {
+		t.Fatalf("stage status = %q, want timeout", got)
+	}
+	e := &reviewExecution{}
+	now := time.Now()
+	e.reconcileEnsembleFinderSpans([]ensembleOutcome{{invocation: 1, invoked: false, err: context.Canceled, started: now, finished: now}}, nil, nil, true, now)
+	if got := e.finderSpanOverrides[1].status; got != "timeout" {
+		t.Fatalf("waiting finder status = %q, want timeout", got)
+	}
+}
