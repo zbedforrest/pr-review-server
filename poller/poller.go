@@ -741,7 +741,7 @@ func (p *Poller) runAgentStage(ctx context.Context, execution *reviewExecution, 
 		agentOut, agentErr = service.RunAgentReview(ctx, agentCfg, p.agentSpawner,
 			pr.Owner, pr.Repo, result.BaseRef, pr.Number, pr.CommitSHA, result.Comments)
 		if agentErr == nil {
-			p.recordAgentPrepSpans(execution, agentOut, 0)
+			p.recordAgentPrepSpans(execution, agentOut, 1)
 		}
 	}
 	if agentErr != nil {
@@ -4125,7 +4125,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 			Token: p.cfg.GitHubToken, Owner: pr.Owner, RepoName: pr.Repo, PRNumber: pr.Number, SkipFileContext: true,
 		}
 		if p.spansEnabled() {
-			fetchCfg.StageObserver = execution.recordStageSpan
+			fetchCfg.StageObserver = execution.stageObserver(prCtx)
 		}
 		inputs, fetchErr := reviewSvc.FetchPRInputs(prCtx, fetchCfg)
 		if fetchErr != nil {
@@ -4157,7 +4157,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 			FirstPass:       &firstPassInfo,
 		}
 		if p.spansEnabled() {
-			reviewCfg.StageObserver = execution.recordStageSpan
+			reviewCfg.StageObserver = execution.stageObserver(prCtx)
 		}
 
 		result, svcErr := reviewSvc.PerformReviewWithContext(prCtx, reviewCfg)

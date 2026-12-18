@@ -616,3 +616,12 @@ func (p *Poller) persistAgentTranscript(runID string, execAttempt int, logPath, 
 		}
 	}
 }
+
+func (e *reviewExecution) stageObserver(ctx context.Context) func(payload.Span) {
+	return func(sp payload.Span) {
+		if sp.Status == "cancelled" && errors.Is(context.Cause(ctx), errReviewRunBudgetExceeded) {
+			sp.Status = "timeout"
+		}
+		e.recordStageSpan(sp)
+	}
+}

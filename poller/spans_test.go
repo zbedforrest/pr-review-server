@@ -1210,3 +1210,15 @@ func TestReviewBudgetExpiryIsATimeoutForStagesAndWaitingFinders(t *testing.T) {
 		t.Fatalf("waiting finder status = %q, want timeout", got)
 	}
 }
+
+func TestStageObserverMapsBudgetExpiryToTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(errReviewRunBudgetExceeded)
+	e := &reviewExecution{}
+	e.stageObserver(ctx)(payload.Span{Stage: "fetch_inputs", Status: "cancelled"})
+	e.stageObserver(context.Background())(payload.Span{Stage: "fetch_inputs", Status: "cancelled"})
+	got := e.stageSpans
+	if len(got) != 2 || got[0].Status != "timeout" || got[1].Status != "cancelled" {
+		t.Fatalf("stage spans = %+v", got)
+	}
+}
