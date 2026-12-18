@@ -20,9 +20,11 @@ import (
 
 	"pr-review-server/config"
 	"pr-review-server/db"
+	"pr-review-server/github"
 	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/pkg/reviewer/types"
+	"pr-review-server/pkg/reviewer/verify"
 )
 
 func TestReviewSpansOffSwitchLeavesSidecarAndDBUnchanged(t *testing.T) {
@@ -589,6 +591,542 @@ func TestTranscriptsIndependentOfReviewSpans(t *testing.T) {
 	sidecar, err := buildReviewSidecar("acme", "example", 7, "abc1234567890", rr)
 	require.NoError(t, err)
 	assert.NotContains(t, string(sidecar), `"spans"`)
+}
+
+func TestH2NonProviderStageSpans(t *testing.T) {
+	t0 := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	p := &Poller{cfg: &config.Config{ReviewSpans: true}}
+	exec := &reviewExecution{
+		Job: ReviewJob{
+			RunID: "run-h2-stages-1",
+			PR:    github.PullRequest{Owner: "acme", Repo: "example", Number: 12, CommitSHA: "abc1234567890"},
+		},
+		RunStartedAt: t0,
+	}
+
+	p.recordStageSpan(exec, payload.Span{Stage: "fetch_inputs", Start: t0, End: t0.Add(200 * time.Millisecond), Status: "completed"})
+	p.recordStageSpan(exec, payload.Span{Stage: "shared_checkout", Start: t0.Add(200 * time.Millisecond), End: t0.Add(900 * time.Millisecond), Status: "completed"})
+	p.recordStageSpan(exec, payload.Span{Stage: "slot_wait", Invocation: 1, Start: t0.Add(900 * time.Millisecond), End: t0.Add(950 * time.Millisecond), Status: "completed"})
+	p.recordAgentPrepSpans(exec, &service.AgentReview{
+		CloneStartedAt:   t0.Add(950 * time.Millisecond),
+		CloneDurationMS:  40,
+		DiffStartedAt:    t0.Add(990 * time.Millisecond),
+		DiffDurationMS:   20,
+		GatesStartedAt:   t0.Add(1010 * time.Millisecond),
+		GatesDurationMS:  30,
+		PromptStartedAt:  t0.Add(1040 * time.Millisecond),
+		PromptDurationMS: 10,
+	}, 0)
+	p.recordStageSpan(exec, payload.Span{Stage: "quorum_wait", Start: t0.Add(2 * time.Second), End: t0.Add(3 * time.Second), Status: "completed", StopReason: "quorum"})
+	p.recordStageSpan(exec, payload.Span{Stage: "ensemble_drain", Start: t0.Add(3 * time.Second), End: t0.Add(3200 * time.Millisecond), Status: "completed"})
+	p.recordStageSpan(exec, payload.Span{Stage: "verify_packet_build", Start: t0.Add(3300 * time.Millisecond), End: t0.Add(3500 * time.Millisecond), Status: "completed"})
+	p.recordStageSpan(exec, payload.Span{Stage: "artifact_save", Start: t0.Add(4120 * time.Millisecond), End: t0.Add(4200 * time.Millisecond), Status: "completed"})
+
+	spans := exec.buildSpans(t0.Add(4200 * time.Millisecond))
+	require.Len(t, spans, 12)
+	root := spans[0]
+	assert.Equal(t, "run", root.ID)
+	assert.Equal(t, "review_run", root.Stage)
+	assert.Equal(t, t0, root.Start)
+	assert.Equal(t, t0.Add(4200*time.Millisecond), root.End)
+
+	seenIDs := map[string]bool{root.ID: true}
+	byStage := map[string]payload.Span{}
+	for _, sp := range spans[1:] {
+		assert.False(t, seenIDs[sp.ID], "duplicate span id %s", sp.ID)
+		seenIDs[sp.ID] = true
+		assert.Equal(t, "run", sp.ParentID, "span %s parent", sp.ID)
+		assert.False(t, sp.Start.IsZero(), "span %s start", sp.ID)
+		assert.False(t, sp.End.IsZero(), "span %s end", sp.ID)
+		assert.False(t, sp.End.Before(sp.Start), "span %s end before start", sp.ID)
+		assert.NotEmpty(t, sp.Status, "span %s status", sp.ID)
+		assert.Zero(t, sp.CostUSD)
+		assert.Zero(t, sp.InputTokens)
+		byStage[sp.Stage] = sp
+	}
+	for _, want := range []string{
+		"fetch_inputs", "shared_checkout", "slot_wait",
+		"agent_clone", "agent_diff", "gates", "agent_prompt",
+		"quorum_wait", "ensemble_drain", "verify_packet_build",
+		"artifact_save",
+	} {
+		require.Contains(t, byStage, want)
+		assert.Equal(t, "completed", byStage[want].Status)
+	}
+	assert.Equal(t, "quorum", byStage["quorum_wait"].StopReason)
+}
+
+func TestH2EnsembleAndVerifyNonProviderSpansEndToEnd(t *testing.T) {
+	t0 := time.Now().UTC()
+	withFakeRuns(t, map[int]fakeRun{})
+	runEnsembleAgent = func(ctx context.Context, cfg service.AgentConfig, _ service.Spawner, _, _, _ string, _ int, _ string, _ []types.LineComment) (*service.AgentReview, error) {
+		if cfg.Invocation == 5 {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		time.Sleep(time.Duration(cfg.Invocation*5) * time.Millisecond)
+		now := time.Now().UTC()
+		return &service.AgentReview{
+			Comments:         finding("a.go", cfg.Invocation),
+			CostUSD:          0.03,
+			RequestedModel:   "openai/gpt-5.6-sol",
+			DiffStartedAt:    now,
+			DiffDurationMS:   4,
+			PromptStartedAt:  now.Add(4 * time.Millisecond),
+			PromptDurationMS: 2,
+		}, nil
+	}
+
+	p := &Poller{cfg: &config.Config{ReviewSpans: true}, ensembleSlots: make(chan struct{}, 5)}
+	exec := &reviewExecution{
+		Job:          ReviewJob{RunID: "run-h2-ens-1", PR: github.PullRequest{Owner: "acme", Repo: "example", Number: 7, CommitSHA: "abc1234"}},
+		RunStartedAt: t0,
+	}
+	_, report, err := p.runEnsembleAgentsForExecution(context.Background(), exec, ensembleCfg(), service.AgentConfig{Model: "openai/gpt-5.6-sol"}, "acme", "example", "main", 7, "abc1234")
+	require.NoError(t, err)
+	assert.Equal(t, "quorum", report.StopReason)
+
+	origGit := newVerifyGit
+	newVerifyGit = func(string) verify.Git { return stubGit{} }
+	t.Cleanup(func() { newVerifyGit = origGit })
+	origComp := newVerifyCompleter
+	newVerifyCompleter = func(_, _, _ string) verify.Completer {
+		return &stubCompleter{reply: `[{"key":"F1","status":"keep","reason":"confirmed"}]`}
+	}
+	t.Cleanup(func() { newVerifyCompleter = origComp })
+	p.cfg.VerifyPacketCall = true
+	p.cfg.OpenRouterAPIKey = "test-key"
+	p.cfg.VerifyModel = "anthropic/claude-fable-5.1"
+	rep := &VerifyReport{Mode: verifyModeOn, Sync: true, PublishBound: true, Findings: 1}
+	_ = p.runVerify(context.Background(), verifyTarget{Owner: "acme", Repo: "example", Number: 7, Exec: exec}, verify.Input{
+		Head: "abc1234",
+		Findings: []verify.Finding{{
+			Key:     "F1",
+			Comment: types.LineComment{FilePath: "a.go", LineNumber: 1, Importance: "MEDIUM", CommentBody: "bug"},
+		}},
+	}, rep)
+
+	spans := exec.buildSpans(time.Now().UTC())
+	stageCounts := map[string]int{}
+	for _, sp := range spans[1:] {
+		stageCounts[sp.Stage]++
+		assert.Equal(t, "run", sp.ParentID)
+		assert.False(t, sp.Start.IsZero(), "span %s missing start", sp.ID)
+		assert.False(t, sp.End.IsZero(), "span %s missing end", sp.ID)
+		assert.NotEmpty(t, sp.Status, "span %s missing status", sp.ID)
+	}
+	assert.Equal(t, 1, stageCounts["shared_checkout"])
+	assert.Equal(t, 5, stageCounts["slot_wait"])
+	assert.Equal(t, 1, stageCounts["quorum_wait"])
+	assert.Equal(t, 1, stageCounts["ensemble_drain"])
+	assert.Equal(t, 1, stageCounts["verify_packet_build"])
+	assert.Equal(t, 4, stageCounts["agent_diff"])
+	assert.Equal(t, 4, stageCounts["agent_prompt"])
+	assert.Zero(t, stageCounts["agent_clone"])
+}
+
+func TestH6CancelledFailedTimeoutFindersRecordedHonestly(t *testing.T) {
+	origRelaunch := ensembleRelaunchWindow
+	ensembleRelaunchWindow = time.Second
+	t.Cleanup(func() { ensembleRelaunchWindow = origRelaunch })
+
+	t0 := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	exec := &reviewExecution{
+		Job:          ReviewJob{RunID: "run-h6-1", PR: github.PullRequest{Owner: "acme", Repo: "example", Number: 9, CommitSHA: "def5678"}},
+		RunStartedAt: t0,
+	}
+
+	withFakeRuns(t, map[int]fakeRun{})
+	runEnsembleAgent = func(ctx context.Context, cfg service.AgentConfig, _ service.Spawner, _, _, _ string, _ int, _ string, _ []types.LineComment) (*service.AgentReview, error) {
+		inv := cfg.Invocation
+		s := t0.Add(time.Duration(inv) * 100 * time.Millisecond)
+		switch inv {
+		case 3:
+			time.Sleep(5 * time.Millisecond)
+			end := s.Add(2 * time.Second)
+			exec.recordProviderAttempt(service.ProviderAttemptEvent{
+				Stage: "agent", InvocationNumber: 3, AttemptNumber: 1,
+				Provider: "openrouter", Backend: service.AgentBackendOpenRouter,
+				RequestedModel: "openai/gpt-5.6-sol", PrimaryServedModel: "openai/gpt-5.6-sol",
+				Status: "failed", StopReason: "wall_clock_timeout", ErrorCode: "deadline_exceeded",
+				AssistantTurns: 4, BudgetUnitsUsed: 6,
+				InputTokens: 6000, CachedInputTokens: 3000, OutputTokens: 500, ReasoningOutputTokens: 120,
+				CostUSD: 0.045, ToolCalls: 2, StartedAt: &s, CompletedAt: &end, DurationMS: 2000,
+				SubSpans: []payload.Span{
+					{ID: "turn-1", Kind: "turn", Start: s, End: s.Add(time.Second), Status: "completed"},
+					{ID: "tool-1", ParentID: "turn-1", Kind: "tool", ToolName: "command_execution", ToolCalls: 1, Start: s.Add(time.Second), End: end, Status: "completed"},
+				},
+			})
+			return nil, fmt.Errorf("agent: %w", service.ErrAgentWallClockTimeout)
+		case 5:
+			<-ctx.Done()
+			end := s.Add(1500 * time.Millisecond)
+			exec.recordProviderAttempt(service.ProviderAttemptEvent{
+				Stage: "agent", InvocationNumber: 5, AttemptNumber: 1,
+				Provider: "openrouter", Backend: service.AgentBackendOpenRouter,
+				RequestedModel: "openai/gpt-5.6-sol", PrimaryServedModel: "openai/gpt-5.6-sol",
+				Status: "failed", StopReason: "cancelled", ErrorCode: "context_canceled",
+				AssistantTurns: 2, BudgetUnitsUsed: 3,
+				InputTokens: 4000, CachedInputTokens: 2000, OutputTokens: 300, ReasoningOutputTokens: 80,
+				CostUSD: 0.032, ToolCalls: 1, StartedAt: &s, CompletedAt: &end, DurationMS: 1500,
+				SubSpans: []payload.Span{
+					{ID: "turn-1", Kind: "turn", Start: s, End: s.Add(time.Second), Status: "completed"},
+					{ID: "tool-1", ParentID: "turn-1", Kind: "tool", ToolName: "command_execution", ToolCalls: 0, Start: s.Add(time.Second), End: end, Status: "incomplete"},
+				},
+			})
+			return nil, ctx.Err()
+		case 6:
+			time.Sleep(5 * time.Millisecond)
+			return nil, fmt.Errorf("agent: %w: network down", service.ErrCloneFailed)
+		default:
+			time.Sleep(time.Duration(inv*10) * time.Millisecond)
+			end := s.Add(time.Second)
+			exec.recordProviderAttempt(service.ProviderAttemptEvent{
+				Stage: "agent", InvocationNumber: inv, AttemptNumber: 1,
+				Provider: "openrouter", Backend: service.AgentBackendOpenRouter,
+				RequestedModel: "openai/gpt-5.6-sol", PrimaryServedModel: "openai/gpt-5.6-sol",
+				Status: "completed", StopReason: "completed",
+				AssistantTurns: 3, BudgetUnitsUsed: 4,
+				InputTokens: 2000, CachedInputTokens: 1000, OutputTokens: 200, ReasoningOutputTokens: 50,
+				CostUSD: 0.03, ToolCalls: 1, StartedAt: &s, CompletedAt: &end, DurationMS: 1000,
+			})
+			return &service.AgentReview{
+				Comments:        finding("a.go", 10),
+				CostUSD:         0.03,
+				InputTokens:     2000,
+				OutputTokens:    200,
+				AssistantTurns:  3,
+				BudgetUnitsUsed: 4,
+				RequestedModel:  "openai/gpt-5.6-sol",
+				ServedModel:     "openai/gpt-5.6-sol",
+			}, nil
+		}
+	}
+
+	p := &Poller{cfg: &config.Config{ReviewSpans: true}, ensembleSlots: make(chan struct{}, 10)}
+	review, report, err := p.runEnsembleAgentsForExecution(context.Background(), exec, ensembleCfg(), service.AgentConfig{Model: "openai/gpt-5.6-sol"}, "acme", "example", "main", 9, "def5678")
+	require.NoError(t, err)
+	assert.Equal(t, "quorum", report.StopReason)
+	assert.Equal(t, 4, report.Valid)
+	assert.Equal(t, 4, report.Merged)
+	assert.Len(t, review.Comments, 2)
+
+	runsByInv := map[int]EnsembleRun{}
+	for _, r := range report.Runs {
+		runsByInv[r.Invocation] = r
+	}
+	assert.Equal(t, "valid", runsByInv[1].Status)
+	require.Len(t, runsByInv[1].Comments, 1)
+	assert.Equal(t, "A-1", runsByInv[1].Comments[0].ID)
+	assert.Equal(t, 3, runsByInv[1].AssistantTurns)
+
+	assert.Equal(t, "failed", runsByInv[3].Status)
+	assert.InDelta(t, 0.045, runsByInv[3].CostUSD, 1e-9)
+	assert.Equal(t, int64(6000), runsByInv[3].InputTokens)
+	assert.Equal(t, int64(500), runsByInv[3].OutputTokens)
+	assert.Equal(t, 4, runsByInv[3].AssistantTurns)
+	assert.Equal(t, 6, runsByInv[3].BudgetUnits)
+	assert.Equal(t, "openai/gpt-5.6-sol", runsByInv[3].ServedModel)
+
+	assert.Equal(t, "cancelled", runsByInv[5].Status)
+	assert.InDelta(t, 0.032, runsByInv[5].CostUSD, 1e-9)
+	assert.Equal(t, int64(4000), runsByInv[5].InputTokens)
+	assert.Equal(t, int64(300), runsByInv[5].OutputTokens)
+	assert.Equal(t, 2, runsByInv[5].AssistantTurns)
+	assert.Equal(t, 3, runsByInv[5].BudgetUnits)
+	assert.Equal(t, "openai/gpt-5.6-sol", runsByInv[5].ServedModel)
+
+	assert.InDelta(t, 4*0.03+0.045+0.032, report.TotalCostUSD, 1e-9)
+
+	spans := exec.buildSpans(t0.Add(5 * time.Second))
+	byID := map[string]payload.Span{}
+	var sumIn, sumCached, sumOut, sumReason int64
+	var sumCost float64
+	var sumTools, sumTurns int
+	for _, sp := range spans {
+		byID[sp.ID] = sp
+		sumIn += sp.InputTokens
+		sumCached += sp.CacheReadInputTokens
+		sumOut += sp.OutputTokens
+		sumReason += sp.ReasoningOutputTokens
+		sumCost += sp.CostUSD
+		sumTools += sp.ToolCalls
+		sumTurns += sp.AssistantTurns
+	}
+
+	assert.Equal(t, "timeout", byID["agent:i3:a1"].Status)
+	assert.Equal(t, "wall_clock_timeout", byID["agent:i3:a1"].StopReason)
+	assert.Equal(t, 4, byID["agent:i3:a1"].AssistantTurns)
+	assert.InDelta(t, 0.045, byID["agent:i3:a1"].CostUSD, 1e-9)
+	assert.Contains(t, byID, "agent:i3:a1/turn-1")
+	assert.Contains(t, byID, "agent:i3:a1/tool-1")
+
+	assert.Equal(t, "cancelled", byID["agent:i5:a1"].Status)
+	assert.Equal(t, "cancelled", byID["agent:i5:a1"].StopReason)
+	assert.Equal(t, 2, byID["agent:i5:a1"].AssistantTurns)
+	assert.InDelta(t, 0.032, byID["agent:i5:a1"].CostUSD, 1e-9)
+	assert.Contains(t, byID, "agent:i5:a1/turn-1")
+	assert.Contains(t, byID, "agent:i5:a1/tool-1")
+	assert.Equal(t, "incomplete", byID["agent:i5:a1/tool-1"].Status)
+
+	assert.Equal(t, "failed", byID["agent:i6:a1"].Status)
+	assert.Equal(t, "run", byID["agent:i6:a1"].ParentID)
+
+	assert.Equal(t, int64(4*2000+6000+4000), sumIn)
+	assert.Equal(t, int64(4*1000+3000+2000), sumCached)
+	assert.Equal(t, int64(4*200+500+300), sumOut)
+	assert.Equal(t, int64(4*50+120+80), sumReason)
+	assert.InDelta(t, 4*0.03+0.045+0.032, sumCost, 1e-9)
+	assert.Equal(t, 4*1+2+1, sumTools)
+	assert.Equal(t, 4*3+4+2, sumTurns)
+}
+
+func TestStatusRemapLimitedToAgentAndOverridesWin(t *testing.T) {
+	t0 := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Second)
+
+	exec := &reviewExecution{RunStartedAt: t0}
+	for _, stage := range []string{"verify", "verify_agent", "quality_gate", "ensemble_merge", "publish_rewrite"} {
+		ev := service.ProviderAttemptEvent{
+			Stage: stage, InvocationNumber: 1, AttemptNumber: 1,
+			Status: "failed", StopReason: "wall_clock_timeout", ErrorCode: "deadline_exceeded",
+			StartedAt: &t0, CompletedAt: &t1,
+		}
+		exec.recordProviderAttempt(ev)
+
+		var detail []payload.Span
+		require.NoError(t, json.Unmarshal([]byte(attemptDetailJSON(ev)), &detail))
+		require.Len(t, detail, 1)
+		assert.Equal(t, "failed", detail[0].Status, "stage %s attempt detail must keep failed", stage)
+		assert.Equal(t, "wall_clock_timeout", detail[0].StopReason)
+	}
+
+	exec.recordProviderAttempt(service.ProviderAttemptEvent{
+		Stage: "agent", InvocationNumber: 1, AttemptNumber: 1,
+		Status: "failed", StopReason: "cancelled", ErrorCode: "context_canceled",
+		StartedAt: &t0, CompletedAt: &t1,
+	})
+	exec.recordProviderAttempt(service.ProviderAttemptEvent{
+		Stage: "agent", InvocationNumber: 2, AttemptNumber: 1,
+		Status: "failed", StopReason: "process_error", ErrorCode: "process_exit_error",
+		StartedAt: &t0, CompletedAt: &t1,
+	})
+	exec.recordProviderAttempt(service.ProviderAttemptEvent{
+		Stage: "agent", InvocationNumber: 3, AttemptNumber: 1,
+		Status: "failed", StopReason: "wall_clock_timeout", ErrorCode: "deadline_exceeded",
+		StartedAt: &t0, CompletedAt: &t1,
+	})
+	exec.recordProviderAttempt(service.ProviderAttemptEvent{
+		Stage: "agent", InvocationNumber: 4, AttemptNumber: 1,
+		Status: "failed", StopReason: "spawn_error", ErrorCode: "spawn_failed",
+		StartedAt: &t0, CompletedAt: &t1,
+	})
+	exec.finderSpanOverrides = map[int]finderSpanOverride{
+		1: {status: "failed", stopReason: "error"},
+		2: {status: "cancelled", stopReason: "cancelled"},
+		3: {status: "cancelled", stopReason: "cancelled"},
+		4: {status: "failed", stopReason: "error"},
+	}
+
+	byID := map[string]payload.Span{}
+	for _, sp := range exec.buildSpans(t1) {
+		byID[sp.ID] = sp
+	}
+	for _, stage := range []string{"verify", "verify_agent", "quality_gate", "ensemble_merge", "publish_rewrite"} {
+		sp := byID[stage+":i1:a1"]
+		assert.Equal(t, "failed", sp.Status, "stage %s span must keep failed", stage)
+		assert.Equal(t, "wall_clock_timeout", sp.StopReason)
+	}
+	assert.Equal(t, "failed", byID["agent:i1:a1"].Status)
+	assert.Equal(t, "error", byID["agent:i1:a1"].StopReason)
+	assert.Equal(t, "cancelled", byID["agent:i2:a1"].Status)
+	assert.Equal(t, "cancelled", byID["agent:i2:a1"].StopReason)
+	assert.Equal(t, "cancelled", byID["agent:i3:a1"].Status)
+	assert.Equal(t, "cancelled", byID["agent:i3:a1"].StopReason)
+	assert.Equal(t, "failed", byID["agent:i4:a1"].Status)
+	assert.Equal(t, "spawn_error", byID["agent:i4:a1"].StopReason)
+}
+
+func TestH2AndH6OffSwitchEnsembleMatchesBase(t *testing.T) {
+	origRelaunch := ensembleRelaunchWindow
+	ensembleRelaunchWindow = time.Second
+	t.Cleanup(func() { ensembleRelaunchWindow = origRelaunch })
+
+	t0 := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	t1 := t0.Add(2 * time.Second)
+
+	for _, envVal := range []string{"", "off"} {
+		t.Run("REVIEW_SPANS="+envVal, func(t *testing.T) {
+			t.Setenv("REVIEW_SPANS", envVal)
+			t.Setenv("OPENROUTER_API_KEY", "")
+			cfg := config.Load()
+			require.False(t, cfg.ReviewSpans)
+
+			exec := &reviewExecution{
+				Job:          ReviewJob{RunID: "run-off-ens", PR: github.PullRequest{Owner: "acme", Repo: "example", Number: 7, CommitSHA: "abc1234"}},
+				RunStartedAt: t0,
+			}
+
+			withFakeRuns(t, map[int]fakeRun{})
+			runEnsembleAgent = func(ctx context.Context, agentCfg service.AgentConfig, _ service.Spawner, _, _, _ string, _ int, _ string, _ []types.LineComment) (*service.AgentReview, error) {
+				inv := agentCfg.Invocation
+				s := t0.Add(time.Duration(inv) * 100 * time.Millisecond)
+				switch inv {
+				case 3:
+					time.Sleep(5 * time.Millisecond)
+					end := s.Add(time.Second)
+					exec.recordProviderAttempt(service.ProviderAttemptEvent{
+						Stage: "agent", InvocationNumber: 3, AttemptNumber: 1,
+						RequestedModel: "openai/gpt-5.6-sol", PrimaryServedModel: "openai/gpt-5.6-sol",
+						Status: "failed", StopReason: "wall_clock_timeout", ErrorCode: "deadline_exceeded",
+						InputTokens: 6000, OutputTokens: 500, AssistantTurns: 4, BudgetUnitsUsed: 6, CostUSD: 0.045,
+						StartedAt: &s, CompletedAt: &end, DurationMS: 1000,
+					})
+					return nil, fmt.Errorf("agent: %w", service.ErrAgentWallClockTimeout)
+				case 5:
+					<-ctx.Done()
+					end := s.Add(time.Second)
+					exec.recordProviderAttempt(service.ProviderAttemptEvent{
+						Stage: "agent", InvocationNumber: 5, AttemptNumber: 1,
+						RequestedModel: "openai/gpt-5.6-sol", PrimaryServedModel: "openai/gpt-5.6-sol",
+						Status: "failed", StopReason: "cancelled", ErrorCode: "context_canceled",
+						InputTokens: 4000, OutputTokens: 300, AssistantTurns: 2, BudgetUnitsUsed: 3, CostUSD: 0.032,
+						StartedAt: &s, CompletedAt: &end, DurationMS: 1000,
+					})
+					return nil, ctx.Err()
+				default:
+					time.Sleep(time.Duration(inv*5) * time.Millisecond)
+					end := s.Add(time.Second)
+					exec.recordProviderAttempt(service.ProviderAttemptEvent{
+						Stage: "agent", InvocationNumber: inv, AttemptNumber: 1,
+						RequestedModel: "openai/gpt-5.6-sol", PrimaryServedModel: "openai/gpt-5.6-sol",
+						Status: "completed", StopReason: "completed",
+						InputTokens: 1000, OutputTokens: 100, AssistantTurns: 3, BudgetUnitsUsed: 4, CostUSD: 0.03,
+						StartedAt: &s, CompletedAt: &end, DurationMS: 1000,
+					})
+					return &service.AgentReview{
+						Comments:         []types.LineComment{{ID: "A-1", FilePath: "main.go", LineNumber: 10, Importance: "MEDIUM", CommentBody: "check nil"}},
+						CostUSD:          0.03,
+						InputTokens:      1000,
+						OutputTokens:     100,
+						AssistantTurns:   3,
+						BudgetUnitsUsed:  4,
+						RequestedModel:   "openai/gpt-5.6-sol",
+						ServedModel:      "openai/gpt-5.6-sol",
+						DiffStartedAt:    s,
+						DiffDurationMS:   4,
+						GatesStartedAt:   s.Add(4 * time.Millisecond),
+						GatesDurationMS:  3,
+						PromptStartedAt:  s.Add(7 * time.Millisecond),
+						PromptDurationMS: 2,
+					}, nil
+				}
+			}
+
+			p := &Poller{cfg: cfg, ensembleSlots: make(chan struct{}, 10)}
+			review, rep, err := p.runEnsembleAgentsForExecution(context.Background(), exec, ensembleCfg(), service.AgentConfig{Model: "openai/gpt-5.6-sol"}, "acme", "example", "main", 7, "abc1234")
+			require.NoError(t, err)
+			require.NotNil(t, review)
+
+			assert.Empty(t, exec.stageSpans)
+			assert.Empty(t, exec.finderSpanOverrides)
+			assert.Equal(t, "quorum", rep.StopReason)
+			assert.Equal(t, 4, rep.Valid)
+			assert.Equal(t, 4, rep.Merged)
+			assert.InDelta(t, 4*0.03, rep.TotalCostUSD, 1e-9)
+
+			expectedRuns := make([]EnsembleRun, 0, len(rep.Runs))
+			runsByInv := map[int]EnsembleRun{}
+			for _, r := range rep.Runs {
+				runsByInv[r.Invocation] = r
+				switch r.Invocation {
+				case 3:
+					assert.Equal(t, "failed", r.Status)
+					assert.Zero(t, r.CostUSD)
+					assert.Zero(t, r.InputTokens)
+					assert.Zero(t, r.OutputTokens)
+					assert.Zero(t, r.AssistantTurns)
+					assert.Zero(t, r.BudgetUnits)
+					assert.Empty(t, r.ServedModel)
+					assert.Empty(t, r.RequestedFrom)
+					expectedRuns = append(expectedRuns, EnsembleRun{
+						Invocation: 3, Status: "failed", Error: r.Error, DurationMS: r.DurationMS,
+					})
+				case 5:
+					assert.Equal(t, "cancelled", r.Status)
+					assert.Zero(t, r.CostUSD)
+					assert.Zero(t, r.InputTokens)
+					assert.Zero(t, r.OutputTokens)
+					assert.Zero(t, r.AssistantTurns)
+					assert.Zero(t, r.BudgetUnits)
+					assert.Empty(t, r.ServedModel)
+					assert.Empty(t, r.RequestedFrom)
+					expectedRuns = append(expectedRuns, EnsembleRun{
+						Invocation: 5, Status: "cancelled", DurationMS: r.DurationMS,
+					})
+				default:
+					assert.Equal(t, "valid", r.Status)
+					assert.Zero(t, r.AssistantTurns)
+					require.Len(t, r.Comments, 1)
+					assert.Empty(t, r.Comments[0].ID)
+					expectedRuns = append(expectedRuns, EnsembleRun{
+						Invocation: r.Invocation, Status: "valid", DurationMS: r.DurationMS, Findings: 1,
+						CostUSD: 0.03, InputTokens: 1000, OutputTokens: 100, Relaunch: r.Invocation == 6, Merged: true, BudgetUnits: 4,
+						ServedModel: "openai/gpt-5.6-sol", RequestedFrom: "openai/gpt-5.6-sol",
+						Comments: []ensembleComment{{File: "main.go", Line: 10, Severity: "MEDIUM", Comment: "check nil"}},
+					})
+				}
+			}
+			require.Contains(t, runsByInv, 3)
+			require.Contains(t, runsByInv, 5)
+
+			legacyRep := EnsembleReport{
+				Runs: expectedRuns, Launched: rep.Launched, Valid: 4, Merged: 4, Relaunches: 1,
+				StopReason: "quorum", QuorumMS: rep.QuorumMS, Merge: rep.Merge, MergeModel: rep.MergeModel,
+				TotalCostUSD: 4 * 0.03,
+			}
+			assert.Equal(t, legacyRep, rep)
+
+			rr := &ReviewResult{
+				Comments: review.Comments,
+				ReviewRun: &payload.ReviewRunInfo{
+					RunID:        "run-off-ens",
+					HTMLPath:     "runs/acme/example/7/abc1234/run-off-ens.html",
+					JSONPath:     "runs/acme/example/7/abc1234/run-off-ens.json",
+					StartedAt:    t0,
+					CompletedAt:  t1,
+					DurationMS:   2000,
+					StageTimings: exec.stageTimings(t0.Add(time.Second), t1),
+					Models:       []payload.ModelUse{{Stage: "agent", Provider: "openrouter", RequestedModel: "openai/gpt-5.6-sol"}},
+					Ensemble:     rep.sidecar(),
+				},
+			}
+			if p.spansEnabled() {
+				rr.Spans = exec.buildSpans(t1)
+			}
+			gotBody, err := buildReviewSidecar("acme", "example", 7, "abc1234", rr)
+			require.NoError(t, err)
+			assert.NotContains(t, string(gotBody), `"spans"`)
+			assert.NotContains(t, string(gotBody), `"assistant_turns"`)
+
+			legacyBody, err := buildReviewSidecar("acme", "example", 7, "abc1234", &ReviewResult{
+				Comments: review.Comments,
+				ReviewRun: &payload.ReviewRunInfo{
+					RunID:        "run-off-ens",
+					HTMLPath:     "runs/acme/example/7/abc1234/run-off-ens.html",
+					JSONPath:     "runs/acme/example/7/abc1234/run-off-ens.json",
+					StartedAt:    t0,
+					CompletedAt:  t1,
+					DurationMS:   2000,
+					StageTimings: exec.stageTimings(t0.Add(time.Second), t1),
+					Models:       []payload.ModelUse{{Stage: "agent", Provider: "openrouter", RequestedModel: "openai/gpt-5.6-sol"}},
+					Ensemble:     legacyRep.sidecar(),
+				},
+			})
+			require.NoError(t, err)
+			assert.True(t, bytes.Equal(legacyBody, gotBody), "sidecar JSON must match base format when REVIEW_SPANS is off")
+		})
+	}
 }
 
 func TestAttemptDetailJSONSanitizesNaNCost(t *testing.T) {

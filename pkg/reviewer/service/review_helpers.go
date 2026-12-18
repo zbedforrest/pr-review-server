@@ -12,6 +12,7 @@ import (
 	"github.com/fatih/color"
 	"pr-review-server/github"
 	"pr-review-server/pkg/reviewer/llm"
+	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/types"
 )
 
@@ -43,8 +44,28 @@ type ReviewExecutionResult struct {
 }
 
 // fetchPRData fetches all the data needed for a PR review
-func (s *Service) fetchPRData(ctx context.Context, cfg PerformReviewConfig) (*PRData, error) {
-	data := &PRData{}
+func (s *Service) fetchPRData(ctx context.Context, cfg PerformReviewConfig) (data *PRData, err error) {
+	if cfg.StageObserver != nil {
+		start := time.Now().UTC()
+		defer func() {
+			status := "completed"
+			if err != nil {
+				status = "failed"
+				if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+					status = "timeout"
+				} else if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+					status = "cancelled"
+				}
+			}
+			cfg.StageObserver(payload.Span{
+				Stage:  "fetch_inputs",
+				Start:  start,
+				End:    time.Now().UTC(),
+				Status: status,
+			})
+		}()
+	}
+	data = &PRData{}
 	prefix := prLogPrefix(cfg.Owner, cfg.RepoName, cfg.PRNumber)
 
 	// Fetch PR details

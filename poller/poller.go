@@ -740,6 +740,9 @@ func (p *Poller) runAgentStage(ctx context.Context, execution *reviewExecution, 
 	} else {
 		agentOut, agentErr = service.RunAgentReview(ctx, agentCfg, p.agentSpawner,
 			pr.Owner, pr.Repo, result.BaseRef, pr.Number, pr.CommitSHA, result.Comments)
+		if agentErr == nil {
+			p.recordAgentPrepSpans(execution, agentOut, 0)
+		}
 	}
 	if agentErr != nil {
 		log.Printf("[REVIEWER] ERROR: agent review failed for PR %d: %v", pr.Number, agentErr)
@@ -4118,9 +4121,13 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 		reviewResult, err = p.reviewGenerator.GenerateReview(prCtx, genCfg)
 		releaseFirstPassSlot()
 	} else if !job.Config.Effective.FirstPass.Enabled {
-		inputs, fetchErr := reviewSvc.FetchPRInputs(prCtx, service.PerformReviewConfig{
+		fetchCfg := service.PerformReviewConfig{
 			Token: p.cfg.GitHubToken, Owner: pr.Owner, RepoName: pr.Repo, PRNumber: pr.Number, SkipFileContext: true,
-		})
+		}
+		if p.spansEnabled() {
+			fetchCfg.StageObserver = execution.recordStageSpan
+		}
+		inputs, fetchErr := reviewSvc.FetchPRInputs(prCtx, fetchCfg)
 		if fetchErr != nil {
 			err = fetchErr
 			failedStage = "fetch"
@@ -4148,6 +4155,9 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 			AttemptObserver: p.providerAttemptObserver(execution),
 			FirstPassClient: firstPassClient,
 			FirstPass:       &firstPassInfo,
+		}
+		if p.spansEnabled() {
+			reviewCfg.StageObserver = execution.recordStageSpan
 		}
 
 		result, svcErr := reviewSvc.PerformReviewWithContext(prCtx, reviewCfg)
@@ -4292,6 +4302,12 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 	runInfo.StageTimings = execution.stageTimings(artifactSaveStartedAt, completedAt)
 	reviewResult.ReviewRun = runInfo
 	if p.spansEnabled() {
+		execution.recordStageSpan(payload.Span{
+			Stage:  "artifact_save",
+			Start:  artifactSaveStartedAt,
+			End:    completedAt,
+			Status: "completed",
+		})
 		reviewResult.Spans = execution.buildSpans(completedAt)
 	}
 

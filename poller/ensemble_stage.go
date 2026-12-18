@@ -12,6 +12,7 @@ import (
 
 	"pr-review-server/pkg/reviewer/ensemble"
 	"pr-review-server/pkg/reviewer/llm"
+	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/runconfig"
 	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/pkg/reviewer/types"
@@ -38,26 +39,28 @@ const ensembleFallbackMergeModel = runconfig.EnsembleModel
 
 // EnsembleRun is one agent run's outcome, for telemetry.
 type EnsembleRun struct {
-	Invocation    int     `json:"invocation"`
-	Status        string  `json:"status"` // valid, valid_unmerged, parse_fallback, failed, cancelled
-	Error         string  `json:"error,omitempty"`
-	ErrorClass    string  `json:"error_class,omitempty"`
-	DurationMS    int64   `json:"duration_ms"`
-	Findings      int     `json:"findings"`
-	CostUSD       float64 `json:"cost_usd"`
-	InputTokens   int64   `json:"input_tokens"`
-	OutputTokens  int64   `json:"output_tokens"`
-	Relaunch      bool    `json:"relaunch,omitempty"`
-	Merged        bool    `json:"merged"`
-	BudgetUnits   int     `json:"budget_units"`
-	ServedModel   string  `json:"served_model,omitempty"`
-	RequestedFrom string  `json:"requested_model,omitempty"`
+	Invocation     int     `json:"invocation"`
+	Status         string  `json:"status"` // valid, valid_unmerged, parse_fallback, failed, cancelled
+	Error          string  `json:"error,omitempty"`
+	ErrorClass     string  `json:"error_class,omitempty"`
+	DurationMS     int64   `json:"duration_ms"`
+	Findings       int     `json:"findings"`
+	CostUSD        float64 `json:"cost_usd"`
+	InputTokens    int64   `json:"input_tokens"`
+	OutputTokens   int64   `json:"output_tokens"`
+	AssistantTurns int     `json:"assistant_turns,omitempty"`
+	Relaunch       bool    `json:"relaunch,omitempty"`
+	Merged         bool    `json:"merged"`
+	BudgetUnits    int     `json:"budget_units"`
+	ServedModel    string  `json:"served_model,omitempty"`
+	RequestedFrom  string  `json:"requested_model,omitempty"`
 	// Comments are the run's own findings, kept in the sidecar so a merge
 	// can be compared with the runs it merged.
 	Comments []ensembleComment `json:"comments,omitempty"`
 }
 
 type ensembleComment struct {
+	ID       string `json:"id,omitempty"`
 	File     string `json:"file"`
 	Line     int    `json:"line"`
 	Severity string `json:"severity"`
@@ -128,6 +131,7 @@ func (p *Poller) runEnsembleStage(ctx context.Context, execution *reviewExecutio
 		if runErr != nil {
 			return nil, fmt.Errorf("%w: fallback failed: %w", errEnsembleTooFewValid, runErr)
 		}
+		p.recordAgentPrepSpans(execution, out, fallback.Invocation)
 		out.CostUSD += report.TotalCostUSD
 		out.DurationMS = time.Since(started).Milliseconds()
 		if runconfig.LiteHygieneEnabled() && ens.MinSupportCritical > 1 {
@@ -238,7 +242,15 @@ func (p *Poller) runEnsembleAgentsForExecution(ctx context.Context, execution *r
 	start := time.Now()
 	// One read-only worktree serves every run (the OpenRouter agents run in
 	// a read-only sandbox). If it cannot be made, each run clones its own.
-	if dir, cleanup, err := prepareEnsembleCheckout(ctx, base, owner, repo, baseRef, number, sha); err == nil {
+	checkoutStart := time.Now().UTC()
+	dir, cleanup, checkoutErr := prepareEnsembleCheckout(ctx, base, owner, repo, baseRef, number, sha)
+	p.recordStageSpan(execution, payload.Span{
+		Stage:  "shared_checkout",
+		Start:  checkoutStart,
+		End:    time.Now().UTC(),
+		Status: stageSpanStatus(ctx, checkoutErr),
+	})
+	if checkoutErr == nil {
 		base.SharedCheckout = dir
 		defer func() {
 			if cerr := cleanup(); cerr != nil {
@@ -246,31 +258,49 @@ func (p *Poller) runEnsembleAgentsForExecution(ctx context.Context, execution *r
 			}
 		}()
 	} else {
-		log.Printf("[ENSEMBLE %s/%s#%d] shared checkout failed, runs clone their own: %v", owner, repo, number, err)
+		log.Printf("[ENSEMBLE %s/%s#%d] shared checkout failed, runs clone their own: %v", owner, repo, number, checkoutErr)
 	}
 	ctx, cancelAll := context.WithCancel(ctx)
 	defer cancelAll()
 	results := make(chan ensembleOutcome, ens.Runs+ensembleMaxRelaunches)
 	cancels := map[int]context.CancelFunc{}
+	launchStarted := map[int]time.Time{}
 	var report EnsembleReport
 	launch := func(invocation int, relaunch bool) {
 		runCtx, cancel := context.WithCancel(ctx)
 		cancels[invocation] = cancel
+		launchStarted[invocation] = time.Now().UTC()
 		report.Launched++
 		go func() {
 			o := ensembleOutcome{invocation: invocation, relaunch: relaunch, started: time.Now()}
 			defer func() { o.finished = time.Now(); results <- o }()
 			if p.ensembleSlots != nil {
-				select {
-				case p.ensembleSlots <- struct{}{}:
-					defer func() { <-p.ensembleSlots }()
-					// select can pick a free slot even when the context is already done
-					if err := runCtx.Err(); err != nil {
-						o.err = err
-						return
+				waitStart := time.Now().UTC()
+				var waitErr error
+				var acquired bool
+				func() {
+					defer func() {
+						p.recordStageSpan(execution, payload.Span{
+							Stage:      "slot_wait",
+							Invocation: invocation,
+							Start:      waitStart,
+							End:        time.Now().UTC(),
+							Status:     stageSpanStatus(runCtx, waitErr),
+						})
+					}()
+					select {
+					case p.ensembleSlots <- struct{}{}:
+						acquired = true
+						waitErr = runCtx.Err()
+					case <-runCtx.Done():
+						waitErr = runCtx.Err()
 					}
-				case <-runCtx.Done():
-					o.err = runCtx.Err()
+				}()
+				if acquired {
+					defer func() { <-p.ensembleSlots }()
+				}
+				if waitErr != nil {
+					o.err = waitErr
 					return
 				}
 			}
@@ -286,6 +316,7 @@ func (p *Poller) runEnsembleAgentsForExecution(ctx context.Context, execution *r
 	next := ens.Runs + 1
 	var valid, all []ensembleOutcome
 	var cutoff <-chan time.Time
+	var firstValidAt time.Time
 	pending := report.Launched
 	report.StopReason = "all_finished"
 wait:
@@ -297,6 +328,7 @@ wait:
 			if o.err == nil && o.review != nil && !o.review.ParseFallback {
 				valid = append(valid, o)
 				if len(valid) == 1 {
+					firstValidAt = o.finished.UTC()
 					first := o.finished.Sub(start)
 					cutoff = time.After(max(ensembleStragglerFloor, ensembleStragglerFactor*first) - first)
 				}
@@ -321,9 +353,26 @@ wait:
 			break wait
 		}
 	}
+	quorumEnd := time.Now().UTC()
 	report.QuorumMS = time.Since(start).Milliseconds()
+	if !firstValidAt.IsZero() {
+		quorumStatus := "completed"
+		if ctx.Err() != nil && report.StopReason != "quorum" && report.StopReason != "straggler_cutoff" {
+			quorumStatus = stageSpanStatus(ctx, ctx.Err())
+		} else if len(valid) < ens.MinValid {
+			quorumStatus = "failed"
+		}
+		p.recordStageSpan(execution, payload.Span{
+			Stage:      "quorum_wait",
+			Start:      firstValidAt,
+			End:        quorumEnd,
+			Status:     quorumStatus,
+			StopReason: report.StopReason,
+		})
+	}
 	parentDeadline := report.StopReason != "quorum" && report.StopReason != "straggler_cutoff" &&
 		(errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(context.Cause(ctx), errReviewRunBudgetExceeded))
+	drainStart := time.Now().UTC()
 	cancelled := map[int]bool{}
 	for inv, cancel := range cancels {
 		if !containsInvocation(all, inv) {
@@ -333,21 +382,43 @@ wait:
 			cancel()
 		}
 	}
+	drainPending := pending
 	all = drainEnsemble(results, all, pending)
+	drainEnd := time.Now().UTC()
+	if drainPending > 0 {
+		drainStatus := "completed"
+		if len(all) < report.Launched {
+			drainStatus = "timeout"
+		}
+		p.recordStageSpan(execution, payload.Span{
+			Stage:  "ensemble_drain",
+			Start:  drainStart,
+			End:    drainEnd,
+			Status: drainStatus,
+		})
+	}
+	if p.spansEnabled() && execution != nil {
+		for _, o := range all {
+			if o.review != nil {
+				p.recordAgentPrepSpans(execution, o.review, o.invocation)
+			}
+		}
+		execution.reconcileEnsembleFinderSpans(all, launchStarted, cancelled, parentDeadline, drainEnd)
+	}
 	report.Valid = len(valid)
 	sort.Slice(valid, func(a, b int) bool { return valid[a].invocation < valid[b].invocation })
 	if len(valid) > ens.Quorum {
 		valid = valid[:ens.Quorum]
 	}
 	if len(valid) < ens.MinValid {
-		report.Runs, report.TotalCostUSD = ensembleRuns(all, nil, cancelled, parentDeadline)
+		report.Runs, report.TotalCostUSD = ensembleRuns(all, nil, cancelled, parentDeadline, execution, p.spansEnabled())
 		if ctx.Err() != nil {
 			return nil, report, ctx.Err()
 		}
 		return nil, report, errEnsembleTooFewValid
 	}
 	report.Merged = len(valid)
-	report.Runs, report.TotalCostUSD = ensembleRuns(all, valid, cancelled, parentDeadline)
+	report.Runs, report.TotalCostUSD = ensembleRuns(all, valid, cancelled, parentDeadline, execution, p.spansEnabled())
 	runs := make([][]types.LineComment, len(valid))
 	for i, o := range valid {
 		runs[i] = o.review.Comments
@@ -483,7 +554,7 @@ func drainEnsemble(results <-chan ensembleOutcome, all []ensembleOutcome, pendin
 // the quorum ("valid_unmerged"), unparseable ("parse_fallback"), stopped by
 // the ensemble ("cancelled", whatever error the cancellation surfaced as),
 // or "failed".
-func ensembleRuns(all, merged []ensembleOutcome, cancelled map[int]bool, parentDeadline bool) ([]EnsembleRun, float64) {
+func ensembleRuns(all, merged []ensembleOutcome, cancelled map[int]bool, parentDeadline bool, execution *reviewExecution, spansEnabled bool) ([]EnsembleRun, float64) {
 	var runs []EnsembleRun
 	total := 0.0
 	for _, o := range all {
@@ -507,9 +578,31 @@ func ensembleRuns(all, merged []ensembleOutcome, cancelled map[int]bool, parentD
 			r.Findings = len(o.review.Comments)
 			r.CostUSD, r.InputTokens, r.OutputTokens = o.review.CostUSD, o.review.InputTokens, o.review.OutputTokens
 			r.BudgetUnits, r.ServedModel, r.RequestedFrom = o.review.BudgetUnitsUsed, o.review.ServedModel, o.review.RequestedModel
+			if spansEnabled {
+				r.AssistantTurns = o.review.AssistantTurns
+			}
 			total += o.review.CostUSD
 			for _, c := range o.review.Comments {
-				r.Comments = append(r.Comments, ensembleComment{File: c.FilePath, Line: c.LineNumber, Severity: c.Importance, Comment: c.CommentBody})
+				ec := ensembleComment{File: c.FilePath, Line: c.LineNumber, Severity: c.Importance, Comment: c.CommentBody}
+				if spansEnabled {
+					ec.ID = c.ID
+				}
+				r.Comments = append(r.Comments, ec)
+			}
+		} else if spansEnabled {
+			if ev, ok := execution.providerAttempt("agent", o.invocation, 1); ok {
+				cost := sanitizeCost(ev.CostUSD)
+				r.CostUSD = cost
+				r.InputTokens = ev.InputTokens
+				r.OutputTokens = ev.OutputTokens
+				r.AssistantTurns = ev.AssistantTurns
+				r.BudgetUnits = ev.BudgetUnitsUsed
+				r.ServedModel = ev.PrimaryServedModel
+				r.RequestedFrom = ev.RequestedModel
+				if r.RequestedFrom == "" {
+					r.RequestedFrom = ev.ResolvedModel
+				}
+				total += cost
 			}
 		}
 		runs = append(runs, r)

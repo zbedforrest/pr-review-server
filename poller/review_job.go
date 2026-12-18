@@ -80,11 +80,13 @@ type reviewExecution struct {
 	PrepMS  int64
 	AgentMS int64
 	// Ensemble is the ensemble report when the run used one.
-	Ensemble          *EnsembleReport
-	attemptsMu        sync.Mutex
-	modelsSyncMu      sync.Mutex
-	providerAttempts  map[string]service.ProviderAttemptEvent
-	extraStageTimings []payload.StageTiming
+	Ensemble            *EnsembleReport
+	attemptsMu          sync.Mutex
+	modelsSyncMu        sync.Mutex
+	providerAttempts    map[string]service.ProviderAttemptEvent
+	extraStageTimings   []payload.StageTiming
+	stageSpans          []payload.Span
+	finderSpanOverrides map[int]finderSpanOverride
 }
 
 // recordStageTiming captures a non-provider stage measurement (e.g. the
@@ -174,6 +176,16 @@ func (e *reviewExecution) stageTimings(artifactSaveStartedAt, completedAt time.T
 	}
 	sort.SliceStable(timings, func(i, j int) bool { return timings[i].StartedAt.Before(timings[j].StartedAt) })
 	return timings
+}
+
+func (e *reviewExecution) providerAttempt(stage string, invocation, attempt int) (service.ProviderAttemptEvent, bool) {
+	if e == nil {
+		return service.ProviderAttemptEvent{}, false
+	}
+	e.attemptsMu.Lock()
+	defer e.attemptsMu.Unlock()
+	ev, ok := e.providerAttempts[fmt.Sprintf("%s/%09d/%09d", stage, invocation, attempt)]
+	return ev, ok
 }
 
 func (e *reviewExecution) recordProviderAttempt(event service.ProviderAttemptEvent) {
