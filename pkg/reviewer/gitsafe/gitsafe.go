@@ -2,15 +2,19 @@
 // review agents can write to. Every such process gets an environment without
 // server secrets and overrides that keep repository and user config from
 // making git execute programs.
+//
+// The config scrub is check-then-run: an agent still running in the clone
+// can re-plant a key between the scrub and the command. The environment
+// without secrets, SafetyArgs and the diff output flags bound what such a
+// key can do, so the scrub is defence in depth, not a guarantee. A program
+// such a key starts inherits git's open files, which for an authenticated
+// command include the credential pipe on fd 3.
 package gitsafe
 
 import (
-	"bytes"
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 
 	"pr-review-server/pkg/reviewer/llm"
@@ -123,74 +127,4 @@ func configAllowed(key string) bool {
 		name = "*." + rest[i+1:]
 	}
 	return allowedConfig[strings.ToLower(section)+"."+strings.ToLower(name)]
-}
-
-type configEntry struct{ scope, origin, key string }
-
-func listConfig(ctx context.Context, dir string) ([]configEntry, error) {
-	cmd := command(ctx, dir, "config", "--list", "--includes", "--show-scope", "--show-origin", "--name-only", "-z")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("git config --list: %w (%s)", err, strings.TrimSpace(stderr.String()))
-	}
-	fields := strings.Split(stdout.String(), "\x00")
-	var entries []configEntry
-	for i := 0; i+2 < len(fields); i += 3 {
-		entries = append(entries, configEntry{scope: fields[i], origin: fields[i+1], key: fields[i+2]})
-	}
-	return entries, nil
-}
-
-// ScrubConfig removes every key outside allowedConfig from the config git
-// reads for the repository at dir, including worktree config and included
-// files, so that drivers, filters, helpers, proxies and URL rewrites an
-// agent planted there cannot reach a server-run git command. It does nothing
-// when dir holds no .git, so it never touches an enclosing repository.
-func ScrubConfig(ctx context.Context, dir string) error {
-	if dir == "" {
-		return nil
-	}
-	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
-		return nil
-	}
-	for range 3 {
-		entries, err := listConfig(ctx, dir)
-		if err != nil {
-			return err
-		}
-		var disallowed, includes []configEntry
-		for _, e := range entries {
-			if e.scope == "command" || configAllowed(e.key) {
-				continue
-			}
-			disallowed = append(disallowed, e)
-			if section := strings.ToLower(e.key); strings.HasPrefix(section, "include.") || strings.HasPrefix(section, "includeif.") {
-				includes = append(includes, e)
-			}
-		}
-		// Dropping includes first means included files are never rewritten.
-		if len(includes) > 0 {
-			disallowed = includes
-		}
-		removed := map[[2]string]bool{}
-		for _, e := range disallowed {
-			path, isFile := strings.CutPrefix(e.origin, "file:")
-			if removed[[2]string{path, e.key}] {
-				continue
-			}
-			if !isFile {
-				return fmt.Errorf("git config: unexpected %s key %q from %s", e.scope, e.key, e.origin)
-			}
-			removed[[2]string{path, e.key}] = true
-			cmd := command(ctx, dir, "config", "--file", path, "--unset-all", e.key)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				return fmt.Errorf("git config: remove %q from %s: %w (%s)", e.key, path, err, strings.TrimSpace(string(out)))
-			}
-		}
-		if len(removed) == 0 {
-			return nil
-		}
-	}
-	return fmt.Errorf("git config at %s still holds keys the server does not set", dir)
 }
