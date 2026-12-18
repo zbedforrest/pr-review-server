@@ -665,3 +665,16 @@ func TestLoadReviewSpansAndTranscripts(t *testing.T) {
 		})
 	}
 }
+
+func TestLoad_GitHubAppPrivateKeyFromEnv(t *testing.T) {
+	t.Setenv("GITHUB_APP_ID", "1")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY_PATH", "")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY", "-----BEGIN RSA PRIVATE KEY-----")
+	cfg := Load()
+	if cfg.GitHubAppPrivateKey != "-----BEGIN RSA PRIVATE KEY-----" {
+		t.Fatalf("GitHubAppPrivateKey = %q", cfg.GitHubAppPrivateKey)
+	}
+	if !cfg.IsMultiUserMode() {
+		t.Fatal("an inline key with an app id should count as App mode")
+	}
+}

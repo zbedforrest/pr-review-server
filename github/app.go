@@ -56,14 +56,20 @@ type InstallationToken struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// NewAppClient creates a new GitHub App client
-func NewAppClient(appID, privateKeyPath, installationID string) (*AppClient, error) {
-	// Read private key file
-	keyData, err := os.ReadFile(privateKeyPath)
+// LoadAppPrivateKey returns inlinePEM when set, otherwise the contents of path.
+func LoadAppPrivateKey(inlinePEM, path string) ([]byte, error) {
+	if inlinePEM != "" {
+		return []byte(inlinePEM), nil
+	}
+	keyData, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read private key: %w", err)
 	}
+	return keyData, nil
+}
 
+// NewAppClient creates a new GitHub App client from a PEM-encoded private key
+func NewAppClient(appID string, keyData []byte, installationID string) (*AppClient, error) {
 	// Parse PEM block
 	block, _ := pem.Decode(keyData)
 	if block == nil {
