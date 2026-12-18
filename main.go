@@ -81,10 +81,11 @@ func start(cfg *config.Config) {
 		if cfg.SessionSecret == "" {
 			log.Fatal("SESSION_SECRET environment variable is required for production mode")
 		}
-		log.Printf("GitHub App ID: %s", cfg.GitHubAppID)
-		if cfg.GitHubOrgName != "" {
-			log.Printf("GitHub Org: %s", cfg.GitHubOrgName)
+		if refuseOpenOrg(cfg.GitHubOrgName, cfg.IsDevMode()) {
+			log.Fatal("GITHUB_ORG_NAME environment variable is required for production mode: without it any GitHub account can sign in")
 		}
+		log.Printf("GitHub App ID: %s", cfg.GitHubAppID)
+		log.Printf("GitHub Org: %s", cfg.GitHubOrgName)
 		if len(cfg.AdminLogins) == 0 {
 			log.Println("WARNING: ADMIN_LOGINS is not set; settings writes are refused unless an admin was already granted in the admin_logins setting")
 		}
@@ -165,6 +166,7 @@ func start(cfg *config.Config) {
 
 	// Initialize GitHub client
 	var ghClient *github.Client
+	var membershipToken func(context.Context) (string, error)
 
 	if cfg.IsDevMode() {
 		// Dev mode: Use personal access token
@@ -189,6 +191,7 @@ func start(cfg *config.Config) {
 		}
 		ghClient = github.NewClient(token, "")
 		ghClient.SetAppClient(appClient)
+		membershipToken = appClient.GetToken
 		if logins := os.Getenv(seedUsersEnv); logins != "" {
 			lookup := func(ctx context.Context, login string) (int64, error) { return ghClient.UserID(ctx, login) }
 			if err := seedUsers(ctx, database, logins, lookup); err != nil {
@@ -217,6 +220,9 @@ func start(cfg *config.Config) {
 
 	// Initialize auth handler (used for both dev and prod modes)
 	authHandler := auth.NewAuth(cfg, database)
+	if membershipToken != nil {
+		authHandler.SetMembershipTokenSource(membershipToken)
+	}
 	log.Println("Auth handler initialized")
 
 	// Initialize server

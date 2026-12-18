@@ -1161,6 +1161,10 @@ func (m *MockDatabase) DeleteSession(id string) error {
 	return nil
 }
 
+func (m *MockDatabase) DeleteUserSessions(userID int) error {
+	return nil
+}
+
 // User-PR view operations
 func (m *MockDatabase) GetUserPRAssignment(userID, prID int) (*db.UserPRAssignment, error) {
 	m.mu.RLock()
