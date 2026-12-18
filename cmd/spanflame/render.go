@@ -18,8 +18,10 @@ func RenderHTML(w io.Writer, rep Report) error {
 	if err != nil {
 		return fmt.Errorf("marshal report: %w", err)
 	}
-	page := strings.Replace(htmlTemplate, "__SPANFLAME_TITLE__", html.EscapeString(rep.Title), 1)
-	page = strings.Replace(page, "__SPANFLAME_DATA__", string(data), 1)
-	_, err = io.WriteString(w, page)
+	replacer := strings.NewReplacer(
+		"__SPANFLAME_TITLE__", html.EscapeString(rep.Title),
+		"__SPANFLAME_DATA__", string(data),
+	)
+	_, err = replacer.WriteString(w, htmlTemplate)
 	return err
 }

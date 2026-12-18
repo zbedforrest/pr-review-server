@@ -51,7 +51,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 
-	report, err := BuildReport(opts.Groups, values, opts.Title)
+	report, err := buildReport(opts.Groups, values, opts.Title, stderr)
 	if err != nil {
 		return err
 	}
@@ -98,7 +98,33 @@ func writeFileAtomically(path string, content []byte) error {
 			return err
 		}
 	}
-	return os.WriteFile(path, content, 0o644)
+	tmp, err := os.CreateTemp(dir, ".spanflame-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func parseArgs(args []string) (cliOptions, error) {

@@ -355,3 +355,229 @@ func TestCLIEndToEndAndArgForms(t *testing.T) {
 	assert.NotContains(t, foldOnly.String(), "<!DOCTYPE html>")
 	assert.Contains(t, foldOnly.String(), "review_run;quality_gate 100\n")
 }
+
+func TestTotalSecondsSubtreeExtent(t *testing.T) {
+	t0 := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name    string
+		spans   []payload.Span
+		wantSec float64
+	}{
+		{
+			name: "root lacks end",
+			spans: []payload.Span{
+				{ID: "run", Stage: "review_run", Start: t0, Status: "completed"},
+				{ID: "agent:i1:a1", ParentID: "run", Stage: "agent", Invocation: 1, Start: t0.Add(time.Second), End: t0.Add(9 * time.Second)},
+			},
+			wantSec: 9,
+		},
+		{
+			name: "root lacks start",
+			spans: []payload.Span{
+				{ID: "run", Stage: "review_run", End: t0.Add(10 * time.Second), Status: "completed"},
+				{ID: "agent:i1:a1", ParentID: "run", Stage: "agent", Invocation: 1, Start: t0.Add(2 * time.Second), End: t0.Add(8 * time.Second)},
+			},
+			wantSec: 8,
+		},
+		{
+			name: "root lacks both start and end",
+			spans: []payload.Span{
+				{ID: "run", Stage: "review_run", Status: "completed"},
+				{ID: "first_pass:i1:a1", ParentID: "run", Stage: "first_pass", Invocation: 1, Start: t0.Add(2 * time.Second), End: t0.Add(5 * time.Second)},
+				{ID: "agent:i1:a1", ParentID: "run", Stage: "agent", Invocation: 1, Start: t0.Add(4 * time.Second), End: t0.Add(12 * time.Second)},
+			},
+			wantSec: 10,
+		},
+		{
+			name: "child extends past root end",
+			spans: []payload.Span{
+				{ID: "run", Stage: "review_run", Start: t0, End: t0.Add(5 * time.Second), Status: "completed"},
+				{ID: "agent:i1:a1", ParentID: "run", Stage: "agent", Invocation: 1, Start: t0.Add(time.Second), End: t0.Add(12 * time.Second)},
+			},
+			wantSec: 12,
+		},
+		{
+			name: "child starts before root start",
+			spans: []payload.Span{
+				{ID: "run", Stage: "review_run", Start: t0.Add(3 * time.Second), End: t0.Add(10 * time.Second), Status: "completed"},
+				{ID: "agent:i1:a1", ParentID: "run", Stage: "agent", Invocation: 1, Start: t0, End: t0.Add(8 * time.Second)},
+			},
+			wantSec: 10,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := buildReviewTree(tc.spans, nil, false)
+			require.NotNil(t, tree)
+			assert.InDelta(t, tc.wantSec, tree.TotalSeconds, 1e-6)
+			require.NotEmpty(t, tree.Nodes)
+			assert.InDelta(t, tc.wantSec, tree.Nodes[0].DurationSec, 1e-6)
+			assert.InDelta(t, tc.wantSec, tree.SpanEndSec, 1e-6)
+		})
+	}
+}
+
+func TestHeadlineAndTableConsistency(t *testing.T) {
+	values, err := LoadValuesFile(filepath.Join("testdata", "values.json"))
+	require.NoError(t, err)
+
+	rep, err := BuildReport([]GroupInput{
+		{Label: "baseline", Paths: []string{filepath.Join("testdata", "baseline")}},
+	}, values, "Consistency")
+	require.NoError(t, err)
+	require.Len(t, rep.Groups, 1)
+
+	g := rep.Groups[0]
+	hl := g.Headline
+	root := g.Aggregate.Nodes[0]
+
+	assert.InDelta(t, root.Found, hl.MeanFound, 1e-6)
+	assert.InDelta(t, root.Posted, hl.MeanPosted, 1e-6)
+	assert.InDelta(t, root.Lost, hl.MeanLost, 1e-6)
+	assert.InDelta(t, 10.0, hl.TotalFound, 1e-6)
+	assert.InDelta(t, 7.0, hl.TotalPosted, 1e-6)
+	assert.InDelta(t, 3.0, hl.TotalLost, 1e-6)
+	require.NotNil(t, hl.DollarsPerPosted)
+	require.NotNil(t, hl.SecondsPerPosted)
+	assert.InDelta(t, hl.MeanDollars/hl.MeanPosted, *hl.DollarsPerPosted, 1e-5)
+	assert.InDelta(t, hl.TotalDollars/hl.TotalPosted, *hl.DollarsPerPosted, 1e-5)
+	assert.InDelta(t, hl.MeanSeconds/hl.MeanPosted, *hl.SecondsPerPosted, 1e-5)
+	assert.InDelta(t, hl.TotalSeconds/hl.TotalPosted, *hl.SecondsPerPosted, 1e-5)
+
+	var buf bytes.Buffer
+	require.NoError(t, RenderHTML(&buf, rep))
+	page := buf.String()
+	assert.Contains(t, page, "Mean found")
+	assert.Contains(t, page, "Mean posted")
+	assert.Contains(t, page, "run (mean)")
+	assert.Contains(t, page, "per-review mean")
+}
+
+func TestAggregateStatusMergeOrderIndependent(t *testing.T) {
+	t0 := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	makeReview := func(id, agentStatus string) ReviewView {
+		tree := buildReviewTree([]payload.Span{
+			{ID: "run", Stage: "review_run", Start: t0, End: t0.Add(5 * time.Second), Status: "completed"},
+			{ID: "agent:i1:a1", ParentID: "run", Stage: "agent", Invocation: 1, Start: t0, End: t0.Add(5 * time.Second), Status: agentStatus},
+		}, nil, false)
+		return ReviewView{ID: id, Tree: tree}
+	}
+
+	findAgentStatus := func(tree *TreeView) string {
+		for _, n := range tree.Nodes {
+			if n.Key == "agent#i1" {
+				return n.Status
+			}
+		}
+		return ""
+	}
+
+	failed := makeReview("r1", "failed")
+	completed := makeReview("r2", "completed")
+	empty := makeReview("r3", "")
+
+	assert.Equal(t, "mixed", findAgentStatus(buildAggregateTree([]ReviewView{failed, completed}, false)))
+	assert.Equal(t, "mixed", findAgentStatus(buildAggregateTree([]ReviewView{completed, failed}, false)))
+	assert.Equal(t, "failed", findAgentStatus(buildAggregateTree([]ReviewView{failed, failed}, false)))
+	assert.Equal(t, "completed", findAgentStatus(buildAggregateTree([]ReviewView{completed, completed}, false)))
+	assert.Equal(t, "failed", findAgentStatus(buildAggregateTree([]ReviewView{empty, failed}, false)))
+	assert.Equal(t, "failed", findAgentStatus(buildAggregateTree([]ReviewView{failed, empty}, false)))
+}
+
+func TestDirectoryScanSkipWarningsAndAllSkippedError(t *testing.T) {
+	t0 := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	validDoc := SidecarFile{
+		Owner:    "acme",
+		Repo:     "example",
+		PRNumber: 9,
+		Spans: []payload.Span{
+			{ID: "run", Stage: "review_run", Start: t0, End: t0.Add(2 * time.Second), Status: "completed"},
+		},
+	}
+	validBytes, err := json.Marshal(validDoc)
+	require.NoError(t, err)
+
+	mixedDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(mixedDir, "good.json"), validBytes, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(mixedDir, "corrupt.json"), []byte(`{not valid`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(mixedDir, "nospans.json"), []byte(`{"cases": 1}`), 0o644))
+
+	var stdout, stderr bytes.Buffer
+	err = run([]string{"--folded", "-", mixedDir}, &stdout, &stderr)
+	require.NoError(t, err)
+	warnLines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+	require.Len(t, warnLines, 2)
+	assert.Contains(t, warnLines[0], "corrupt.json")
+	assert.Contains(t, warnLines[0], "decode json")
+	assert.Contains(t, warnLines[1], "nospans.json")
+	assert.Contains(t, warnLines[1], "no spans")
+
+	allBadDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(allBadDir, "bad1.json"), []byte(`{broken`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(allBadDir, "bad2.json"), []byte(`{}`), 0o644))
+
+	stdout.Reset()
+	stderr.Reset()
+	err = run([]string{"--folded", "-", allBadDir}, &stdout, &stderr)
+	require.Error(t, err)
+	badWarnLines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+	require.Len(t, badWarnLines, 2)
+	assert.Contains(t, badWarnLines[0], "bad1.json")
+	assert.Contains(t, badWarnLines[1], "bad2.json")
+}
+
+func TestWriteFileAtomically(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "out.html")
+
+	require.NoError(t, writeFileAtomically(target, []byte("first")))
+	got, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "first", string(got))
+
+	require.NoError(t, writeFileAtomically(target, []byte("second")))
+	got, err = os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "second", string(got))
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "out.html", entries[0].Name())
+
+	subDir := filepath.Join(dir, "existing-dir")
+	require.NoError(t, os.Mkdir(subDir, 0o755))
+	require.Error(t, writeFileAtomically(subDir, []byte("fail")))
+
+	entries, err = os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+}
+
+func TestRenderHTMLTitleWithDataSentinel(t *testing.T) {
+	title := "Report __SPANFLAME_DATA__ and __SPANFLAME_TITLE__"
+	rep, err := BuildReport([]GroupInput{
+		{Label: "baseline", Paths: []string{filepath.Join("testdata", "baseline")}},
+	}, nil, title)
+	require.NoError(t, err)
+
+	var buf bytes.Buffer
+	require.NoError(t, RenderHTML(&buf, rep))
+	page := buf.String()
+
+	assert.Contains(t, page, "<title>"+title+"</title>")
+
+	startTag := `<script id="spanflame-data" type="application/json">`
+	startIdx := strings.Index(page, startTag)
+	require.Greater(t, startIdx, 0)
+	rest := page[startIdx+len(startTag):]
+	endIdx := strings.Index(rest, "</script>")
+	require.Greater(t, endIdx, 0)
+
+	var decoded Report
+	require.NoError(t, json.Unmarshal([]byte(rest[:endIdx]), &decoded))
+	assert.Equal(t, title, decoded.Title)
+	assert.Len(t, decoded.Groups, 1)
+}

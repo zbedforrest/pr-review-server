@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -33,6 +34,10 @@ type valTotals struct {
 }
 
 func BuildReport(groups []GroupInput, values []ValueEntry, title string) (Report, error) {
+	return buildReport(groups, values, title, os.Stderr)
+}
+
+func buildReport(groups []GroupInput, values []ValueEntry, title string, warn io.Writer) (Report, error) {
 	if len(groups) == 0 {
 		return Report{}, fmt.Errorf("at least one input file or directory is required")
 	}
@@ -43,7 +48,7 @@ func BuildReport(groups []GroupInput, values []ValueEntry, title string) (Report
 		Groups:    make([]GroupReport, 0, len(groups)),
 	}
 	for i, g := range groups {
-		sidecars, err := loadGroupSidecars(g.Paths)
+		sidecars, err := loadGroupSidecars(g.Paths, warn)
 		if err != nil {
 			return Report{}, fmt.Errorf("group %q: %w", g.Label, err)
 		}
@@ -96,7 +101,7 @@ func defaultGroupLabel(paths []string, idx int) string {
 	return fmt.Sprintf("group-%d", idx+1)
 }
 
-func loadGroupSidecars(paths []string) ([]loadedSidecar, error) {
+func loadGroupSidecars(paths []string, warn io.Writer) ([]loadedSidecar, error) {
 	seen := make(map[string]bool)
 	var out []loadedSidecar
 
@@ -129,50 +134,56 @@ func loadGroupSidecars(paths []string) ([]loadedSidecar, error) {
 				if seen[cf] {
 					continue
 				}
-				doc, ok, err := readSidecarFile(cf, true)
+				seen[cf] = true
+				doc, skipReason, err := readSidecarFile(cf, true)
 				if err != nil {
 					return nil, err
 				}
-				if !ok {
+				if skipReason != "" {
+					if warn != nil {
+						fmt.Fprintf(warn, "spanflame: warning: skipping %s: %s\n", cf, skipReason)
+					}
 					continue
 				}
-				seen[cf] = true
 				out = append(out, loadedSidecar{Path: cf, Doc: doc})
 			}
 		} else {
 			if seen[clean] {
 				continue
 			}
-			doc, ok, err := readSidecarFile(clean, false)
+			seen[clean] = true
+			doc, skipReason, err := readSidecarFile(clean, false)
 			if err != nil {
 				return nil, err
 			}
-			if !ok {
+			if skipReason != "" {
+				if warn != nil {
+					fmt.Fprintf(warn, "spanflame: warning: skipping %s: %s\n", clean, skipReason)
+				}
 				continue
 			}
-			seen[clean] = true
 			out = append(out, loadedSidecar{Path: clean, Doc: doc})
 		}
 	}
 	return out, nil
 }
 
-func readSidecarFile(path string, skipNonSidecar bool) (SidecarFile, bool, error) {
+func readSidecarFile(path string, skipDecodeErr bool) (SidecarFile, string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return SidecarFile{}, false, fmt.Errorf("read %s: %w", path, err)
+		return SidecarFile{}, "", fmt.Errorf("read %s: %w", path, err)
 	}
 	var doc SidecarFile
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		if skipNonSidecar {
-			return SidecarFile{}, false, nil
+		if skipDecodeErr {
+			return SidecarFile{}, fmt.Sprintf("decode json: %v", err), nil
 		}
-		return SidecarFile{}, false, fmt.Errorf("parse %s: %w", path, err)
+		return SidecarFile{}, "", fmt.Errorf("parse %s: %w", path, err)
 	}
 	if len(doc.Spans) == 0 {
-		return SidecarFile{}, false, nil
+		return SidecarFile{}, "no spans", nil
 	}
-	return doc, true, nil
+	return doc, "", nil
 }
 
 func matchSidecarValues(sc loadedSidecar, entries []ValueEntry) map[string]valTotals {
@@ -294,9 +305,12 @@ func makeHeadline(n int, sumSec, sumDol, sumIn, sumOut, sumReas, sumFound, sumPo
 		TotalDollars:        round6(sumDol),
 	}
 	if hasValues {
-		hl.Found = round6(sumFound)
-		hl.Posted = round6(sumPosted)
-		hl.Lost = round6(sumLost)
+		hl.MeanFound = round6(sumFound / div)
+		hl.MeanPosted = round6(sumPosted / div)
+		hl.MeanLost = round6(sumLost / div)
+		hl.TotalFound = round6(sumFound)
+		hl.TotalPosted = round6(sumPosted)
+		hl.TotalLost = round6(sumLost)
 		if sumPosted > 0 {
 			hl.DollarsPerPosted = ptrFloat(round6(sumDol / sumPosted))
 			hl.SecondsPerPosted = ptrFloat(round6(sumSec / sumPosted))
@@ -330,6 +344,21 @@ func buildReviewTree(rawSpans []payload.Span, spanVals map[string]valTotals, has
 		}
 	}
 
+	var minStart, maxEnd time.Time
+	for _, sp := range spans {
+		if !sp.Start.IsZero() {
+			if minStart.IsZero() || sp.Start.Before(minStart) {
+				minStart = sp.Start
+			}
+			if maxEnd.IsZero() || sp.Start.After(maxEnd) {
+				maxEnd = sp.Start
+			}
+		}
+		if !sp.End.IsZero() && (maxEnd.IsZero() || sp.End.After(maxEnd)) {
+			maxEnd = sp.End
+		}
+	}
+
 	var rootIdx int
 	if len(roots) == 1 && (spans[roots[0]].Stage == "review_run" || spans[roots[0]].ID == "run") {
 		rootIdx = roots[0]
@@ -337,16 +366,13 @@ func buildReviewTree(rawSpans []payload.Span, spanVals map[string]valTotals, has
 		if spans[rootIdx].Stage == "" {
 			spans[rootIdx].Stage = "review_run"
 		}
-	} else {
-		var minStart, maxEnd time.Time
-		for _, sp := range spans {
-			if !sp.Start.IsZero() && (minStart.IsZero() || sp.Start.Before(minStart)) {
-				minStart = sp.Start
-			}
-			if !sp.End.IsZero() && (maxEnd.IsZero() || sp.End.After(maxEnd)) {
-				maxEnd = sp.End
-			}
+		if spans[rootIdx].Start.IsZero() || (!minStart.IsZero() && minStart.Before(spans[rootIdx].Start)) {
+			spans[rootIdx].Start = minStart
 		}
+		if spans[rootIdx].End.IsZero() || (!maxEnd.IsZero() && maxEnd.After(spans[rootIdx].End)) {
+			spans[rootIdx].End = maxEnd
+		}
+	} else {
 		rootID := "run"
 		for _, exists := byID[rootID]; exists; _, exists = byID[rootID] {
 			rootID += "_root"
@@ -365,12 +391,7 @@ func buildReviewTree(rawSpans []payload.Span, spanVals map[string]valTotals, has
 		}
 	}
 
-	origin := spans[rootIdx].Start
-	for _, sp := range spans {
-		if !sp.Start.IsZero() && (origin.IsZero() || sp.Start.Before(origin)) {
-			origin = sp.Start
-		}
-	}
+	origin := minStart
 
 	childrenOf := make(map[string][]int, len(spans))
 	for i, sp := range spans {
@@ -673,13 +694,7 @@ func buildAggregateTree(reviews []ReviewView, hasValues bool) *TreeView {
 			if b.command == "" && ln.node.Command != "" {
 				b.command = ln.node.Command
 			}
-			if ln.node.Status != "" && b.status != ln.node.Status {
-				if b.status == "" {
-					b.status = ln.node.Status
-				} else if ln.node.Status != "completed" {
-					b.status = "mixed"
-				}
-			}
+			b.status = mergeAggregateStatus(b.status, ln.node.Status)
 		}
 	}
 
@@ -730,6 +745,16 @@ func buildAggregateTree(reviews []ReviewView, hasValues bool) *TreeView {
 	}
 
 	return finalizeTree(nodes, hasValues)
+}
+
+func mergeAggregateStatus(cur, next string) string {
+	if next == "" {
+		return cur
+	}
+	if cur == "" || cur == next {
+		return next
+	}
+	return "mixed"
 }
 
 func aggregateLabel(stage, kind string, inv int, toolName, key string, depth int, stageInvCounts map[string]int) string {

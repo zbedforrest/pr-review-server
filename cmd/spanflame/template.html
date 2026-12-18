@@ -1107,14 +1107,19 @@ tfoot td {
     }
     const secLabel = isAggregate ? "Mean seconds" : "Seconds";
     const dolLabel = isAggregate ? "Mean dollars" : "Dollars";
+    const tokLabel = isAggregate ? "Mean tokens (in/out/reas)" : "Tokens (in/out/reas)";
+    const foundLabel = isAggregate ? "Mean found" : "Found";
+    const postedLabel = isAggregate ? "Mean posted" : "Posted";
     const cards = [
       { label: secLabel, value: fmtSec(hl.mean_seconds), sub: deltaSub(hl.mean_seconds, baseHl ? baseHl.mean_seconds : 0, fmtSec, false) },
       { label: dolLabel, value: fmtUSD(hl.mean_dollars), sub: deltaSub(hl.mean_dollars, baseHl ? baseHl.mean_dollars : 0, fmtUSD, false) },
-      { label: "Tokens (in/out/reas)", value: fmtTok(hl.mean_input_tokens), sub: '<div class="stat-sub">out ' + esc(fmtTok(hl.mean_output_tokens)) + " / reas " + esc(fmtTok(hl.mean_reasoning_tokens)) + "</div>" }
+      { label: tokLabel, value: fmtTok(hl.mean_input_tokens), sub: '<div class="stat-sub">out ' + esc(fmtTok(hl.mean_output_tokens)) + " / reas " + esc(fmtTok(hl.mean_reasoning_tokens)) + "</div>" }
     ];
     if (DATA.has_values) {
-      cards.push({ label: "Found", value: fmtNum(hl.found || 0), sub: deltaSub(hl.found || 0, baseHl ? (baseHl.found || 0) : 0, fmtNum, true) });
-      cards.push({ label: "Posted", value: fmtNum(hl.posted || 0), sub: deltaSub(hl.posted || 0, baseHl ? (baseHl.posted || 0) : 0, fmtNum, true) });
+      const foundTotalSub = isAggregate && hl.reviews > 1 ? '<div class="stat-sub">total ' + esc(fmtNum(hl.total_found || 0)) + "</div>" : "";
+      const postedTotalSub = isAggregate && hl.reviews > 1 ? '<div class="stat-sub">total ' + esc(fmtNum(hl.total_posted || 0)) + "</div>" : "";
+      cards.push({ label: foundLabel, value: fmtNum(hl.mean_found || 0), sub: deltaSub(hl.mean_found || 0, baseHl ? (baseHl.mean_found || 0) : 0, fmtNum, true) + foundTotalSub });
+      cards.push({ label: postedLabel, value: fmtNum(hl.mean_posted || 0), sub: deltaSub(hl.mean_posted || 0, baseHl ? (baseHl.mean_posted || 0) : 0, fmtNum, true) + postedTotalSub });
       cards.push({ label: "$ / posted", value: hl.dollars_per_posted !== undefined && hl.dollars_per_posted !== null ? fmtUSD(hl.dollars_per_posted) : "n/a", sub: "" });
       cards.push({ label: "s / posted", value: hl.seconds_per_posted !== undefined && hl.seconds_per_posted !== null ? fmtSec(hl.seconds_per_posted) : "n/a", sub: "" });
     }
@@ -1217,7 +1222,7 @@ tfoot td {
       "</div>" +
       '<div class="chart-note">' + esc(chartNote) + "</div>" +
       '<div class="table-toolbar">' +
-      '<span class="control-label">Spans (' + tableRows.length + ")</span>" +
+      '<span class="control-label">Spans (' + tableRows.length + (active.isAggregate ? ", per-review mean" : "") + ")</span>" +
       '<input class="search-input" type="search" placeholder="Filter stage, tool, command..." value="' + esc(state.tableFilter[gi]) + '" data-table-filter="' + gi + '">' +
       "</div>" +
       '<div class="table-wrap"><table><thead><tr>' +
@@ -1235,7 +1240,7 @@ tfoot td {
       "</tr></thead><tbody>" +
       tableRows.map(function (n) {
         const indent = Math.max(0, n.depth - (layout.zoomNode ? layout.zoomNode.depth : 0)) * 12;
-        const badgeText = n.kind || (n.depth === 0 ? "run" : "stage");
+        const badgeText = n.kind || (n.depth === 0 ? (active.isAggregate ? "run (mean)" : "run") : "stage");
         return (
           '<tr data-row-group="' + gi + '" data-row-node-id="' + esc(n.id) + '">' +
           '<td><span class="span-cell" style="padding-left:' + indent + 'px"><span class="span-cell-name">' + esc(n.label) + '</span><span class="kind-pill">' + esc(badgeText) + "</span></span></td>" +

@@ -43,9 +43,12 @@ type Headline struct {
 	MeanReasoningTokens float64  `json:"mean_reasoning_tokens"`
 	TotalSeconds        float64  `json:"total_seconds"`
 	TotalDollars        float64  `json:"total_dollars"`
-	Found               float64  `json:"found,omitempty"`
-	Posted              float64  `json:"posted,omitempty"`
-	Lost                float64  `json:"lost,omitempty"`
+	MeanFound           float64  `json:"mean_found,omitempty"`
+	MeanPosted          float64  `json:"mean_posted,omitempty"`
+	MeanLost            float64  `json:"mean_lost,omitempty"`
+	TotalFound          float64  `json:"total_found,omitempty"`
+	TotalPosted         float64  `json:"total_posted,omitempty"`
+	TotalLost           float64  `json:"total_lost,omitempty"`
 	DollarsPerPosted    *float64 `json:"dollars_per_posted,omitempty"`
 	SecondsPerPosted    *float64 `json:"seconds_per_posted,omitempty"`
 }
