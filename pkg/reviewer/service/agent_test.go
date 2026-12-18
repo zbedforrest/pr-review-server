@@ -705,7 +705,7 @@ func TestAuthedGitCommandKeepsTheTokenOffArgvAndEnv(t *testing.T) {
 		}
 	}
 	args := strings.Join(cmd.Args, " ")
-	for _, flag := range []string{"core.hooksPath=/dev/null", "credential.helper= ", "protocol.ext.allow=never", "protocol.file.allow=never"} {
+	for _, flag := range []string{"core.hooksPath=/dev/null", "core.fsmonitor=false", "credential.helper= ", "protocol.ext.allow=never", "protocol.file.allow=never"} {
 		if !strings.Contains(args, flag) {
 			t.Errorf("argv lacks %q: %s", flag, args)
 		}

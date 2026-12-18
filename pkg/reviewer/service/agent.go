@@ -1682,7 +1682,7 @@ func hasCommit(ctx context.Context, cacheDir, commitSHA string) bool {
 
 // gitSafetyArgs keep repository config, which an agent run can write in the
 // shared cache, from making server-run git execute hooks or helpers.
-var gitSafetyArgs = []string{"-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "protocol.ext.allow=never"}
+var gitSafetyArgs = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "credential.helper=", "-c", "protocol.ext.allow=never"}
 
 // gitCredentialHelper answers only github.com, from the pipe on fd 3.
 const gitCredentialHelper = `credential.helper=!f() { if test "$1" = get && grep -x host=github.com >/dev/null; then cat <&3; fi; }; f`
