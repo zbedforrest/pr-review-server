@@ -1,0 +1,4 @@
+review_run;agent 70000
+review_run;first_pass#1 15000
+review_run;first_pass#2 15000
+review_run;quality_gate 20000
