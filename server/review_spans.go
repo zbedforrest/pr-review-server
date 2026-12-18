@@ -42,6 +42,10 @@ func (s *Server) handleReviewSpans(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sidecarName := gcs.ReviewJSONFileName(cleaned)
+	if !isServableReviewObject(filepath.ToSlash(sidecarName)) {
+		http.Error(w, "Review spans not found", http.StatusNotFound)
+		return
+	}
 	sidecarBytes, err := s.fetchReviewBytes(r.Context(), sidecarName)
 	if errors.Is(err, errReviewNotFound) {
 		fallback, fallbackErr := s.immutableFallbackForCanonicalReview(sidecarName)

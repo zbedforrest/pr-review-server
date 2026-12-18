@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"pr-review-server/pkg/reviewer/gitsafe"
 	"pr-review-server/pkg/reviewer/heal"
 	"pr-review-server/pkg/reviewer/llm"
 	"pr-review-server/pkg/reviewer/payload"
@@ -453,6 +454,15 @@ func RunAgentReview(
 	log.Printf("%s spawning %s after %s of prep (backend=%s, model=%s, effort=%s, prompt_chars=%d)",
 		logPrefix, runtime.command, prepDuration, runtime.backend, runtime.model, runtime.effort, len(prompt))
 
+	credentialKey, credentialValue := "ANTHROPIC_API_KEY", agentCfg.AnthropicAPIKey
+	if runtime.backend == AgentBackendOpenRouter {
+		credentialKey, credentialValue = "OPENROUTER_API_KEY", agentCfg.OpenRouterAPIKey
+	}
+	childEnv, cleanupEnv, err := agentChildEnvironment(os.Environ(), credentialKey, credentialValue)
+	if err != nil {
+		return nil, fmt.Errorf("agent: child environment: %w", err)
+	}
+	defer cleanupEnv()
 	agentStartedAt := time.Now().UTC()
 	turnBudgetUnit, turnBudgetVersion := runconfig.TurnBudgetSemantics(runtime.backend)
 	startedEvent := ProviderAttemptEvent{
@@ -471,12 +481,7 @@ func RunAgentReview(
 	runCtx, cancel := context.WithTimeout(ctx, wallClock)
 	defer cancel()
 	agentStartedAt = time.Now().UTC()
-	credentialKey, credentialValue := "ANTHROPIC_API_KEY", agentCfg.AnthropicAPIKey
-	if runtime.backend == AgentBackendOpenRouter {
-		credentialKey, credentialValue = "OPENROUTER_API_KEY", agentCfg.OpenRouterAPIKey
-	}
-	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, args, cloneDir,
-		agentChildEnvironment(os.Environ(), credentialKey, credentialValue))
+	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, args, cloneDir, childEnv)
 	if err != nil {
 		log.Printf("%s spawn FAILED: %v", logPrefix, err)
 		completedAt := time.Now().UTC()
@@ -1310,7 +1315,10 @@ func diffHeaderPaths(diff string) string {
 // gitOutput runs git and returns stdout only; stderr goes into the error so a
 // failure message never lands in the prompt.
 func gitOutput(ctx context.Context, cwd string, args ...string) (string, error) {
-	cmd := gitCommand(ctx, cwd, args...)
+	cmd, err := gitCommand(ctx, cwd, args...)
+	if err != nil {
+		return "", err
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -1680,22 +1688,12 @@ func hasCommit(ctx context.Context, cacheDir, commitSHA string) bool {
 	return err == nil
 }
 
-// gitSafetyArgs keep repository config, which an agent run can write in the
-// shared cache, from making server-run git execute hooks or helpers.
-var gitSafetyArgs = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "credential.helper=", "-c", "protocol.ext.allow=never"}
-
 // gitCredentialHelper answers only github.com, from the pipe on fd 3.
 const gitCredentialHelper = `credential.helper=!f() { if test "$1" = get && grep -x host=github.com >/dev/null; then cat <&3; fi; }; f`
 
-// gitCommand builds a server-run git command with gitSafetyArgs and an
-// environment holding no server secrets.
-func gitCommand(ctx context.Context, cwd string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", append(append([]string{}, gitSafetyArgs...), args...)...)
-	if cwd != "" {
-		cmd.Dir = cwd
-	}
-	cmd.Env = append(llm.ChildEnvironment(os.Environ(), "", ""), "GIT_TERMINAL_PROMPT=0")
-	return cmd
+// gitCommand builds a server-run git command through gitsafe.
+func gitCommand(ctx context.Context, cwd string, args ...string) (*exec.Cmd, error) {
+	return gitsafe.Command(ctx, cwd, args...)
 }
 
 // authedGitCommand is gitCommand authenticated to github.com with token. The
@@ -1703,16 +1701,20 @@ func gitCommand(ctx context.Context, cwd string, args ...string) *exec.Cmd {
 // neither argv, config nor the environment. Call release once cmd has run.
 func authedGitCommand(ctx context.Context, cwd, token string, args ...string) (cmd *exec.Cmd, release func(), err error) {
 	if token == "" {
-		return gitCommand(ctx, cwd, args...), func() {}, nil
+		cmd, err := gitCommand(ctx, cwd, args...)
+		return cmd, func() {}, err
 	}
 	if strings.ContainsAny(token, "\r\n\x00") {
 		return nil, nil, errors.New("invalid GitHub token")
+	}
+	cmd, err = gitCommand(ctx, cwd, append([]string{"-c", "protocol.file.allow=never", "-c", gitCredentialHelper}, args...)...)
+	if err != nil {
+		return nil, nil, err
 	}
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return nil, nil, err
 	}
-	cmd = gitCommand(ctx, cwd, append([]string{"-c", "protocol.file.allow=never", "-c", gitCredentialHelper}, args...)...)
 	cmd.ExtraFiles = []*os.File{reader}
 	go func() {
 		defer writer.Close()
@@ -1744,7 +1746,11 @@ func redactToken(s, token string) string {
 }
 
 func runGit(ctx context.Context, cwd string, args ...string) (string, error) {
-	out, err := gitCommand(ctx, cwd, args...).CombinedOutput()
+	cmd, err := gitCommand(ctx, cwd, args...)
+	if err != nil {
+		return "", err
+	}
+	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
 
@@ -1808,8 +1814,8 @@ func (r *agentParseResult) noteUsage(ev map[string]any) {
 	}
 }
 
-func agentChildEnvironment(base []string, credentialKey, credentialValue string) []string {
-	return llm.ChildEnvironment(base, credentialKey, credentialValue)
+func agentChildEnvironment(base []string, credentialKey, credentialValue string) ([]string, func(), error) {
+	return llm.IsolatedChildEnvironment(base, credentialKey, credentialValue)
 }
 
 // diagnostic returns the best available explanation of a failed run — under

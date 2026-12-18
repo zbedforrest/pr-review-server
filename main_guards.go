@@ -12,3 +12,9 @@ func refuseImplicitDevMode(kService, devMode string, isDev bool) bool {
 func refuseOpenOrg(orgName string, isDev bool) bool {
 	return !isDev && orgName == ""
 }
+
+// warnAppKeyFile reports whether production loads the GitHub App key from a
+// file, which review agents running as the same user can read.
+func warnAppKeyFile(inlineKey, keyPath string, isDev bool) bool {
+	return !isDev && inlineKey == "" && keyPath != ""
+}

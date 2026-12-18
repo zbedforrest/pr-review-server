@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ type fakeOrgAPI struct {
 	mu           sync.Mutex
 	users        map[string]GitHubUser
 	memberStatus map[string]int
+	loginsByID   map[int64]string
 	userCalls    int
 	memberCalls  int
 	memberAuth   []string
@@ -24,7 +26,7 @@ type fakeOrgAPI struct {
 
 func newFakeOrgAPI(t *testing.T) (*fakeOrgAPI, *httptest.Server) {
 	t.Helper()
-	f := &fakeOrgAPI{users: map[string]GitHubUser{}, memberStatus: map[string]int{}}
+	f := &fakeOrgAPI{users: map[string]GitHubUser{}, memberStatus: map[string]int{}, loginsByID: map[int64]string{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -32,6 +34,16 @@ func newFakeOrgAPI(t *testing.T) (*fakeOrgAPI, *httptest.Server) {
 			f.memberCalls++
 			f.memberAuth = append(f.memberAuth, r.Header.Get("Authorization"))
 			w.WriteHeader(f.memberStatus[login])
+			return
+		}
+		if rawID, ok := strings.CutPrefix(r.URL.Path, "/user/"); ok {
+			id, _ := strconv.ParseInt(rawID, 10, 64)
+			login, found := f.loginsByID[id]
+			if !found {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(GitHubUser{ID: id, Login: login})
 			return
 		}
 		if r.URL.Path != "/user" {
@@ -182,6 +194,69 @@ func TestSession_RemovedMemberIsDropped(t *testing.T) {
 	}
 	if _, ok := mockDB.sessions["s3"]; !ok {
 		t.Error("another user's session must survive")
+	}
+}
+
+func TestSession_RenamedMemberKeepsSessionAndStoresNewLogin(t *testing.T) {
+	mockDB := newMockDatabase()
+	user := &db.User{GitHubID: 42, GitHubUsername: "alice"}
+	_ = mockDB.CreateUser(user)
+	mockDB.sessions["s1"] = &db.Session{ID: "s1", UserID: user.ID, ExpiresAt: time.Now().Add(time.Hour)}
+	api, srv := newFakeOrgAPI(t)
+	api.memberStatus["alice"] = http.StatusNotFound
+	api.memberStatus["alice-new"] = http.StatusNoContent
+	api.loginsByID[42] = "alice-new"
+	a := newMembershipTestAuth(mockDB, srv, true)
+
+	if w := serveSession(a, "s1"); w.Code != http.StatusOK {
+		t.Fatalf("expected a renamed member's session to survive, got %d", w.Code)
+	}
+	if _, ok := mockDB.sessions["s1"]; !ok {
+		t.Error("expected the session kept")
+	}
+	if mockDB.usernameUpdates != 1 || mockDB.userByID[user.ID].GitHubUsername != "alice-new" {
+		t.Errorf("expected the stored login updated once to alice-new, got %d updates and %q",
+			mockDB.usernameUpdates, mockDB.userByID[user.ID].GitHubUsername)
+	}
+}
+
+func TestSession_UnrenamedNonMemberStillLosesSession(t *testing.T) {
+	mockDB := newMockDatabase()
+	user := &db.User{GitHubID: 42, GitHubUsername: "alice"}
+	_ = mockDB.CreateUser(user)
+	mockDB.sessions["s1"] = &db.Session{ID: "s1", UserID: user.ID, ExpiresAt: time.Now().Add(time.Hour)}
+	api, srv := newFakeOrgAPI(t)
+	api.memberStatus["alice"] = http.StatusNotFound
+	api.loginsByID[42] = "Alice"
+	a := newMembershipTestAuth(mockDB, srv, true)
+
+	if w := serveSession(a, "s1"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for a non-member, got %d", w.Code)
+	}
+	if _, ok := mockDB.sessions["s1"]; ok {
+		t.Error("expected the session deleted")
+	}
+	if mockDB.usernameUpdates != 0 {
+		t.Errorf("expected no login update, got %d", mockDB.usernameUpdates)
+	}
+}
+
+func TestSession_RenamedLoginThatLeftLosesSession(t *testing.T) {
+	mockDB := newMockDatabase()
+	user := &db.User{GitHubID: 42, GitHubUsername: "alice"}
+	_ = mockDB.CreateUser(user)
+	mockDB.sessions["s1"] = &db.Session{ID: "s1", UserID: user.ID, ExpiresAt: time.Now().Add(time.Hour)}
+	api, srv := newFakeOrgAPI(t)
+	api.memberStatus["alice"] = http.StatusNotFound
+	api.memberStatus["alice-new"] = http.StatusNotFound
+	api.loginsByID[42] = "alice-new"
+	a := newMembershipTestAuth(mockDB, srv, true)
+
+	if w := serveSession(a, "s1"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when the current login is not a member, got %d", w.Code)
+	}
+	if _, ok := mockDB.sessions["s1"]; ok {
+		t.Error("expected the session deleted")
 	}
 }
 

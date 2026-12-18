@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"pr-review-server/db"
@@ -65,6 +66,24 @@ func (s *Server) userReviewsToday(userID int, now time.Time, limit int) (int, er
 	return n, nil
 }
 
+// admitUnderUserCap rechecks the user's daily cap and runs admit while holding
+// that user's admission lock, so parallel requests cannot all pass one count
+// before any of their runs exists. admit must create the run row before it
+// returns.
+func (s *Server) admitUnderUserCap(user *db.User, admit func() error) (*reviewAdmissionDenial, error) {
+	if user == nil {
+		return nil, admit()
+	}
+	lock, _ := s.userAdmissionLocks.LoadOrStore(user.ID, &sync.Mutex{})
+	mu := lock.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
+	if denial := s.checkUserReviewCap(user); denial != nil {
+		return denial, nil
+	}
+	return nil, admit()
+}
+
 // admitLegacyReview applies the target and per-user limits for the legacy
 // review endpoints, writing the refusal as plain text.
 func (s *Server) admitLegacyReview(w http.ResponseWriter, endpoint string, user *db.User, owner, repo string) bool {
@@ -75,9 +94,13 @@ func (s *Server) admitLegacyReview(w http.ResponseWriter, endpoint string, user 
 	if denial == nil {
 		return true
 	}
+	writeLegacyDenial(w, endpoint, owner, repo, denial)
+	return false
+}
+
+func writeLegacyDenial(w http.ResponseWriter, endpoint, owner, repo string, denial *reviewAdmissionDenial) {
 	log.Printf("[API] %s: refused %s/%s: %s", endpoint, owner, repo, denial.code)
 	http.Error(w, denial.message, denial.status)
-	return false
 }
 
 func userIDOf(user *db.User) *int {

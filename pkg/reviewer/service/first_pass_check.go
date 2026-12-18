@@ -584,8 +584,12 @@ func RunFirstPassCheck(ctx context.Context, cfg AgentConfig, spawner Spawner, in
 	log.Printf("%s spawning %s (model=%s, effort=%s, claims=%d, prompt_chars=%d)", logPrefix, runtime.command, runtime.model, runtime.effort, len(in.Claims), len(prompt))
 
 	args := runtime.argsWithToolsSystemAndSchema(prompt, firstPassCheckTools, FirstPassCheckSystemPrompt, "")
-	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, args, workDir,
-		agentChildEnvironment(os.Environ(), credentialKey, credentialValue))
+	childEnv, cleanupEnv, err := agentChildEnvironment(os.Environ(), credentialKey, credentialValue)
+	if err != nil {
+		return nil, fmt.Errorf("first-pass check: %w", err)
+	}
+	defer cleanupEnv()
+	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, args, workDir, childEnv)
 	if err != nil {
 		return nil, fmt.Errorf("first-pass check: spawn %s: %w", runtime.command, err)
 	}

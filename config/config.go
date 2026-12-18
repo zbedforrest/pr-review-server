@@ -3,6 +3,7 @@ package config
 import (
 	"log"
 	"math"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -66,6 +67,7 @@ type Config struct {
 	ReviewsDir      string // Deprecated: use GCSBucket instead
 	GCSBucket       string
 	ServerPort      string
+	BindAddress     string // empty: 127.0.0.1 in dev mode, every interface otherwise
 	ReviewerEnabled bool
 	GeminiAPIKey    string
 
@@ -347,6 +349,16 @@ func (c *Config) ReviewTargetAllowed(owner, repo string) bool {
 	return false
 }
 
+// ListenAddr is the HTTP listen address. Dev mode treats every request as an
+// admin, so it stays on loopback unless BIND_ADDRESS says otherwise.
+func (c *Config) ListenAddr() string {
+	host := c.BindAddress
+	if host == "" && c.IsDevMode() {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, c.ServerPort)
+}
+
 func (c *Config) IsDevMode() bool {
 	// Explicit dev mode flag
 	if os.Getenv("DEV_MODE") == "true" {
@@ -509,6 +521,7 @@ func Load() *Config {
 		ReviewsDir:      getEnvOrDefault("REVIEWS_DIR", "./reviews"), // Deprecated
 		GCSBucket:       os.Getenv("GCS_BUCKET"),                     // Required for cloud storage
 		ServerPort:      getEnvOrDefault("SERVER_PORT", "8080"),
+		BindAddress:     strings.TrimSpace(os.Getenv("BIND_ADDRESS")),
 		ReviewerEnabled: false, // Will be set to true in main.go if API key is available
 		GeminiAPIKey:    os.Getenv("GEMINI_API_KEY"),
 
@@ -579,7 +592,7 @@ func Load() *Config {
 		MentionPublishDrafts:        strings.EqualFold(strings.TrimSpace(os.Getenv("MENTION_PUBLISH_DRAFTS")), "true"),
 		MentionDailyCap:             getNonNegativeEnvIntOrDefault("MENTION_DAILY_CAP", 6),
 		ReviewExtraTargets:          getEnvListOrDefault("REVIEW_EXTRA_TARGETS", nil, normalizeLogin),
-		UserReviewDailyCap:          getNonNegativeEnvIntOrDefault("USER_REVIEW_DAILY_CAP", 60),
+		UserReviewDailyCap:          userReviewDailyCap(getNonNegativeEnvIntOrDefault("USER_REVIEW_DAILY_CAP", 60)),
 		DisableSettleFooter:         strings.EqualFold(strings.TrimSpace(os.Getenv("PUBLISH_SETTLE_FOOTER")), "false"),
 		HealthJobToken:              os.Getenv("HEALTH_JOB_TOKEN"),
 		FeedbackDigest:              strings.EqualFold(strings.TrimSpace(os.Getenv("FEEDBACK_DIGEST")), "true"),
@@ -648,6 +661,18 @@ func onOffSwitch(name, raw string) bool {
 		log.Printf("[CONFIG] %s=%q is not off or on; it is off", name, raw)
 	}
 	return false
+}
+
+// MaxUserReviewDailyCap is the most runs the admission count can read, the
+// database's review run list limit.
+const MaxUserReviewDailyCap = 500
+
+func userReviewDailyCap(n int) int {
+	if n > MaxUserReviewDailyCap {
+		log.Printf("[CONFIG] USER_REVIEW_DAILY_CAP=%d is above %d, using %d", n, MaxUserReviewDailyCap, MaxUserReviewDailyCap)
+		return MaxUserReviewDailyCap
+	}
+	return n
 }
 
 func reviewSpansEnabled(raw string) bool {

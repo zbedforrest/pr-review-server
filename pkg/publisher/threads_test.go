@@ -20,6 +20,7 @@ type fakeThreadGitHub struct {
 	outdated   map[int64]bool
 	resolved   map[string]bool
 	byUser     map[string]bool
+	resolvedBy map[string]string
 	resolves   []string
 	unresolves []string
 	listings   int
@@ -28,7 +29,7 @@ type fakeThreadGitHub struct {
 }
 
 func newFakeThreadGitHub() *fakeThreadGitHub {
-	return &fakeThreadGitHub{fakeGitHub: newFakeGitHub(), outdated: map[int64]bool{}, resolved: map[string]bool{}, byUser: map[string]bool{}}
+	return &fakeThreadGitHub{fakeGitHub: newFakeGitHub(), outdated: map[int64]bool{}, resolved: map[string]bool{}, byUser: map[string]bool{}, resolvedBy: map[string]string{}}
 }
 
 func threadNode(commentID int64) string { return fmt.Sprintf("T%d", commentID) }
@@ -37,6 +38,11 @@ func threadNode(commentID int64) string { return fmt.Sprintf("T%d", commentID) }
 func (g *fakeThreadGitHub) resolveAsUser(nodeID string) {
 	g.resolved[nodeID] = true
 	g.byUser[nodeID] = true
+}
+
+func (g *fakeThreadGitHub) resolveAs(nodeID, login string) {
+	g.resolveAsUser(nodeID)
+	g.resolvedBy[nodeID] = login
 }
 
 func sorted(ids []string) string {
@@ -53,7 +59,7 @@ func (g *fakeThreadGitHub) ListReviewThreads(context.Context, string, string, in
 	out := append([]ReviewThread(nil), g.extra...)
 	for _, rv := range g.reviews {
 		for _, id := range rv.ids {
-			out = append(out, ReviewThread{NodeID: threadNode(id), RootCommentID: id, Resolved: g.resolved[threadNode(id)], ResolvedByUser: g.resolved[threadNode(id)] && g.byUser[threadNode(id)], Outdated: g.outdated[id]})
+			out = append(out, ReviewThread{NodeID: threadNode(id), RootCommentID: id, Resolved: g.resolved[threadNode(id)], ResolvedByUser: g.resolved[threadNode(id)] && g.byUser[threadNode(id)], ResolvedBy: g.resolvedBy[threadNode(id)], Outdated: g.outdated[id]})
 		}
 	}
 	return out, nil

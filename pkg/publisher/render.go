@@ -997,7 +997,7 @@ func renderInline(f payload.Finding, sourceTag string, agentLinkBase string, bad
 	if d := displayOf(f); d != nil && !legacy {
 		return renderDisplayInline(f, *d, sourceTag, agentLinkBase, badgeBase, settleFooter)
 	}
-	comment := EscapeProseHTML(commentText(f))
+	comment := commentText(f)
 	c := f.FindingContract
 	hasContract := c != nil && f.FindingContractStatus == "valid"
 	compact := hasContract && strings.TrimSpace(c.CurrentImpact) != ""
@@ -1020,7 +1020,7 @@ func renderInline(f payload.Finding, sourceTag string, agentLinkBase string, bad
 		}
 	}
 	if fence := suggestionFenceRe.FindString(comment); fence != "" {
-		b.WriteString("\n" + fence + "\n")
+		b.WriteString("\n" + escapeProseBlock(fence) + "\n")
 	}
 
 	reasoning := StripFindingIDAsides(strings.TrimSpace(markLiftedSuggestion(comment)))
@@ -1034,7 +1034,7 @@ func renderInline(f payload.Finding, sourceTag string, agentLinkBase string, bad
 			rest = reasoningAfterTitle(comment)
 		}
 		if rest != "" {
-			b.WriteString("\n" + rest + "\n")
+			b.WriteString("\n" + escapeProseBlock(rest) + "\n")
 		}
 		reasoning = ""
 	} else if !legacy && titleFromComment(f) && titleIsWholeFirstSentence(f, titleLimit(headlineMaxRunes, legacyHeadlineMaxRunes, legacyClamp)) {
@@ -1043,7 +1043,7 @@ func renderInline(f payload.Finding, sourceTag string, agentLinkBase string, bad
 
 	var details strings.Builder
 	if reasoning != "" {
-		details.WriteString(reasoning + "\n")
+		details.WriteString(escapeProseBlock(reasoning) + "\n")
 	}
 	if hasContract {
 		details.WriteString(howToVerify(c))

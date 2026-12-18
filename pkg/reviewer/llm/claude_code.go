@@ -130,7 +130,12 @@ func (c *ClaudeCodeClient) GetReviewDetailed(parentCtx context.Context, prompt s
 	cmd.Dir = workDir
 	cmd.Env = c.environment
 	if cmd.Env == nil {
-		cmd.Env = ChildEnvironment(os.Environ(), "ANTHROPIC_API_KEY", "")
+		env, cleanup, err := IsolatedChildEnvironment(os.Environ(), "ANTHROPIC_API_KEY", "")
+		if err != nil {
+			return ReviewCall{}, err
+		}
+		defer cleanup()
+		cmd.Env = env
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

@@ -66,6 +66,9 @@ func start(cfg *config.Config) {
 		if cfg.GitHubAppPrivateKey == "" && cfg.GitHubAppPrivateKeyPath == "" {
 			log.Fatal("GITHUB_APP_PRIVATE_KEY or GITHUB_APP_PRIVATE_KEY_PATH environment variable is required for production mode")
 		}
+		if warnAppKeyFile(cfg.GitHubAppPrivateKey, cfg.GitHubAppPrivateKeyPath, cfg.IsDevMode()) {
+			log.Printf("WARNING: the GitHub App private key is loaded from GITHUB_APP_PRIVATE_KEY_PATH (%s). That file stays readable by review agents for the life of the process. Set GITHUB_APP_PRIVATE_KEY from the secret instead, and remove the path variable and its volume mount.", cfg.GitHubAppPrivateKeyPath)
+		}
 		if cfg.GitHubAppClientID == "" {
 			log.Fatal("GITHUB_APP_CLIENT_ID environment variable is required for production mode")
 		}

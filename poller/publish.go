@@ -303,7 +303,7 @@ func listReviewThreads(ctx context.Context, c *github.Client, owner, repo string
 	}
 	out := make([]publisher.ReviewThread, len(infos))
 	for i, t := range infos {
-		out[i] = publisher.ReviewThread{NodeID: t.NodeID, RootCommentID: t.RootCommentID, Resolved: t.Resolved, Outdated: t.Outdated, ResolvedByUser: t.ResolvedByUser}
+		out[i] = publisher.ReviewThread{NodeID: t.NodeID, RootCommentID: t.RootCommentID, Resolved: t.Resolved, Outdated: t.Outdated, ResolvedByUser: t.ResolvedByUser, ResolvedBy: t.ResolvedBy}
 	}
 	return out, nil
 }

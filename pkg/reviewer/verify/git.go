@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"pr-review-server/pkg/reviewer/gitsafe"
 )
 
 // ErrNotFound means the path does not exist at the requested revision.
@@ -31,11 +33,13 @@ type Git interface {
 type RepoGit struct{ Dir string }
 
 func (g RepoGit) run(ctx context.Context, args ...string) (string, int, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.quotePath=false"}, args...)...)
-	cmd.Dir = g.Dir
+	cmd, err := gitsafe.Command(ctx, g.Dir, append([]string{"-c", "core.quotePath=false"}, args...)...)
+	if err != nil {
+		return "", 0, err
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	code := 0
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
