@@ -199,6 +199,7 @@ type ReviewResult struct {
 	ProfileDeviations []string
 	// ReportStages is the per-stage account the report's generation block shows.
 	ReportStages []html.StageRecord
+	SpansURL     string
 	// Importance counts (computed from Comments)
 	CriticalCount int
 	MediumCount   int

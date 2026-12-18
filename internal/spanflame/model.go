@@ -1,4 +1,4 @@
-package main
+package spanflame
 
 import "pr-review-server/pkg/reviewer/payload"
 

@@ -1,7 +1,8 @@
-package main
+package spanflame
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -14,6 +15,8 @@ import (
 
 	"pr-review-server/pkg/reviewer/payload"
 )
+
+var ErrNoSpans = errors.New("sidecar has no spans")
 
 const laneEps = 1e-9
 
@@ -84,10 +87,48 @@ func (a aggExitCode) ptr() *int {
 }
 
 func BuildReport(groups []GroupInput, values []ValueEntry, title string) (Report, error) {
-	return buildReport(groups, values, title, os.Stderr)
+	return BuildReportWithWarnings(groups, values, title, os.Stderr)
 }
 
-func buildReport(groups []GroupInput, values []ValueEntry, title string, warn io.Writer) (Report, error) {
+func BuildReportFromSidecar(body []byte, name, title string) (Report, error) {
+	var doc SidecarFile
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return Report{}, fmt.Errorf("parse sidecar: %w", err)
+	}
+	if len(doc.Spans) == 0 {
+		return Report{}, ErrNoSpans
+	}
+	label := singleSidecarLabel(doc, name)
+	gr := buildGroupReport(label, []loadedSidecar{{Path: name, Doc: doc}}, nil, false)
+	if title == "" {
+		title = fmt.Sprintf("Span Flamegraph: %s", label)
+	}
+	return Report{
+		Title:  title,
+		Groups: []GroupReport{gr},
+	}, nil
+}
+
+func singleSidecarLabel(doc SidecarFile, name string) string {
+	if doc.Owner != "" && doc.Repo != "" && doc.PRNumber > 0 {
+		shortSHA := doc.CommitSHA
+		if len(shortSHA) > 7 {
+			shortSHA = shortSHA[:7]
+		}
+		if shortSHA != "" {
+			return fmt.Sprintf("%s/%s#%d (%s)", doc.Owner, doc.Repo, doc.PRNumber, shortSHA)
+		}
+		return fmt.Sprintf("%s/%s#%d", doc.Owner, doc.Repo, doc.PRNumber)
+	}
+	if name != "" {
+		if stem, ok := singlePathStem([]string{name}); ok {
+			return stem
+		}
+	}
+	return "review"
+}
+
+func BuildReportWithWarnings(groups []GroupInput, values []ValueEntry, title string, warn io.Writer) (Report, error) {
 	if len(groups) == 0 {
 		return Report{}, fmt.Errorf("at least one input file or directory is required")
 	}
@@ -584,7 +625,7 @@ func buildGroupReport(label string, sidecars []loadedSidecar, sidecarVals []map[
 		sumLost += tree.TotalLost
 	}
 
-	agg := buildAggregateTree(reviews, hasValues)
+	agg := BuildAggregateTree(reviews, hasValues)
 	hl := makeHeadline(len(reviews), sumSec, sumDol, sumIn, sumOut, sumReas, sumFound, sumPosted, sumLost, hasValues)
 
 	return GroupReport{
@@ -597,16 +638,26 @@ func buildGroupReport(label string, sidecars []loadedSidecar, sidecarVals []map[
 }
 
 func reviewDisplayName(sc loadedSidecar) string {
-	base := filepath.Base(sc.Path)
+	var base string
+	if sc.Path != "" {
+		base = filepath.Base(sc.Path)
+	}
 	if sc.Doc.Owner != "" && sc.Doc.Repo != "" && sc.Doc.PRNumber > 0 {
 		shortSHA := sc.Doc.CommitSHA
 		if len(shortSHA) > 7 {
 			shortSHA = shortSHA[:7]
 		}
+		prefix := fmt.Sprintf("%s/%s#%d", sc.Doc.Owner, sc.Doc.Repo, sc.Doc.PRNumber)
 		if shortSHA != "" {
-			return fmt.Sprintf("%s/%s#%d (%s) - %s", sc.Doc.Owner, sc.Doc.Repo, sc.Doc.PRNumber, shortSHA, base)
+			prefix = fmt.Sprintf("%s (%s)", prefix, shortSHA)
 		}
-		return fmt.Sprintf("%s/%s#%d - %s", sc.Doc.Owner, sc.Doc.Repo, sc.Doc.PRNumber, base)
+		if base != "" {
+			return fmt.Sprintf("%s - %s", prefix, base)
+		}
+		return prefix
+	}
+	if base == "" {
+		return "review"
 	}
 	return base
 }
@@ -636,6 +687,10 @@ func makeHeadline(n int, sumSec, sumDol, sumIn, sumOut, sumReas, sumFound, sumPo
 		}
 	}
 	return hl
+}
+
+func BuildReviewTree(rawSpans []payload.Span) *TreeView {
+	return buildReviewTree(rawSpans, nil, false)
 }
 
 func buildReviewTree(rawSpans []payload.Span, spanVals map[string]valTotals, hasValues bool) *TreeView {
@@ -886,7 +941,7 @@ func assignKeyAndLabel(sp payload.Span, parentKey string, depth int, siblingCoun
 	}
 }
 
-func buildAggregateTree(reviews []ReviewView, hasValues bool) *TreeView {
+func BuildAggregateTree(reviews []ReviewView, hasValues bool) *TreeView {
 	type aggBucket struct {
 		key             string
 		parentKey       string
@@ -1324,7 +1379,7 @@ func rowBlockFree(occupied [][]timeInterval, row, height int, start, end float64
 			continue
 		}
 		for _, iv := range occupied[r] {
-			if intervalsOverlap(iv.start, iv.end, start, end) {
+			if IntervalsOverlap(iv.start, iv.end, start, end) {
 				return false
 			}
 		}
@@ -1332,7 +1387,7 @@ func rowBlockFree(occupied [][]timeInterval, row, height int, start, end float64
 	return true
 }
 
-func intervalsOverlap(a1, a2, b1, b2 float64) bool {
+func IntervalsOverlap(a1, a2, b1, b2 float64) bool {
 	aPos := a2 > a1+laneEps
 	bPos := b2 > b1+laneEps
 	switch {
