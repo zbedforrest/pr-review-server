@@ -753,8 +753,77 @@ func TestRunGitIgnoresRepositoryHooksAndServerSecrets(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("a repository hook ran under server-run git")
 	}
-	if env := gitCommand(context.Background(), dir, "status").Env; strings.Contains(strings.Join(env, "\n"), "DATABASE_URL") {
+	cmd, err := gitCommand(context.Background(), dir, "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(cmd.Env, "\n"), "DATABASE_URL") {
 		t.Fatal("server secrets passed to git")
+	}
+}
+
+func TestServerGitIgnoresPlantedDriversAndServerSecrets(t *testing.T) {
+	t.Setenv("PROBE_SECRET", "probe-value")
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-q", "-b", "main", ".")
+	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "add", "f.txt")
+	gitIn(t, dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "one")
+	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-am", "two")
+
+	plant := func() string {
+		marker := filepath.Join(t.TempDir(), "ran")
+		run := "sh -c 'env >> " + marker + "; cat \"$@\"' x"
+		gitIn(t, dir, "config", "diff.planted.textconv", run)
+		gitIn(t, dir, "config", "filter.planted.smudge", run)
+		gitIn(t, dir, "config", "filter.planted.clean", run)
+		if err := os.WriteFile(filepath.Join(dir, ".git", "info", "attributes"), []byte("* diff=planted filter=planted\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return marker
+	}
+	worktree := filepath.Join(t.TempDir(), "wt")
+	forms := []struct {
+		name string
+		run  func() error
+	}{
+		{"diff", func() error { _, err := gitOutput(context.Background(), dir, "diff", "HEAD~1...HEAD"); return err }},
+		{"worktree add", func() error {
+			out, err := runGit(context.Background(), dir, "worktree", "add", "--detach", worktree, "HEAD")
+			if err != nil {
+				return fmt.Errorf("%w (%s)", err, out)
+			}
+			return nil
+		}},
+		{"cat-file", func() error {
+			if !trackedInWorktree(dir, "f.txt") {
+				return errors.New("f.txt not tracked")
+			}
+			return nil
+		}},
+	}
+	for _, form := range forms {
+		t.Run(form.name, func(t *testing.T) {
+			marker := plant()
+			if err := form.run(); err != nil {
+				t.Fatal(err)
+			}
+			if env, err := os.ReadFile(marker); err == nil {
+				t.Fatalf("a planted driver ran (probe visible: %t)", strings.Contains(string(env), "PROBE_SECRET"))
+			}
+		})
+	}
+	cmd, err := gitCommand(context.Background(), dir, "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(cmd.Env, "\n"), "PROBE_SECRET") {
+		t.Fatal("probe secret passed to git")
 	}
 }
 

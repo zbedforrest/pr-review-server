@@ -1,9 +1,9 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -313,7 +313,8 @@ func trackedInWorktree(worktreeDir, path string) bool {
 		_, statErr := os.Lstat(filepath.Join(worktreeDir, path))
 		return statErr == nil
 	}
-	return exec.Command("git", "-C", worktreeDir, "cat-file", "-e", "HEAD:"+path).Run() == nil
+	cmd, err := gitCommand(context.Background(), worktreeDir, "cat-file", "-e", "HEAD:"+path)
+	return err == nil && cmd.Run() == nil
 }
 
 // resolvedEvidenceOnly copies a disposition keeping only the evidence that

@@ -45,3 +45,25 @@ func TestRefuseOpenOrg(t *testing.T) {
 		})
 	}
 }
+
+func TestWarnAppKeyFile(t *testing.T) {
+	tests := []struct {
+		name      string
+		inlineKey string
+		keyPath   string
+		isDev     bool
+		want      bool
+	}{
+		{name: "production key from a file", keyPath: "/secrets/key", want: true},
+		{name: "production key from the environment", inlineKey: "pem", keyPath: "/secrets/key", want: false},
+		{name: "production key only from the environment", inlineKey: "pem", want: false},
+		{name: "dev mode key from a file", keyPath: "/secrets/key", isDev: true, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := warnAppKeyFile(tt.inlineKey, tt.keyPath, tt.isDev); got != tt.want {
+				t.Errorf("warnAppKeyFile(%q, %q, %v) = %v, want %v", tt.inlineKey, tt.keyPath, tt.isDev, got, tt.want)
+			}
+		})
+	}
+}

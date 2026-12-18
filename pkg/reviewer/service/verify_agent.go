@@ -114,8 +114,12 @@ func RunAgentVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 		credentialKey, credentialValue = "OPENROUTER_API_KEY", cfg.OpenRouterAPIKey
 	}
 	log.Printf("%s spawning %s (model=%s, effort=%s, findings=%d, prompt_chars=%d)", logPrefix, runtime.command, runtime.model, runtime.effort, len(in.Findings), len(prompt))
-	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithTools(prompt, verifyAgentTools), headDir,
-		agentChildEnvironment(os.Environ(), credentialKey, credentialValue))
+	childEnv, cleanupEnv, err := agentChildEnvironment(os.Environ(), credentialKey, credentialValue)
+	if err != nil {
+		return nil, fmt.Errorf("verify agent: child environment: %w", err)
+	}
+	defer cleanupEnv()
+	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithTools(prompt, verifyAgentTools), headDir, childEnv)
 	if err != nil {
 		return nil, fmt.Errorf("verify agent: spawn %s: %w", runtime.command, err)
 	}
