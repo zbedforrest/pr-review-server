@@ -1805,7 +1805,9 @@ func asRecorded(reply AuthorReply, row db.PublishedReply) AuthorReply {
 // concession to pushback, or a withdrawal, dismisses the row for the PR's
 // life under any wording. A posted hold marks the row contested: the thread
 // stays open for humans and the finding is not raised again under another
-// wording. Under the legacy policy every concession dismisses.
+// wording. Under the legacy policy every concession dismisses. A CRITICAL
+// row is never dismissed this way: it stays open with its thread, and the
+// summary marks it disputed.
 func (r ReplyReactor) adopt(ctx context.Context, t db.PublishedReplyTarget, author string, reply AuthorReply, posted ThreadComment, outcome *ReplyOutcome, rep *ReplyReport) error {
 	if err := r.Ledger.MarkPublishedReplyPosted(t.RepoOwner, t.RepoName, t.PRNumber, reply.CommentID, posted.ID, posted.CreatedAt); err != nil {
 		return err
@@ -1813,8 +1815,18 @@ func (r ReplyReactor) adopt(ctx context.Context, t db.PublishedReplyTarget, auth
 	outcome.Posted = true
 	switch outcome.Decision {
 	case DecisionConcede, DecisionWithdraw:
+		fixClaim := outcome.Decision == DecisionConcede && reply.Class == ReplyResolution && !r.Legacy
+		if !fixClaim {
+			rows, err := r.findingRows(t)
+			if err != nil {
+				return err
+			}
+			if criticalRow(rows[reply.Fingerprint]) {
+				return nil
+			}
+		}
 		var err error
-		if outcome.Decision == DecisionConcede && reply.Class == ReplyResolution && !r.Legacy {
+		if fixClaim {
 			stood := r.rowDismissed(t, reply.Fingerprint)
 			err = r.Ledger.MarkPublishedFindingFixed(t.RepoOwner, t.RepoName, t.PRNumber, reply.Fingerprint)
 			// A fix after a stand on the same thread leaves the stand behind.

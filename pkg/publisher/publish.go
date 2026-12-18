@@ -771,7 +771,8 @@ func fixedInRound(rows []db.PublishedFinding, round int) []db.PublishedFinding {
 }
 
 // authorDisputed is the fingerprints of CRITICAL findings the author ruled
-// on in a reply. The marker is cosmetic, so a read error only drops it.
+// on in a reply, or the reply model conceded or withdrew. The marker is
+// cosmetic, so a read error only drops it.
 func (p *Publisher) authorDisputed(r Round) map[string]bool {
 	lister, ok := p.Ledger.(ReplyLister)
 	if !ok {
@@ -782,9 +783,15 @@ func (p *Publisher) authorDisputed(r Round) map[string]bool {
 		log.Printf("[PUBLISH] WARN: %s/%s#%d: list author replies: %v", r.Owner, r.Repo, r.Number, err)
 		return nil
 	}
+	critical := map[string]bool{}
+	for _, row := range r.Previous {
+		if isFindingRow(&row) && criticalRow(row) {
+			critical[row.Fingerprint] = true
+		}
+	}
 	var out map[string]bool
 	for _, reply := range replies {
-		if reply.Outcome != OutcomeDisputedVerdict {
+		if reply.Outcome != OutcomeDisputedVerdict && !(critical[reply.Fingerprint] && concededPushback(reply)) {
 			continue
 		}
 		if out == nil {
@@ -793,4 +800,10 @@ func (p *Publisher) authorDisputed(r Round) map[string]bool {
 		out[reply.Fingerprint] = true
 	}
 	return out
+}
+
+// concededPushback reports whether a posted reply conceded or withdrew a
+// finding other than by accepting a fix claim.
+func concededPushback(reply db.PublishedReply) bool {
+	return reply.Outcome == "posted" && (reply.Decision == DecisionConcede || reply.Decision == DecisionWithdraw) && reply.Class != string(ReplyResolution)
 }
