@@ -112,6 +112,7 @@ type Span struct {
 	OutputTokens          int64     `json:"gen_ai.usage.output_tokens,omitempty"`
 	ReasoningOutputTokens int64     `json:"gen_ai.usage.reasoning.output_tokens,omitempty"`
 	CostUSD               float64   `json:"cost_usd,omitempty"`
+	AssistantTurns        int       `json:"assistant_turns,omitempty"`
 	ToolCalls             int       `json:"tool_calls,omitempty"`
 	GenerationIDs         []string  `json:"generation_ids,omitempty"`
 }

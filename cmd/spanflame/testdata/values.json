@@ -1,0 +1,15 @@
+[
+  {"sidecar": "run-base-1", "span_id": "first_pass:i1:a1", "found": 2, "posted": 1, "lost": 0},
+  {"sidecar": "run-base-1", "span_id": "first_pass:i2:a1", "found": 1, "posted": 1, "lost": 0},
+  {"sidecar": "run-base-1", "span_id": "agent:i1:a1", "found": 3, "posted": 2, "lost": 0},
+  {"sidecar": "run-base-1", "span_id": "quality_gate:i1:a1", "found": 0, "posted": 0, "lost": 2},
+  {"sidecar": "run-base-2", "span_id": "first_pass:i1:a1", "found": 1, "posted": 1, "lost": 0},
+  {"sidecar": "run-base-2", "span_id": "agent:i1:a1", "found": 3, "posted": 2, "lost": 0},
+  {"sidecar": "run-base-2", "span_id": "quality_gate:i1:a1", "found": 0, "posted": 0, "lost": 1},
+  {"sidecar": "run-cand-1", "span_id": "first_pass:i1:a1", "found": 2, "posted": 2, "lost": 0},
+  {"sidecar": "run-cand-1", "span_id": "agent:i1:a1", "found": 3, "posted": 2, "lost": 0},
+  {"sidecar": "run-cand-1", "span_id": "verify:i1:a1", "found": 0, "posted": 0, "lost": 1},
+  {"sidecar": "run-cand-2", "span_id": "first_pass:i1:a1", "found": 2, "posted": 1, "lost": 0},
+  {"sidecar": "run-cand-2", "span_id": "agent:i1:a1", "found": 3, "posted": 3, "lost": 0},
+  {"sidecar": "run-cand-2", "span_id": "quality_gate:i1:a1", "found": 0, "posted": 0, "lost": 1}
+]

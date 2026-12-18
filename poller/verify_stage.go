@@ -280,7 +280,16 @@ func (p *Poller) runVerify(ctx context.Context, t verifyTarget, in verify.Input,
 		rep.Status, rep.Skip = "skipped", "agent_off"
 		return nil
 	}
+	buildStart := time.Now().UTC()
 	pkt, err := verify.Build(ctx, newVerifyGit(service.AgentCacheDir(t.CloneRoot, t.Owner, t.Repo)), in, verify.DefaultLimits)
+	if rep.Sync {
+		p.recordStageSpan(t.Exec, payload.Span{
+			Stage:  "verify_packet_build",
+			Start:  buildStart,
+			End:    time.Now().UTC(),
+			Status: stageSpanStatus(ctx, err),
+		})
+	}
 	if err != nil {
 		rep.Status, rep.Error = "failed", err.Error()
 		return nil

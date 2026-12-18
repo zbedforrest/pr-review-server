@@ -1,0 +1,96 @@
+{
+  "seconds_rows": 8,
+  "max_depth": 3,
+  "nodes": [
+    {
+      "id": "run",
+      "label": "review_run",
+      "depth": 0,
+      "lane": 0,
+      "seconds_row": 0,
+      "subtree_rows": 8,
+      "start_sec": 0,
+      "end_sec": 14
+    },
+    {
+      "id": "agent:i1:a1",
+      "label": "agent #1",
+      "depth": 1,
+      "lane": 0,
+      "seconds_row": 1,
+      "subtree_rows": 4,
+      "start_sec": 0,
+      "end_sec": 10
+    },
+    {
+      "id": "agent:i1:a1/turn-1",
+      "label": "turn 1",
+      "depth": 2,
+      "lane": 0,
+      "seconds_row": 2,
+      "subtree_rows": 3,
+      "start_sec": 0,
+      "end_sec": 6
+    },
+    {
+      "id": "agent:i1:a1/tool-1",
+      "label": "Read",
+      "depth": 3,
+      "lane": 0,
+      "seconds_row": 3,
+      "subtree_rows": 1,
+      "start_sec": 2,
+      "end_sec": 5
+    },
+    {
+      "id": "agent:i1:a1/tool-2",
+      "label": "Grep",
+      "depth": 3,
+      "lane": 1,
+      "seconds_row": 4,
+      "subtree_rows": 1,
+      "start_sec": 3,
+      "end_sec": 6
+    },
+    {
+      "id": "agent:i2:a1",
+      "label": "agent #2",
+      "depth": 1,
+      "lane": 1,
+      "seconds_row": 5,
+      "subtree_rows": 3,
+      "start_sec": 1,
+      "end_sec": 9
+    },
+    {
+      "id": "agent:i2:a1/turn-1",
+      "label": "turn 1",
+      "depth": 2,
+      "lane": 0,
+      "seconds_row": 6,
+      "subtree_rows": 2,
+      "start_sec": 1,
+      "end_sec": 9
+    },
+    {
+      "id": "agent:i2:a1/tool-1",
+      "label": "Bash",
+      "depth": 3,
+      "lane": 0,
+      "seconds_row": 7,
+      "subtree_rows": 1,
+      "start_sec": 4,
+      "end_sec": 8
+    },
+    {
+      "id": "ensemble_merge:i1:a1",
+      "label": "ensemble_merge",
+      "depth": 1,
+      "lane": 0,
+      "seconds_row": 1,
+      "subtree_rows": 1,
+      "start_sec": 10,
+      "end_sec": 14
+    }
+  ]
+}

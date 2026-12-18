@@ -206,8 +206,14 @@ type AgentReview struct {
 	CitedFileContents map[string]string
 	// GatesStartedAt/GatesDurationMS time the mechanical-gates run inside the
 	// agent stage; GatesStartedAt is zero when gates were skipped (no diff).
-	GatesStartedAt  time.Time
-	GatesDurationMS int64
+	GatesStartedAt   time.Time
+	GatesDurationMS  int64
+	CloneStartedAt   time.Time
+	CloneDurationMS  int64
+	DiffStartedAt    time.Time
+	DiffDurationMS   int64
+	PromptStartedAt  time.Time
+	PromptDurationMS int64
 	// ServingModelVerified is true only when the agent stream explicitly
 	// reported the model that served the request. Codex/OpenRouter currently
 	// pins the requested model but does not expose the routed model in JSONL.
@@ -299,6 +305,11 @@ func RunAgentReview(
 	// context instead: under the prep budget, a clone that cannot finish in
 	// time would be deleted and retried from scratch on every review.
 	prepStart := time.Now()
+	var cloneStartedAt time.Time
+	var cloneDurationMS int64
+	if agentCfg.SharedCheckout == "" {
+		cloneStartedAt = prepStart.UTC()
+	}
 	if agentCfg.SharedCheckout != "" {
 		cloneDir = agentCfg.SharedCheckout
 	} else if agentCfg.BasePin != nil {
@@ -346,13 +357,18 @@ func RunAgentReview(
 			log.Printf("%s WARN: worktree cleanup failed: %v", logPrefix, cerr)
 		}
 	}()
+	if !cloneStartedAt.IsZero() {
+		cloneDurationMS = time.Since(cloneStartedAt).Milliseconds()
+	}
 	log.Printf("%s clone ok (%s) at %s", logPrefix, time.Since(prepStart), cloneDir)
 
 	// Parse the PR diff once; the same []diffFile feeds both the mechanical
 	// gates and the bug-memory matcher, so offline dry-runs of either are
 	// predictive of production behavior.
+	diffStartedAt := time.Now().UTC()
 	scope := reviewScopeForWorktree(prepCtx, cloneDir, owner+"/"+repo, agentCfg.GitHubToken, defaultBranch, logPrefix)
 	diffFiles := scopedDiffFiles(prepCtx, cloneDir, defaultBranch, agentCfg.GitHubToken, owner+"/"+repo, agentCfg.APIDiff, scope)
+	diffDurationMS := time.Since(diffStartedAt).Milliseconds()
 
 	// Mechanical gates: cheap deterministic checks over the diff + worktree.
 	// Their findings go into the prompt (the agent must address each) AND are
@@ -377,6 +393,7 @@ func RunAgentReview(
 	// Bug memory: patterns from this deployment's past bugs, matched to the
 	// touched areas. Entries sourced from this exact PR are excluded by the
 	// matcher (structural leave-one-out).
+	promptStartedAt := time.Now().UTC()
 	memEntries, memMatch := MatchBugMemory(agentCfg.BugMemory, diffFiles, owner, repo, prNumber)
 	if len(memMatch.Matched) > 0 || len(memMatch.Excluded) > 0 {
 		log.Printf("%s bug memory: injected=%v excluded_leakage=%v (version %s)",
@@ -424,6 +441,7 @@ func RunAgentReview(
 	}
 
 	args := runtime.argsWithToolsAndSchema(prompt, agentCfg.Tools, liteJSONSchema(agentCfg.Prompt))
+	promptDurationMS := time.Since(promptStartedAt).Milliseconds()
 
 	prepDuration := time.Since(prepStart)
 	if prepCtx.Err() == context.DeadlineExceeded {
@@ -766,6 +784,12 @@ func RunAgentReview(
 		CitedFileContents:     citedFiles,
 		GatesStartedAt:        gatesStartedAt,
 		GatesDurationMS:       gatesDurationMS,
+		CloneStartedAt:        cloneStartedAt,
+		CloneDurationMS:       cloneDurationMS,
+		DiffStartedAt:         diffStartedAt,
+		DiffDurationMS:        diffDurationMS,
+		PromptStartedAt:       promptStartedAt,
+		PromptDurationMS:      promptDurationMS,
 		ServingModelVerified:  runtime.reportsServingModel && len(parseResult.servedModels) > 0,
 	}, nil
 }
@@ -1827,6 +1851,17 @@ func parseAgentStreamWithRecorder(proc SpawnedProcess, logFile io.Writer, maxTur
 	defer func() {
 		if rec != nil {
 			result.spans = rec.Finish(time.Now())
+			if result.inputTokens == 0 && result.outputTokens == 0 {
+				for _, sp := range result.spans {
+					if sp.Kind != "turn" {
+						continue
+					}
+					result.inputTokens += sp.InputTokens
+					result.cachedInputTokens += sp.CacheReadInputTokens
+					result.outputTokens += sp.OutputTokens
+					result.reasoningOutputTokens += sp.ReasoningOutputTokens
+				}
+			}
 		}
 	}()
 	scanner := bufio.NewScanner(proc.Stdout())

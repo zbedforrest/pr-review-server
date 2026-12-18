@@ -1,0 +1,8 @@
+review_run;agent;turn-1 2000
+review_run;agent;turn-1;Read 3500
+review_run;agent;turn-2 3000
+review_run;agent;turn-2;Bash 2000
+review_run;agent;turn-2;Grep 1500
+review_run;first_pass#1 5000
+review_run;first_pass#2 5000
+review_run;quality_gate 4000
