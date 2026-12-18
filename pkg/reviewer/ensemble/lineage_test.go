@@ -2,6 +2,7 @@ package ensemble
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -91,5 +92,95 @@ func TestEnsembleLineageAndAuthorPromptNonLeakage(t *testing.T) {
 	}
 	if len(f2.LineageEvents) != 1 || f2.LineageEvents[0].Action != types.LineageActionKept || f2.LineageEvents[0].Reason != "reinserted" {
 		t.Errorf("f2 LineageEvents = %+v", f2.LineageEvents)
+	}
+}
+
+func TestGuardPreservesPriorLineageEventsOnUnfoldAndReinsert(t *testing.T) {
+	unfoldPrior := make([]types.LineageEvent, 1, 4)
+	unfoldPrior[0] = types.LineageEvent{Stage: "dispositions", Action: types.LineageActionPromoted, Reason: "first_pass_confirmed"}
+
+	reinsertPrior := make([]types.LineageEvent, 2, 4)
+	reinsertPrior[0] = types.LineageEvent{Stage: "first_pass", Action: types.LineageActionKept, Reason: "sample"}
+	reinsertPrior[1] = types.LineageEvent{Stage: "dispositions", Action: types.LineageActionKept, Reason: "critical_retained"}
+
+	members := Members([][]types.LineComment{
+		{{
+			ID:            "A-1",
+			FilePath:      "forms.py",
+			LineNumber:    425,
+			Importance:    "MEDIUM",
+			CommentBody:   "Replacing the model gender field with a bare ChoiceField drops the blank placeholder option, so signup defaults to the first gender",
+			LineageID:     "agent:i1:a1.1",
+			LineageEvents: unfoldPrior,
+		}},
+		{
+			{
+				ID:          "A-1",
+				FilePath:    "forms.py",
+				LineNumber:  430,
+				Importance:  "MEDIUM",
+				CommentBody: "Filtering OLD_TRANS_KEY out of the field choices breaks backward compatibility for clients posting the old key",
+				LineageID:   "agent:i2:a1.1",
+			},
+			{
+				ID:            "A-2",
+				FilePath:      "cache.go",
+				LineNumber:    18,
+				Importance:    "MEDIUM",
+				CommentBody:   "uncited orphan finding on cache invalidation",
+				LineageID:     "agent:i2:a1.2",
+				LineageEvents: reinsertPrior,
+			},
+		},
+	})
+	draft := Draft{Findings: []types.LineComment{{
+		FilePath:    "forms.py",
+		LineNumber:  430,
+		Importance:  "MEDIUM",
+		CommentBody: "Filtering OLD_TRANS_KEY out of the choices breaks backward compatibility: legacy clients still post the old key",
+		Sources:     []string{"r1:A-1", "r2:A-1"},
+	}}}
+
+	res := Guard(draft, members, Options{RecordLineage: true, MergeAttempt: 1, MergeMethod: "author"})
+	if !reflect.DeepEqual(res.Report.Unfolded, []string{"r1:A-1"}) {
+		t.Fatalf("Unfolded = %v, want [r1:A-1]", res.Report.Unfolded)
+	}
+	if !reflect.DeepEqual(res.Report.Reinserted, []string{"r2:A-2"}) {
+		t.Fatalf("Reinserted = %v, want [r2:A-2]", res.Report.Reinserted)
+	}
+	if len(res.Findings) != 3 {
+		t.Fatalf("len(Findings) = %d, want 3", len(res.Findings))
+	}
+
+	wantUnfolded := []types.LineageEvent{
+		{Stage: "dispositions", Action: types.LineageActionPromoted, Reason: "first_pass_confirmed"},
+		{Stage: "ensemble_merge", Action: types.LineageActionKept, Reason: "unfolded"},
+	}
+	if !reflect.DeepEqual(res.Findings[0].LineageEvents, wantUnfolded) {
+		t.Errorf("unfolded LineageEvents = %+v, want %+v", res.Findings[0].LineageEvents, wantUnfolded)
+	}
+
+	wantReinserted := []types.LineageEvent{
+		{Stage: "first_pass", Action: types.LineageActionKept, Reason: "sample"},
+		{Stage: "dispositions", Action: types.LineageActionKept, Reason: "critical_retained"},
+		{Stage: "ensemble_merge", Action: types.LineageActionKept, Reason: "reinserted"},
+	}
+	if !reflect.DeepEqual(res.Findings[2].LineageEvents, wantReinserted) {
+		t.Errorf("reinserted LineageEvents = %+v, want %+v", res.Findings[2].LineageEvents, wantReinserted)
+	}
+
+	if unfoldPrior[:2][1] != (types.LineageEvent{}) {
+		t.Errorf("unfold mutated input slice backing array: %+v", unfoldPrior[:2])
+	}
+	if reinsertPrior[:3][2] != (types.LineageEvent{}) {
+		t.Errorf("reinsert mutated input slice backing array: %+v", reinsertPrior[:3])
+	}
+
+	resOff := Guard(draft, members, Options{RecordLineage: false})
+	if !reflect.DeepEqual(resOff.Findings[0].LineageEvents, unfoldPrior) {
+		t.Errorf("RecordLineage=false changed unfolded LineageEvents: %+v", resOff.Findings[0].LineageEvents)
+	}
+	if !reflect.DeepEqual(resOff.Findings[2].LineageEvents, reinsertPrior) {
+		t.Errorf("RecordLineage=false changed reinserted LineageEvents: %+v", resOff.Findings[2].LineageEvents)
 	}
 }

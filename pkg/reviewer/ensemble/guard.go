@@ -152,9 +152,9 @@ func Guard(d Draft, members []Member, opts Options) Result {
 		f.Sources = []string{m.ID}
 		if opts.RecordLineage {
 			f.Parents = memberLineageIDs([]Member{m})
-			f.LineageEvents = []types.LineageEvent{{
+			f.LineageEvents = append(types.CloneLineageEvents(f.LineageEvents), types.LineageEvent{
 				Stage: "ensemble_merge", Action: types.LineageActionKept, Reason: "reinserted",
-			}}
+			})
 		}
 		res.add(f, 1, "")
 		res.Report.Reinserted = append(res.Report.Reinserted, m.ID)
@@ -188,9 +188,9 @@ func (r *Result) unfold(f types.LineComment, srcs []Member, opts Options) []Memb
 		lf.Sources = []string{m.ID}
 		if opts.RecordLineage {
 			lf.Parents = memberLineageIDs([]Member{m})
-			lf.LineageEvents = []types.LineageEvent{{
+			lf.LineageEvents = append(types.CloneLineageEvents(lf.LineageEvents), types.LineageEvent{
 				Stage: "ensemble_merge", Action: types.LineageActionKept, Reason: "unfolded",
-			}}
+			})
 		}
 		r.add(lf, 1, "")
 		r.Report.Unfolded = append(r.Report.Unfolded, m.ID)
