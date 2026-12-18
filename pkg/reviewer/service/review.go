@@ -101,6 +101,7 @@ type PerformReviewConfig struct {
 	// record the attempt before execution advances. Errors are logged and ignored
 	// except ErrProviderAttemptAborted, which stops work before provider startup.
 	AttemptObserver ProviderAttemptObserver
+	StageObserver   func(payload.Span)
 	// SkipFileContext leaves out the per-file base-branch content fetch; the
 	// lite profile reads cited files from its worktree instead.
 	SkipFileContext bool

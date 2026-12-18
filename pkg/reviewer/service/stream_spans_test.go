@@ -2,10 +2,13 @@ package service
 
 import (
 	"bytes"
+	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
+	"pr-review-server/github"
 	"pr-review-server/pkg/reviewer/payload"
 )
 
@@ -578,4 +581,122 @@ func TestStreamSpans_Containment(t *testing.T) {
 			t.Errorf("turn-2 bounds=[%s, %s] want [%s, %s]", byID["turn-2"].Start, byID["turn-2"].End, t0.Add(4*time.Second), t0.Add(6*time.Second))
 		}
 	})
+}
+
+func TestStreamSpans_KilledClaudeRollsUpTurnTokensOnlyWhenSpansOn(t *testing.T) {
+	stream := strings.Join([]string{
+		`{"type":"system","subtype":"init","timestamp":"2026-12-17T10:00:00Z","model":"claude-fable-5-1"}`,
+		`{"type":"system","subtype":"thinking_tokens","timestamp":"2026-12-17T10:00:01Z","estimated_tokens_delta":35}`,
+		`{"type":"assistant","timestamp":"2026-12-17T10:00:02Z","message":{"id":"msg_1","model":"claude-fable-5-1","usage":{"input_tokens":100,"cache_read_input_tokens":200,"cache_creation_input_tokens":50,"output_tokens":40},"content":[{"type":"tool_use","id":"tu_1","name":"Read","input":{"file_path":"acme/example/main.go"}}]}}`,
+	}, "\n") + "\n"
+
+	procOff := &fakeProcess{stdout: bytes.NewBufferString(stream), stderr: &bytes.Buffer{}, killCh: make(chan struct{})}
+	resOff, err := parseAgentStream(procOff, &bytes.Buffer{}, 20)
+	if err != nil {
+		t.Fatalf("parseAgentStream off: %v", err)
+	}
+	if resOff.inputTokens != 0 || resOff.outputTokens != 0 || len(resOff.spans) != 0 {
+		t.Fatalf("expected zero rolled-up tokens and no spans when off, got in=%d out=%d spans=%d", resOff.inputTokens, resOff.outputTokens, len(resOff.spans))
+	}
+
+	procOn := &fakeProcess{stdout: bytes.NewBufferString(stream), stderr: &bytes.Buffer{}, killCh: make(chan struct{})}
+	resOn, err := parseAgentStreamWithRecorder(procOn, &bytes.Buffer{}, 20, newTurnRecorder(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC), ""))
+	if err != nil {
+		t.Fatalf("parseAgentStreamWithRecorder on: %v", err)
+	}
+	if resOn.inputTokens != 350 || resOn.cachedInputTokens != 200 || resOn.outputTokens != 40 || resOn.reasoningOutputTokens != 35 {
+		t.Fatalf("unexpected rolled-up tokens: in=%d cached=%d out=%d reasoning=%d", resOn.inputTokens, resOn.cachedInputTokens, resOn.outputTokens, resOn.reasoningOutputTokens)
+	}
+	if len(resOn.spans) != 2 || resOn.spans[1].Status != "incomplete" {
+		t.Fatalf("expected turn + incomplete tool span, got %+v", resOn.spans)
+	}
+}
+
+type stageSpanStubGitHub struct{}
+
+func (stageSpanStubGitHub) GetReviewPR(string, string, string, int) (github.PR, error) {
+	var pr github.PR
+	pr.Number = 7
+	pr.Title = "Fix acme/example handler"
+	pr.Head.SHA = "abc1234567890"
+	pr.Base.Ref = "main"
+	return pr, nil
+}
+func (stageSpanStubGitHub) GetPRDiff(string, string, string, int) (string, error) {
+	return "diff --git a/main.go b/main.go\n@@ -1,1 +1,2 @@\n package main\n+// ok\n", nil
+}
+func (stageSpanStubGitHub) GetPRFiles(string, string, string, int) ([]github.PRFile, error) {
+	return nil, nil
+}
+func (stageSpanStubGitHub) GetFileContent(string, string, string, string, string) (string, error) {
+	return "", nil
+}
+func (stageSpanStubGitHub) PostLineComment(string, string, string, int, string, string, string, int) error {
+	return nil
+}
+func (stageSpanStubGitHub) PostPRComment(string, string, string, int, string) error { return nil }
+func (stageSpanStubGitHub) GetPRComments(string, string, string, int) ([]github.PRComment, error) {
+	return nil, nil
+}
+func (stageSpanStubGitHub) GetCurrentUser(string) (github.User, error) {
+	return github.User{Login: "bot"}, nil
+}
+
+type recordingLLMStub struct {
+	prompts  []string
+	response string
+}
+
+func (r *recordingLLMStub) GetReview(prompt string) (string, int32, int32, int32, error) {
+	r.prompts = append(r.prompts, prompt)
+	return r.response, 10, 5, 15, nil
+}
+
+func (r *recordingLLMStub) GetReviewStream(prompt string, _ io.Writer) (string, int32, int32, int32, error) {
+	return r.GetReview(prompt)
+}
+
+func (r *recordingLLMStub) ValidateAPIKey() error { return nil }
+
+func TestPerformReviewFetchInputsStageObserverAndPromptIdentical(t *testing.T) {
+	smartOff := &recordingLLMStub{response: `[]`}
+	fastOff := &recordingLLMStub{response: `{}`}
+	svcOff := NewService(stageSpanStubGitHub{}, smartOff, fastOff)
+	_, err := svcOff.PerformReviewWithContext(context.Background(), PerformReviewConfig{
+		Owner: "acme", RepoName: "example", PRNumber: 7, NRequests: 1,
+	})
+	if err != nil {
+		t.Fatalf("PerformReviewWithContext off: %v", err)
+	}
+
+	var recorded []payload.Span
+	smartOn := &recordingLLMStub{response: `[]`}
+	fastOn := &recordingLLMStub{response: `{}`}
+	svcOn := NewService(stageSpanStubGitHub{}, smartOn, fastOn)
+	_, err = svcOn.PerformReviewWithContext(context.Background(), PerformReviewConfig{
+		Owner: "acme", RepoName: "example", PRNumber: 7, NRequests: 1,
+		StageObserver: func(sp payload.Span) { recorded = append(recorded, sp) },
+	})
+	if err != nil {
+		t.Fatalf("PerformReviewWithContext on: %v", err)
+	}
+
+	if len(smartOff.prompts) != 1 || len(smartOn.prompts) != 1 || smartOff.prompts[0] != smartOn.prompts[0] {
+		t.Fatalf("first-pass prompt changed when StageObserver was enabled")
+	}
+	if len(recorded) != 1 || recorded[0].Stage != "fetch_inputs" || recorded[0].Status != "completed" || recorded[0].Start.IsZero() || recorded[0].End.IsZero() {
+		t.Fatalf("unexpected recorded stage spans: %+v", recorded)
+	}
+
+	var fetchRecorded []payload.Span
+	inputs, err := svcOn.FetchPRInputs(context.Background(), PerformReviewConfig{
+		Owner: "acme", RepoName: "example", PRNumber: 7, SkipFileContext: true,
+		StageObserver: func(sp payload.Span) { fetchRecorded = append(fetchRecorded, sp) },
+	})
+	if err != nil || inputs == nil {
+		t.Fatalf("FetchPRInputs on: inputs=%v err=%v", inputs, err)
+	}
+	if len(fetchRecorded) != 1 || fetchRecorded[0].Stage != "fetch_inputs" || fetchRecorded[0].Status != "completed" || fetchRecorded[0].Start.IsZero() || fetchRecorded[0].End.IsZero() {
+		t.Fatalf("unexpected FetchPRInputs stage spans: %+v", fetchRecorded)
+	}
 }
