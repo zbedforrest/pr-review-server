@@ -20,6 +20,7 @@ import (
 
 	"pr-review-server/config"
 	"pr-review-server/db"
+	"pr-review-server/pkg/reviewer/html"
 	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/pkg/reviewer/types"
@@ -601,6 +602,89 @@ func TestAttemptDetailJSONSanitizesNaNCost(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(detail), &spans))
 	require.Len(t, spans, 1)
 	assert.Equal(t, 0.0, spans[0].CostUSD)
+}
+
+func TestReviewSpansOffLeavesReportHTMLByteIdentical(t *testing.T) {
+	ts := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	makeInput := func(spansURL string) html.ReportInput {
+		return html.ReportInput{
+			PRNumber:    7,
+			PRURL:       "https://github.com/acme/example/pull/7",
+			PRTitle:     "Fix handler",
+			PRBody:      "Summary",
+			CommitSHA:   "abc1234567890",
+			ModelName:   "model-x",
+			GeneratedAt: ts,
+			Diff:        "diff --git a/main.go b/main.go\n--- a/main.go\n+++ b/main.go\n@@ -1,1 +1,2 @@\n package main\n+var x = 1\n",
+			Comments: []types.LineComment{{
+				FilePath:    "main.go",
+				LineNumber:  2,
+				Importance:  "CRITICAL",
+				CommentBody: "nil dereference",
+			}},
+			Stages: []html.StageRecord{{
+				Name: "Review", Model: "model-x", Detail: "1 finding", CostUSD: 0.05, DurationMS: 4000,
+			}},
+			SpansURL: spansURL,
+		}
+	}
+
+	baseline, err := html.GenerateReportFrom(makeInput(""))
+	require.NoError(t, err)
+
+	for _, envVal := range []string{"", "off"} {
+		t.Run("REVIEW_SPANS="+envVal, func(t *testing.T) {
+			t.Setenv("REVIEW_SPANS", envVal)
+			cfg := config.Load()
+			require.False(t, cfg.ReviewSpans)
+
+			p := &Poller{cfg: cfg}
+			exec := &reviewExecution{
+				Job: ReviewJob{
+					RunID: "run-off-report-1",
+					PR:    customReviewJob(t, "run-off-report-1").PR,
+				},
+			}
+			exec.Job.PR.Owner = "acme"
+			exec.Job.PR.Repo = "example"
+			exec.Job.PR.Number = 7
+			exec.Job.PR.CommitSHA = "abc1234567890"
+
+			spansURL := p.reviewSpansURL(exec)
+			assert.Empty(t, spansURL)
+
+			got, err := html.GenerateReportFrom(makeInput(spansURL))
+			require.NoError(t, err)
+			assert.True(t, bytes.Equal([]byte(baseline), []byte(got)))
+			assert.NotContains(t, got, "Timing breakdown")
+			assert.NotContains(t, got, "/reviews/spans/")
+		})
+	}
+
+	t.Run("REVIEW_SPANS=on", func(t *testing.T) {
+		t.Setenv("REVIEW_SPANS", "on")
+		cfg := config.Load()
+		require.True(t, cfg.ReviewSpans)
+
+		p := &Poller{cfg: cfg}
+		exec := &reviewExecution{
+			Job: ReviewJob{
+				RunID: "run-on-report-1",
+				PR:    customReviewJob(t, "run-on-report-1").PR,
+			},
+		}
+		exec.Job.PR.Owner = "acme"
+		exec.Job.PR.Repo = "example"
+		exec.Job.PR.Number = 7
+		exec.Job.PR.CommitSHA = "abc1234567890"
+
+		spansURL := p.reviewSpansURL(exec)
+		assert.Equal(t, "/reviews/spans/runs/acme/example/7/abc1234/run-on-report-1.html", spansURL)
+
+		got, err := html.GenerateReportFrom(makeInput(spansURL))
+		require.NoError(t, err)
+		assert.Contains(t, got, `<a href="/reviews/spans/runs/acme/example/7/abc1234/run-on-report-1.html">Timing breakdown</a>`)
+	})
 }
 
 func readGzipFile(t *testing.T, path string) string {

@@ -1169,8 +1169,9 @@ type ReportInput struct {
 	ProfileDeviations []string
 	// Stages lists the pipeline stages that ran; empty renders the single
 	// model and token counts instead.
-	Stages  []StageRecord
-	Publish PublishView
+	Stages   []StageRecord
+	Publish  PublishView
+	SpansURL string
 }
 
 // PublishView is what the publisher will make of the review, worked out
@@ -1939,6 +1940,7 @@ func generateReport(in ReportInput) (string, error) {
 		ProfileDeviations    string
 		Stages               []StageRecord
 		StagesCost           string
+		SpansURL             string
 	}{
 		PRNumber:             in.PRNumber,
 		PRURL:                in.PRURL,
@@ -1985,6 +1987,7 @@ func generateReport(in ReportInput) (string, error) {
 		ProfileDeviations:    strings.Join(in.ProfileDeviations, ", "),
 		Stages:               in.Stages,
 		StagesCost:           stagesCost(in.Stages),
+		SpansURL:             in.SpansURL,
 	}
 
 	funcMap := template.FuncMap{

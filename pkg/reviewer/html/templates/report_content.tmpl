@@ -297,6 +297,7 @@
         {{else}}
         <p class="generation-meta">Model: {{.ModelName}}</p>
         <p class="generation-meta">Input tokens: {{.PromptTokenCount}} · Output tokens: {{.CandidatesTokenCount}}</p>
-        {{end}}
+        {{end}}{{if .SpansURL}}
+        <p class="generation-meta"><a href="{{.SpansURL}}">Timing breakdown</a></p>{{end}}
     </details>
 {{end}}

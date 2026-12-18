@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"pr-review-server/internal/spanflame"
 )
 
 type cliOptions struct {
@@ -16,7 +18,7 @@ type cliOptions struct {
 	Weight     string
 	ValuesPath string
 	Title      string
-	Groups     []GroupInput
+	Groups     []spanflame.GroupInput
 	ShowHelp   bool
 }
 
@@ -38,20 +40,20 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return nil
 	}
 	if opts.FoldedPath != "" {
-		if _, err := NormalizeWeight(opts.Weight); err != nil {
+		if _, err := spanflame.NormalizeWeight(opts.Weight); err != nil {
 			return err
 		}
 	}
 
-	var values []ValueEntry
+	var values []spanflame.ValueEntry
 	if opts.ValuesPath != "" {
-		values, err = LoadValuesFile(opts.ValuesPath)
+		values, err = spanflame.LoadValuesFile(opts.ValuesPath)
 		if err != nil {
 			return err
 		}
 	}
 
-	report, err := buildReport(opts.Groups, values, opts.Title, stderr)
+	report, err := spanflame.BuildReportWithWarnings(opts.Groups, values, opts.Title, stderr)
 	if err != nil {
 		return err
 	}
@@ -59,7 +61,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	writeHTML := opts.OutHTML != "" || opts.FoldedPath == ""
 	if writeHTML {
 		var buf bytes.Buffer
-		if err := RenderHTML(&buf, report); err != nil {
+		if err := spanflame.RenderHTML(&buf, report); err != nil {
 			return fmt.Errorf("render html: %w", err)
 		}
 		if opts.OutHTML == "" || opts.OutHTML == "-" {
@@ -75,7 +77,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 
 	if opts.FoldedPath != "" {
 		var buf bytes.Buffer
-		if err := WriteFolded(&buf, report, opts.Weight); err != nil {
+		if err := spanflame.WriteFolded(&buf, report, opts.Weight); err != nil {
 			return fmt.Errorf("write folded: %w", err)
 		}
 		if opts.FoldedPath == "-" {
@@ -227,7 +229,7 @@ func parseArgs(args []string) (cliOptions, error) {
 		if len(loosePaths) == 0 {
 			return opts, errors.New("no input files or directories given")
 		}
-		opts.Groups = []GroupInput{{Paths: loosePaths}}
+		opts.Groups = []spanflame.GroupInput{{Paths: loosePaths}}
 		return opts, nil
 	}
 
@@ -260,7 +262,7 @@ func parseArgs(args []string) (cliOptions, error) {
 		if len(g.paths) == 0 {
 			return opts, fmt.Errorf("group %q has no input files or directories", g.label)
 		}
-		opts.Groups = append(opts.Groups, GroupInput{Label: g.label, Paths: g.paths})
+		opts.Groups = append(opts.Groups, spanflame.GroupInput{Label: g.label, Paths: g.paths})
 	}
 	return opts, nil
 }
