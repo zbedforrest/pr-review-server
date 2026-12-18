@@ -63,6 +63,9 @@ type Options struct {
 	// MinSupportCritical downgrades a CRITICAL cited by fewer runs than this
 	// to MEDIUM. Zero or one disables it.
 	MinSupportCritical int
+	RecordLineage      bool
+	MergeAttempt       int
+	MergeMethod        string
 }
 
 // Guard turns a draft into a Result that loses no member's finding:
@@ -95,7 +98,7 @@ func Guard(d Draft, members []Member, opts Options) Result {
 			res.Report.Invented++
 			continue
 		}
-		srcs = res.unfold(f, srcs)
+		srcs = res.unfold(f, srcs, opts)
 		for _, id := range res.Report.Unfolded {
 			cited[id] = true
 		}
@@ -105,11 +108,13 @@ func Guard(d Draft, members []Member, opts Options) Result {
 			res.Report.Relocated++
 		}
 		maxImp := best.Finding.Importance
+		severityCapped := false
 		if f.Importance == "" {
 			f.Importance = maxImp
 		} else if ImportanceRank(f.Importance) > ImportanceRank(maxImp) {
 			f.Importance = maxImp
 			res.Report.SeverityCapped++
+			severityCapped = true
 		}
 		if f.FindingContract == nil && best.Finding.FindingContract != nil {
 			c := *best.Finding.FindingContract
@@ -119,6 +124,21 @@ func Guard(d Draft, members []Member, opts Options) Result {
 			carryPriorRefs(f.FindingContract, append([]Member{best}, srcs...))
 		}
 		f.Sources = memberIDs(srcs)
+		if opts.RecordLineage {
+			f.Parents = memberLineageIDs(srcs)
+			action := types.LineageActionKept
+			if len(srcs) > 1 {
+				action = types.LineageActionClustered
+			}
+			f.LineageEvents = []types.LineageEvent{{
+				Stage: "ensemble_merge", Action: action, Reason: opts.MergeMethod,
+			}}
+			if severityCapped {
+				f.LineageEvents = append(f.LineageEvents, types.LineageEvent{
+					Stage: "ensemble_merge", Action: types.LineageActionDemoted, Reason: "severity_capped",
+				})
+			}
+		}
 		for _, m := range srcs {
 			cited[m.ID] = true
 		}
@@ -130,11 +150,17 @@ func Guard(d Draft, members []Member, opts Options) Result {
 		}
 		f := m.Finding
 		f.Sources = []string{m.ID}
+		if opts.RecordLineage {
+			f.Parents = memberLineageIDs([]Member{m})
+			f.LineageEvents = append(types.CloneLineageEvents(f.LineageEvents), types.LineageEvent{
+				Stage: "ensemble_merge", Action: types.LineageActionKept, Reason: "reinserted",
+			})
+		}
 		res.add(f, 1, "")
 		res.Report.Reinserted = append(res.Report.Reinserted, m.ID)
 	}
-	res.applySupportThreshold(opts.MinSupportCritical)
-	renamed := res.assignIDs()
+	res.applySupportThreshold(opts.MinSupportCritical, opts.RecordLineage)
+	renamed := res.assignIDs(opts)
 	res.Summary = guardSummary(d.Summary, res.Findings, renamed)
 	return res
 }
@@ -142,7 +168,7 @@ func Guard(d Draft, members []Member, opts Options) Result {
 // unfold returns srcs without the medium-or-higher sources whose substance
 // f lost, reinserting each as its own finding. It keeps srcs whole when no
 // source resembles f, since then the wording is the author's rewrite of all.
-func (r *Result) unfold(f types.LineComment, srcs []Member) []Member {
+func (r *Result) unfold(f types.LineComment, srcs []Member, opts Options) []Member {
 	if len(srcs) < 2 {
 		return srcs
 	}
@@ -160,6 +186,12 @@ func (r *Result) unfold(f types.LineComment, srcs []Member) []Member {
 	for _, m := range lost {
 		lf := m.Finding
 		lf.Sources = []string{m.ID}
+		if opts.RecordLineage {
+			lf.Parents = memberLineageIDs([]Member{m})
+			lf.LineageEvents = append(types.CloneLineageEvents(lf.LineageEvents), types.LineageEvent{
+				Stage: "ensemble_merge", Action: types.LineageActionKept, Reason: "unfolded",
+			})
+		}
 		r.add(lf, 1, "")
 		r.Report.Unfolded = append(r.Report.Unfolded, m.ID)
 	}
@@ -183,7 +215,7 @@ func (r *Result) add(f types.LineComment, support int, draftID string) {
 	r.draftIDs = append(r.draftIDs, draftID)
 }
 
-func (r *Result) applySupportThreshold(minSupport int) {
+func (r *Result) applySupportThreshold(minSupport int, recordLineage bool) {
 	if minSupport <= 1 {
 		return
 	}
@@ -191,21 +223,45 @@ func (r *Result) applySupportThreshold(minSupport int) {
 		if strings.EqualFold(r.Findings[i].Importance, "CRITICAL") && r.Support[i] < minSupport {
 			r.Findings[i].Importance = "MEDIUM"
 			r.Report.SupportDowngraded++
+			if recordLineage {
+				r.Findings[i].LineageEvents = append(append([]types.LineageEvent(nil), r.Findings[i].LineageEvents...), types.LineageEvent{
+					Stage: "ensemble_merge", Action: types.LineageActionDemoted, Reason: "min_support_critical",
+				})
+			}
 		}
 	}
 }
 
 // assignIDs gives merged findings fresh ids ("E-1") and returns the map from
 // each draft finding's own id to its new one.
-func (r *Result) assignIDs() map[string]string {
+func (r *Result) assignIDs(opts Options) map[string]string {
 	renamed := map[string]string{}
 	for i := range r.Findings {
 		r.Findings[i].ID = fmt.Sprintf("E-%d", i+1)
+		if opts.RecordLineage {
+			r.Findings[i].LineageID = types.FormatLineageID("ensemble_merge", 1, opts.MergeAttempt, i+1)
+		}
 		if id := r.draftIDs[i]; id != "" {
 			renamed[id] = r.Findings[i].ID
 		}
 	}
 	return renamed
+}
+
+func memberLineageIDs(ms []Member) []string {
+	ids := make([]string, 0, len(ms))
+	seen := map[string]bool{}
+	for _, m := range ms {
+		if id := m.Finding.LineageID; id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 // guardSummary keeps the author's summary with its priority ids translated to

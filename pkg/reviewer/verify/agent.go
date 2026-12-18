@@ -288,6 +288,10 @@ func ApplyAgent(c types.LineComment, d AgentDecision) (types.LineComment, bool) 
 	})
 	v := out.Verification
 	if !valid || d.WorthPosting == nil || *d.WorthPosting || d.ValueReason == "" {
+		if out.LineageID != "" {
+			action, reason := verifyEventFor(v, valid)
+			out.AppendLineageEvent("verify_agent", action, reason)
+		}
 		return out, valid
 	}
 	v.ValueReason = cut(d.ValueReason, maxReasonRunes)
@@ -306,6 +310,10 @@ func ApplyAgent(c types.LineComment, d AgentDecision) (types.LineComment, bool) 
 	if DemoteMediumNotWorth && !v.LowValue && standing && strings.EqualFold(strings.TrimSpace(out.Importance), "MEDIUM") && !critical {
 		v.DemotedFrom = out.Importance
 		out.Importance = "LOW"
+	}
+	if out.LineageID != "" {
+		action, reason := verifyEventFor(v, valid)
+		out.AppendLineageEvent("verify_agent", action, reason)
 	}
 	return out, valid
 }

@@ -92,6 +92,7 @@ func (v Verifier) Verify(ctx context.Context, pkt *Packet, findings []Finding) (
 		if !ok || dup[f.Key] {
 			res.Missing = append(res.Missing, f.Key)
 			c.Verification = &types.Verification{Status: types.VerifySkipped, Model: model, Reason: "no single decision for this finding"}
+			c.AppendLineageEvent("verify", types.LineageActionKept, "skipped")
 			res.Comments = append(res.Comments, c)
 			continue
 		}
@@ -152,10 +153,65 @@ func apply(c types.LineComment, d decision, pkt *Packet, own []string) (types.Li
 	if d.Decision != "keep" && d.Decision != "evidence_unavailable" {
 		relevant = codeCites(pkt, relevant)
 	}
-	return applyRuling(c, ruling{
+	out, valid := applyRuling(c, ruling{
 		decision: d.Decision, reason: d.Reason, cites: relevant, revised: d.Revised,
 		evidence: func() string { return evidence(pkt, relevant, d.Quote) },
 	})
+	if out.LineageID != "" {
+		action, reason := verifyEventFor(out.Verification, valid)
+		out.AppendLineageEvent("verify", action, reason)
+	}
+	return out, valid
+}
+
+func verifyEventFor(v *types.Verification, valid bool) (string, string) {
+	if v == nil {
+		return types.LineageActionKept, ""
+	}
+	valueReason := func() string {
+		if v.ValueKind != "" {
+			return v.ValueKind
+		}
+		return "low_value"
+	}
+	switch v.Status {
+	case types.VerifyDrop:
+		return types.LineageActionDropped, "verifier_drop"
+	case types.VerifyHold:
+		return types.LineageActionHeld, "verifier_hold"
+	case types.VerifyRevise:
+		if v.LowValue {
+			return types.LineageActionHeld, valueReason()
+		}
+		if v.DemotedFrom != "" {
+			return types.LineageActionDemoted, valueReason()
+		}
+		return types.LineageActionRevised, ""
+	case types.VerifyUnavailable:
+		if v.LowValue {
+			return types.LineageActionHeld, valueReason()
+		}
+		if v.DemotedFrom != "" {
+			return types.LineageActionDemoted, valueReason()
+		}
+		return types.LineageActionKept, "evidence_unavailable"
+	case types.VerifySkipped:
+		return types.LineageActionKept, "skipped"
+	default:
+		if v.LowValue {
+			return types.LineageActionHeld, valueReason()
+		}
+		if v.DemotedFrom != "" {
+			return types.LineageActionDemoted, valueReason()
+		}
+		if v.Proposed != "" {
+			if !valid {
+				return types.LineageActionKept, "invalid_" + v.Proposed
+			}
+			return types.LineageActionKept, "critical_protected"
+		}
+		return types.LineageActionKept, ""
+	}
 }
 
 // applyRuling records a ruling on the finding. Only a cited hold or drop on

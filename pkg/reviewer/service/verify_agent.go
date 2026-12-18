@@ -329,7 +329,9 @@ func EscalateVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 					continue
 				}
 				delete(index, d.Key)
-				c, _ := verify.ApplyAgent(all[i].Comment, d)
+				base := all[i].Comment
+				base.LineageEvents = types.CloneLineageEvents(comments[i].LineageEvents)
+				c, _ := verify.ApplyAgent(base, d)
 				c.Verification.Phase, c.Verification.Model = 2, out.ServedModel
 				comments[i] = c
 				res.Decisions[c.Verification.Status]++
@@ -339,6 +341,7 @@ func EscalateVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 	wg.Wait()
 	for _, i := range index {
 		comments[i].Verification.Phase = 2
+		comments[i].AppendLineageEvent("verify_agent", types.LineageActionKept, "no_decision")
 		res.Decisions["no_decision"]++
 	}
 	if res.FailedBatches == res.Batches {

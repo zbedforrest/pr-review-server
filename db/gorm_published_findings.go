@@ -40,6 +40,8 @@ func publishedFindingModelToDomain(m *PublishedFindingModel) PublishedFinding {
 		MergeBase:         m.MergeBase,
 		SettledPRNumber:   m.SettledPRNumber,
 		SettledCommentID:  m.SettledCommentID,
+		RunID:             m.RunID,
+		LineageID:         m.LineageID,
 	}
 }
 
@@ -76,6 +78,8 @@ func (g *GormDB) UpsertPublishedFinding(p *PublishedFinding) error {
 		MergeBase:         p.MergeBase,
 		SettledPRNumber:   p.SettledPRNumber,
 		SettledCommentID:  p.SettledCommentID,
+		RunID:             p.RunID,
+		LineageID:         p.LineageID,
 	}
 	// Muted is owned by SetPublishedMute; a round rewriting the summary row
 	// never clears it, and a muted placeholder takes its first head here.
@@ -121,6 +125,12 @@ func (g *GormDB) UpsertPublishedFinding(p *PublishedFinding) error {
 	if model.SettledPRNumber != 0 {
 		updates["settled_pr_number"] = model.SettledPRNumber
 		updates["settled_comment_id"] = model.SettledCommentID
+	}
+	if model.RunID != "" {
+		updates["run_id"] = model.RunID
+	}
+	if model.LineageID != "" {
+		updates["lineage_id"] = model.LineageID
 	}
 	// Both follow the caller's row: a finding seen without a line falls back
 	// to its comment or bucket anchor, and a round without a scope leaves no

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"pr-review-server/db"
 	"pr-review-server/pkg/health"
 	"pr-review-server/pkg/publisher"
 	"pr-review-server/pkg/reviewer/payload"
@@ -872,5 +874,89 @@ func TestRun_DailyRoundCapSkipsTheDaysLaterRounds(t *testing.T) {
 	}
 	if capped.RootsPosted != uncapped.RootsPosted || capped.SameMarkerReposts != uncapped.SameMarkerReposts {
 		t.Fatalf("the admitted rounds post what they posted before: capped %+v uncapped %+v", capped, uncapped)
+	}
+}
+
+func TestReplayPR_PersistsRunIDForLineageSidecar(t *testing.T) {
+	runCase := func(t *testing.T, lineageID, runID string) []db.PublishedFinding {
+		t.Helper()
+		dir := copyFixtures(t)
+		sidecarPath := filepath.Join(dir, "acme_example_1_aaaaaaa.json")
+		raw, err := os.ReadFile(sidecarPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pl, err := payload.Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pl.ReviewRun = &payload.ReviewRunInfo{RunID: runID}
+		for i := range pl.Findings {
+			if pl.Findings[i].File != "SUMMARY" && pl.Findings[i].File != "CHECK" {
+				pl.Findings[i].LineageID = lineageID
+			}
+		}
+		encoded, err := json.Marshal(pl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sidecarPath, encoded, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		dumps, err := loadDumps("testdata/dumps")
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := dumps[0]
+		d.Reviews.Nodes = d.Reviews.Nodes[:1]
+
+		st, err := newStore(dir, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger, err := db.NewGormSQLite(":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ledger.Close()
+
+		bots := d.botLogins()
+		if _, _, _, err := replayPR(context.Background(), d, bots, st, ledger, publisher.DefaultPolicy(), false, true, 0, func(string, ...any) {}); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := ledger.GetPublishedFindingsForPR(d.Owner, d.Repo, d.Number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+
+	rowsOn := runCase(t, "ensemble_merge:i1:a1.1", "run-replay-1")
+	var foundOn bool
+	for _, row := range rowsOn {
+		if row.Kind == db.PublishedKindFinding {
+			foundOn = true
+			if row.LineageID != "ensemble_merge:i1:a1.1" || row.RunID != "run-replay-1" {
+				t.Fatalf("lineage sidecar row = {RunID:%q LineageID:%q}, want run-replay-1 and ensemble_merge:i1:a1.1", row.RunID, row.LineageID)
+			}
+		}
+	}
+	if !foundOn {
+		t.Fatal("expected a published finding row for lineage sidecar")
+	}
+
+	rowsOff := runCase(t, "", "run-replay-off")
+	var foundOff bool
+	for _, row := range rowsOff {
+		if row.Kind == db.PublishedKindFinding {
+			foundOff = true
+			if row.LineageID != "" || row.RunID != "" {
+				t.Fatalf("non-lineage sidecar row = {RunID:%q LineageID:%q}, want both empty", row.RunID, row.LineageID)
+			}
+		}
+	}
+	if !foundOff {
+		t.Fatal("expected a published finding row for non-lineage sidecar")
 	}
 }

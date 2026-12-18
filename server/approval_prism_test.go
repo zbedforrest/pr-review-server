@@ -14,6 +14,7 @@ import (
 	"pr-review-server/gcs"
 	"pr-review-server/pkg/approval"
 	"pr-review-server/pkg/reviewer/payload"
+	"pr-review-server/pkg/reviewer/types"
 )
 
 type approvalRunHistoryFixture struct {
@@ -202,6 +203,158 @@ func TestApprovalPRismAcceptsSHA256CommitSHA(t *testing.T) {
 	for _, endpoint := range endpoints {
 		if !endpoint.Complete {
 			t.Fatalf("incomplete %+v", endpoint)
+		}
+	}
+}
+
+func TestApprovalPRismStripsLineageFromEvidenceAndPreload(t *testing.T) {
+	baseServer, baseHistory, target, basePl := approvalPRismFixture(t)
+	basePl.ReviewRun.Ensemble = map[string]any{
+		"launched": 2,
+		"valid":    2,
+		"merged":   2,
+		"runs": []any{
+			map[string]any{
+				"invocation": 1,
+				"status":     "valid",
+				"comments": []any{
+					map[string]any{"file": "file.go", "line": 12, "severity": "MEDIUM", "comment": "missing validation"},
+				},
+			},
+		},
+		"verify": map[string]any{
+			"mode":      "on",
+			"status":    "applied",
+			"decisions": map[string]any{"keep": 1},
+			"missing":   []any{"F2"},
+			"invalid":   []any{"F3"},
+		},
+		"gate": map[string]any{
+			"mode":   "on",
+			"status": "applied",
+			"grades": map[string]any{"GOOD": 1},
+		},
+		"rewrite": map[string]any{
+			"mode":      "on",
+			"status":    "applied",
+			"items":     1,
+			"rewritten": 1,
+		},
+	}
+	writeApprovalSidecar(t, baseServer, baseHistory.runs[0].JSONPath, basePl)
+
+	lineageServer, lineageHistory, _, lineagePl := approvalPRismFixture(t)
+	lineagePl.Findings[0].LineageID = "ensemble_merge:i1:a1.1"
+	lineagePl.Findings[0].Parents = []string{"agent:i1:a1.1", "agent:i2:a1.1"}
+	lineagePl.Findings[0].LineageEvents = []types.LineageEvent{
+		{Stage: "ensemble_merge", Action: types.LineageActionClustered, Reason: "author"},
+		{Stage: "verify", Action: types.LineageActionKept},
+	}
+	lineagePl.KilledFindings = []payload.KilledFinding{{
+		ID: "killed-1", LineageID: "agent:i1:a1.9", File: "old.go", Line: 4, Severity: "medium",
+		Comment: "inherited issue", Stage: "scope_filter", Action: types.LineageActionDropped, Reason: "inherited_path",
+	}}
+	lineagePl.ReviewRun.Ensemble = map[string]any{
+		"launched": 2,
+		"valid":    2,
+		"merged":   2,
+		"runs": []any{
+			map[string]any{
+				"invocation":      1,
+				"status":          "valid",
+				"assistant_turns": 7,
+				"comments": []any{
+					map[string]any{"file": "file.go", "line": 12, "severity": "MEDIUM", "comment": "missing validation", "lineage_id": "agent:i1:a1.1", "id": "file.go:12:abc"},
+				},
+			},
+		},
+		"verify": map[string]any{
+			"mode":              "on",
+			"status":            "applied",
+			"decisions":         map[string]any{"keep": 1},
+			"finding_decisions": map[string]any{"ensemble_merge:i1:a1.1": "keep"},
+			"missing":           []any{"F2"},
+			"invalid":           []any{"F3"},
+			"missing_lineage":   []any{"ensemble_merge:i1:a1.2"},
+			"invalid_lineage":   []any{"ensemble_merge:i1:a1.3"},
+		},
+		"gate": map[string]any{
+			"mode":              "on",
+			"status":            "applied",
+			"grades":            map[string]any{"GOOD": 1},
+			"finding_decisions": map[string]any{"ensemble_merge:i1:a1.1": "kept"},
+		},
+		"rewrite": map[string]any{
+			"mode":              "on",
+			"status":            "applied",
+			"items":             1,
+			"rewritten":         1,
+			"finding_decisions": map[string]any{"ensemble_merge:i1:a1.1": "revised"},
+		},
+	}
+	writeApprovalSidecar(t, lineageServer, lineageHistory.runs[0].JSONPath, lineagePl)
+
+	baseSources, baseEvidence, baseConcerns, _, err := baseServer.collectApprovalPRism(context.Background(), target)
+	if err != nil {
+		t.Fatalf("base collectApprovalPRism: %v", err)
+	}
+	linSources, linEvidence, linConcerns, _, err := lineageServer.collectApprovalPRism(context.Background(), target)
+	if err != nil {
+		t.Fatalf("lineage collectApprovalPRism: %v", err)
+	}
+
+	if len(baseEvidence) != len(linEvidence) {
+		t.Fatalf("evidence count base=%d lineage=%d", len(baseEvidence), len(linEvidence))
+	}
+	for i := range baseEvidence {
+		if baseEvidence[i].Body != linEvidence[i].Body {
+			t.Fatalf("evidence[%d] (%s) body mismatch:\nbase:    %s\nlineage: %s", i, baseEvidence[i].Kind, baseEvidence[i].Body, linEvidence[i].Body)
+		}
+		if baseEvidence[i].BodyDigest != linEvidence[i].BodyDigest {
+			t.Fatalf("evidence[%d] (%s) digest mismatch: base=%s lineage=%s", i, baseEvidence[i].Kind, baseEvidence[i].BodyDigest, linEvidence[i].BodyDigest)
+		}
+	}
+
+	baseSnap := approval.Snapshot{
+		Target:   target,
+		Revision: approval.Revision{Head: target.ExpectedHeadSHA},
+		Sources:  baseSources,
+		Evidence: baseEvidence,
+		Concerns: baseConcerns,
+	}
+	baseSnap.Digest = approval.SnapshotDigest(baseSnap)
+
+	linSnap := approval.Snapshot{
+		Target:   target,
+		Revision: approval.Revision{Head: target.ExpectedHeadSHA},
+		Sources:  linSources,
+		Evidence: linEvidence,
+		Concerns: linConcerns,
+	}
+	linSnap.Digest = approval.SnapshotDigest(linSnap)
+
+	if baseSnap.Digest != linSnap.Digest {
+		t.Fatalf("snapshot digest changed with lineage: base=%s lineage=%s", baseSnap.Digest, linSnap.Digest)
+	}
+
+	basePreload, err := approval.BuildPreload(context.Background(), baseSnap, nil)
+	if err != nil {
+		t.Fatalf("base BuildPreload: %v", err)
+	}
+	linPreload, err := approval.BuildPreload(context.Background(), linSnap, nil)
+	if err != nil {
+		t.Fatalf("lineage BuildPreload: %v", err)
+	}
+	if basePreload.Text != linPreload.Text {
+		t.Fatalf("approval preload prompt changed when lineage was populated")
+	}
+	for _, forbidden := range []string{
+		"lineage_id", "parents", "lineage_events", "killed_findings",
+		"finding_decisions", "missing_lineage", "invalid_lineage",
+		"ensemble_merge:i1:a1", "agent:i1:a1",
+	} {
+		if strings.Contains(linPreload.Text, forbidden) {
+			t.Errorf("approval preload prompt leaked %q", forbidden)
 		}
 	}
 }

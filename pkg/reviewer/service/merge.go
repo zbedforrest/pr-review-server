@@ -113,6 +113,7 @@ func MergeFindingsWithRecords(sets ...FindingSet) (merged, records []types.LineC
 				}
 				if importanceRank(incoming) > importanceRank(merged[di].Importance) {
 					merged[di].Importance = incoming
+					merged[di].AppendLineageEvent("merge", types.LineageActionPromoted, "duplicate_severity_upgrade")
 				}
 				// The dropped duplicate survives as a record whichever set it came
 				// from; an agent finding dropped here may be referenced by id
@@ -123,8 +124,13 @@ func MergeFindingsWithRecords(sets ...FindingSet) (merged, records []types.LineC
 					carryPriorRefsInto(&cc, c.FindingContract)
 					merged[di].FindingContract = &cc
 				}
+				if c.LineageID != "" {
+					merged[di].AddLineageParent(c.LineageID)
+					merged[di].AppendLineageEvent("merge", types.LineageActionClustered, "proximity")
+				}
 				c.State, c.Inactive, c.Assessment = StateMerged, true, nil
 				c.MergedInto, c.MergeBasis = mergeTarget(merged[di]), "proximity"
+				c.AppendLineageEvent("merge", types.LineageActionClustered, "proximity")
 				records = append(records, c)
 				continue
 			}
@@ -137,6 +143,7 @@ func MergeFindingsWithRecords(sets ...FindingSet) (merged, records []types.LineC
 				// without letting an unconfirmed concern gate a merge.
 				if importanceRank(c.Importance) > importanceRank("MEDIUM") {
 					c.Importance = "MEDIUM"
+					c.AppendLineageEvent("merge", types.LineageActionDemoted, "unconfirmed_severity_cap")
 				}
 			}
 			merged = append(merged, c)
@@ -372,6 +379,7 @@ func CarryForwardFindings(prior []types.LineComment, touchedFiles []string) (car
 		c.State = StateUnverified
 		c.Assessment, c.MergedInto, c.MergeBasis = nil, "", ""
 		c.Sources, c.Summary = nil, nil
+		c.LineageID, c.Parents, c.LineageEvents = "", nil, nil
 		carried = append(carried, c)
 	}
 	return carried, dropped

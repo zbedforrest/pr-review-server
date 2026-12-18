@@ -105,6 +105,7 @@ type PerformReviewConfig struct {
 	// SkipFileContext leaves out the per-file base-branch content fetch; the
 	// lite profile reads cited files from its worktree instead.
 	SkipFileContext bool
+	RecordSpans     bool
 }
 
 // ProviderAttemptObserver is the dependency-neutral seam between provider

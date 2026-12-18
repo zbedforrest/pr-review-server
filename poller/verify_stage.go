@@ -33,22 +33,25 @@ type VerifyReport struct {
 	Status       string `json:"status"` // applied, recorded, pending, incomplete, failed, skipped
 	// Skip is why verification did not run: no_findings, not_sampled,
 	// over_budget, too_large, agent_off, busy, deadline.
-	Skip            string         `json:"skip,omitempty"`
-	Error           string         `json:"error,omitempty"`
-	Findings        int            `json:"findings"`
-	Decisions       map[string]int `json:"decisions,omitempty"`
-	Missing         []string       `json:"missing,omitempty"`
-	Invalid         []string       `json:"invalid,omitempty"`
-	PacketItems     int            `json:"packet_items,omitempty"`
-	EstimatedTokens int            `json:"estimated_tokens,omitempty"`
-	Call            *llm.Call      `json:"call,omitempty"`
-	Escalated       int            `json:"escalated,omitempty"`
-	AgentDecisions  map[string]int `json:"agent_decisions,omitempty"`
-	AgentCostUSD    float64        `json:"agent_cost_usd,omitempty"`
-	AgentMS         int64          `json:"agent_ms,omitempty"`
-	AgentError      string         `json:"agent_error,omitempty"`
-	DurationMS      int64          `json:"duration_ms"`
-	Artifact        string         `json:"artifact,omitempty"`
+	Skip             string            `json:"skip,omitempty"`
+	Error            string            `json:"error,omitempty"`
+	Findings         int               `json:"findings"`
+	Decisions        map[string]int    `json:"decisions,omitempty"`
+	FindingDecisions map[string]string `json:"finding_decisions,omitempty"`
+	Missing          []string          `json:"missing,omitempty"`
+	Invalid          []string          `json:"invalid,omitempty"`
+	MissingLineage   []string          `json:"missing_lineage,omitempty"`
+	InvalidLineage   []string          `json:"invalid_lineage,omitempty"`
+	PacketItems      int               `json:"packet_items,omitempty"`
+	EstimatedTokens  int               `json:"estimated_tokens,omitempty"`
+	Call             *llm.Call         `json:"call,omitempty"`
+	Escalated        int               `json:"escalated,omitempty"`
+	AgentDecisions   map[string]int    `json:"agent_decisions,omitempty"`
+	AgentCostUSD     float64           `json:"agent_cost_usd,omitempty"`
+	AgentMS          int64             `json:"agent_ms,omitempty"`
+	AgentError       string            `json:"agent_error,omitempty"`
+	DurationMS       int64             `json:"duration_ms"`
+	Artifact         string            `json:"artifact,omitempty"`
 }
 
 // verifyArtifact is what a background verification persists next to the
@@ -65,9 +68,10 @@ type verifyArtifact struct {
 }
 
 type verifyArtifactEntry struct {
-	Key      string             `json:"key"`
-	Merged   types.LineComment  `json:"merged"`
-	Verified *types.LineComment `json:"verified,omitempty"`
+	Key       string             `json:"key"`
+	LineageID string             `json:"lineage_id,omitempty"`
+	Merged    types.LineComment  `json:"merged"`
+	Verified  *types.LineComment `json:"verified,omitempty"`
 }
 
 // verifySpend is the verifier's spend for the current UTC day. allow and
@@ -188,6 +192,9 @@ func (p *Poller) verifyEnsembleReview(ctx context.Context, execution *reviewExec
 	vctx, cancel := context.WithTimeout(ctx, wall)
 	defer cancel()
 	verified := p.runVerify(vctx, target, in, rep)
+	if p.spansEnabled() {
+		populateVerifyLineageKeys(rep, in.Findings)
+	}
 	if rep.Status != "ok" {
 		return rep
 	}
@@ -199,9 +206,60 @@ func (p *Poller) verifyEnsembleReview(ctx context.Context, execution *reviewExec
 			c = one[0]
 		}
 		review.Comments[index[i]] = c
+		if p.spansEnabled() && c.LineageID != "" {
+			if rep.FindingDecisions == nil {
+				rep.FindingDecisions = map[string]string{}
+			}
+			rep.FindingDecisions[c.LineageID] = verifyDecisionLabel(c.Verification)
+		}
 	}
 	rep.Status = "applied"
 	return rep
+}
+
+func verifyDecisionLabel(v *types.Verification) string {
+	if v == nil {
+		return ""
+	}
+	if v.LowValue {
+		return "low_value"
+	}
+	if v.DemotedFrom != "" {
+		return "demoted"
+	}
+	return v.Status
+}
+
+func populateVerifyLineageKeys(rep *VerifyReport, findings []verify.Finding) {
+	if rep == nil || (len(rep.Missing) == 0 && len(rep.Invalid) == 0) {
+		return
+	}
+	byKey := make(map[string]string, len(findings))
+	for _, f := range findings {
+		if f.Comment.LineageID != "" {
+			byKey[f.Key] = f.Comment.LineageID
+		}
+	}
+	if len(byKey) == 0 {
+		return
+	}
+	resolve := func(keys []string) []string {
+		if len(keys) == 0 {
+			return nil
+		}
+		out := make([]string, 0, len(keys))
+		for _, k := range keys {
+			if id, ok := byKey[k]; ok {
+				out = append(out, id)
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	}
+	rep.MissingLineage = resolve(rep.Missing)
+	rep.InvalidLineage = resolve(rep.Invalid)
 }
 
 // runVerify builds the packet and makes the call, filling rep. Status is
@@ -391,12 +449,24 @@ func (p *Poller) recordVerification(job ReviewJob, t verifyTarget, in verify.Inp
 	ctx, cancel := context.WithTimeout(context.Background(), wall)
 	defer cancel()
 	verified := p.runVerify(ctx, t, in, &rep)
+	if p.spansEnabled() {
+		populateVerifyLineageKeys(&rep, in.Findings)
+		for _, c := range verified {
+			if c.LineageID == "" {
+				continue
+			}
+			if rep.FindingDecisions == nil {
+				rep.FindingDecisions = map[string]string{}
+			}
+			rep.FindingDecisions[c.LineageID] = verifyDecisionLabel(c.Verification)
+		}
+	}
 	if rep.Status == "ok" {
 		rep.Status = "recorded"
 	}
 	art := verifyArtifact{RunID: job.RunID, Owner: job.PR.Owner, Repo: job.PR.Repo, Number: job.PR.Number, Head: in.Head, Base: in.Base, Report: rep}
 	for i, f := range in.Findings {
-		e := verifyArtifactEntry{Key: f.Key, Merged: f.Comment}
+		e := verifyArtifactEntry{Key: f.Key, LineageID: f.Comment.LineageID, Merged: f.Comment}
 		if i < len(verified) {
 			e.Verified = &verified[i]
 		}

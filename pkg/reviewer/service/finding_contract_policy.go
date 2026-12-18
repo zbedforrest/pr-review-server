@@ -16,6 +16,7 @@ func EnforceAgentFindingContractPolicy(comments []types.LineComment) {
 		if types.ValidateFindingContract(comment.FindingContract) != nil &&
 			strings.EqualFold(strings.TrimSpace(comment.Importance), "CRITICAL") {
 			comment.Importance = "MEDIUM"
+			comment.AppendLineageEvent("contract_policy", types.LineageActionDemoted, "invalid_contract")
 		}
 	}
 }
@@ -47,10 +48,20 @@ func EnforceFindingContractPolicy(comments []types.LineComment) {
 			contract.FindingKind == "design_opinion" ||
 			contract.FindingKind == "description_drift" ||
 			contract.FindingKind == "test_quality" {
+			if comment.LineageID != "" && strings.TrimSpace(comment.Importance) != "" && !strings.EqualFold(strings.TrimSpace(comment.Importance), "LOW") {
+				reason := "non_defect_kind"
+				if discounted {
+					reason = "self_discounted"
+				} else if contract.Materiality == "future_condition_only" || contract.Materiality == "no_user_impact" {
+					reason = contract.Materiality
+				}
+				comment.AppendLineageEvent("contract_policy", types.LineageActionDemoted, reason)
+			}
 			comment.Importance = "LOW"
 		} else if contract.Materiality == "unknown" &&
 			strings.EqualFold(strings.TrimSpace(comment.Importance), "CRITICAL") {
 			comment.Importance = "MEDIUM"
+			comment.AppendLineageEvent("contract_policy", types.LineageActionDemoted, "unknown_materiality")
 		}
 	}
 }

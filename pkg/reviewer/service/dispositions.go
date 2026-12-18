@@ -13,11 +13,13 @@ import (
 // firstPassClaim is one first-pass comment as handed to the agent, with the
 // server-assigned id the agent uses to account for it.
 type firstPassClaim struct {
-	SourceID    string `json:"source_id"`
-	FilePath    string `json:"file_path"`
-	LineNumber  int    `json:"line_number"`
-	CommentBody string `json:"comment_body"`
-	Importance  string `json:"importance,omitempty"`
+	SourceID      string               `json:"source_id"`
+	FilePath      string               `json:"file_path"`
+	LineNumber    int                  `json:"line_number"`
+	CommentBody   string               `json:"comment_body"`
+	Importance    string               `json:"importance,omitempty"`
+	LineageID     string               `json:"-"`
+	LineageEvents []types.LineageEvent `json:"-"`
 }
 
 func firstPassClaims(comments []types.LineComment) []firstPassClaim {
@@ -30,6 +32,7 @@ func firstPassClaims(comments []types.LineComment) []firstPassClaim {
 		claims = append(claims, firstPassClaim{
 			SourceID: fmt.Sprintf("FP-%d", len(claims)+1), FilePath: c.FilePath, LineNumber: c.LineNumber,
 			CommentBody: c.CommentBody, Importance: c.Importance,
+			LineageID: c.LineageID, LineageEvents: types.CloneLineageEvents(c.LineageEvents),
 		})
 	}
 	return claims
@@ -183,6 +186,15 @@ func ApplyDispositionsWithEvidenceRefs(agentOut []types.LineComment, claims []fi
 }
 
 func applyDispositions(agentOut []types.LineComment, claims []firstPassClaim, resolves func(types.EvidenceRef) bool) (findings, active, records []types.LineComment) {
+	var claimLineage map[string]string
+	for _, claim := range claims {
+		if claim.LineageID != "" {
+			if claimLineage == nil {
+				claimLineage = make(map[string]string, len(claims))
+			}
+			claimLineage[claim.SourceID] = claim.LineageID
+		}
+	}
 	confirmedBy := map[string]string{}
 	rejected := map[string]*types.Disposition{}
 	for _, c := range agentOut {
@@ -203,8 +215,16 @@ func applyDispositions(agentOut []types.LineComment, claims []firstPassClaim, re
 		// Only an ordinary finding can cover a claim; a SUMMARY or CHECK entry
 		// tagging sources would otherwise retire the claim with nothing behind it.
 		if c.FilePath != "SUMMARY" && c.FilePath != checkFilePath {
+			linked := false
 			for _, src := range c.Sources {
 				confirmedBy[src] = mergeTarget(c)
+				if pid := claimLineage[src]; pid != "" {
+					c.AddLineageParent(pid)
+					linked = true
+				}
+			}
+			if linked {
+				c.AppendLineageEvent("dispositions", types.LineageActionClustered, "sources")
 			}
 		}
 		findings = append(findings, c)
@@ -214,24 +234,31 @@ func applyDispositions(agentOut []types.LineComment, claims []firstPassClaim, re
 		record := types.LineComment{
 			FilePath: claim.FilePath, LineNumber: claim.LineNumber, CommentBody: claim.CommentBody,
 			Importance: claim.Importance, Provenance: "first-pass",
-			Original: &types.OriginalClaim{SourceID: claim.SourceID, FilePath: claim.FilePath, LineNumber: claim.LineNumber, Importance: claim.Importance, Comment: claim.CommentBody},
+			Original:      &types.OriginalClaim{SourceID: claim.SourceID, FilePath: claim.FilePath, LineNumber: claim.LineNumber, Importance: claim.Importance, Comment: claim.CommentBody},
+			LineageID:     claim.LineageID,
+			LineageEvents: types.CloneLineageEvents(claim.LineageEvents),
 		}
 		critical := strings.EqualFold(strings.TrimSpace(claim.Importance), "CRITICAL")
 		switch {
 		case hasKey(confirmedBy, claim.SourceID):
 			record.State, record.Inactive, record.MergedInto, record.MergeBasis = StateMerged, true, confirmedBy[claim.SourceID], "sources"
+			record.AppendLineageEvent("dispositions", types.LineageActionClustered, "sources")
 			records = append(records, record)
 		case rejected[claim.SourceID] != nil && critical:
 			record.State, record.Assessment = StateUnverified, rejected[claim.SourceID]
+			record.AppendLineageEvent("dispositions", types.LineageActionKept, "critical_disputed")
 			active = append(active, record)
 		case rejected[claim.SourceID] != nil:
 			record.State, record.Inactive, record.Assessment = StateRejected, true, rejected[claim.SourceID]
+			record.AppendLineageEvent("dispositions", types.LineageActionDropped, "agent_rejected")
 			records = append(records, record)
 		case critical:
 			record.State = StateUnverified
+			record.AppendLineageEvent("dispositions", types.LineageActionKept, "critical_unexamined")
 			active = append(active, record)
 		default:
 			record.State, record.Inactive = StateUnverified, true
+			record.AppendLineageEvent("dispositions", types.LineageActionDropped, "unexamined_non_critical")
 			records = append(records, record)
 		}
 	}

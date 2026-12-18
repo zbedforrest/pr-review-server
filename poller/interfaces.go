@@ -138,7 +138,9 @@ type ReviewResult struct {
 	// prompt; copied onto the sidecar's ReviewRunInfo. Nil when none did.
 	LinkedTickets []string
 
-	Spans []payload.Span
+	Spans          []payload.Span
+	IncludeLineage bool
+	KilledFindings []types.LineComment
 }
 
 // ReviewGeneratorConfig contains configuration for generating a review
