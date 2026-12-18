@@ -261,7 +261,7 @@ func (p *Poller) replyReader() publisher.ReplyReader {
 
 func (p *Poller) replyResponder() publisher.Responder {
 	return func(ctx context.Context, req publisher.ReplyRequest) (publisher.ReplyDecision, error) {
-		token, err := p.ghClientConcrete.CurrentToken(ctx)
+		token, err := p.ghClientConcrete.CloneToken(ctx, req.Owner, req.Repo)
 		if err != nil {
 			return publisher.ReplyDecision{}, fmt.Errorf("get GitHub token: %w", err)
 		}

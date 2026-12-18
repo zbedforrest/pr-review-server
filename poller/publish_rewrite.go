@@ -107,7 +107,7 @@ func (p *Poller) rewriteReview(ctx context.Context, execution *reviewExecution, 
 	if p.cfg.PublishRewriteBudgetUSD > 0 && rewriteSpent(day, 0) >= p.cfg.PublishRewriteBudgetUSD {
 		return skip("over_budget")
 	}
-	cfg := p.verifyAgentConfigForRun(ctx, base.CloneRootDir, job.RunID, execution.ExecutionAttempt)
+	cfg := p.verifyAgentConfigForRun(ctx, base.CloneRootDir, job.PR.Owner, job.PR.Repo, job.RunID, execution.ExecutionAttempt)
 	cfg.Backend, cfg.Model = service.AgentBackendClaude, p.cfg.PublishRewriteModel
 	cfg.WallClock = time.Duration(p.cfg.PublishRewriteWallClockSec) * time.Second
 	cfg.MaxTurns = 3

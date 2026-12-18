@@ -575,7 +575,7 @@ func TestTranscriptsIndependentOfReviewSpans(t *testing.T) {
 	assert.NotNil(t, agentCfg.LogSink)
 	assert.Nil(t, agentCfg.FailureLogSink)
 
-	verifyCfg := p.verifyAgentConfigForRun(context.Background(), t.TempDir(), job.RunID, exec.ExecutionAttempt)
+	verifyCfg := p.verifyAgentConfigForRun(context.Background(), t.TempDir(), job.PR.Owner, job.PR.Repo, job.RunID, exec.ExecutionAttempt)
 	assert.False(t, verifyCfg.RecordSpans)
 	assert.NotNil(t, verifyCfg.LogSink)
 	assert.Nil(t, verifyCfg.FailureLogSink)
