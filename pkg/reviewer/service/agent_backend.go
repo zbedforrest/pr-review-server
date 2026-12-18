@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"pr-review-server/pkg/reviewer/llm"
 	"pr-review-server/pkg/reviewer/runconfig"
 )
 
@@ -140,6 +141,7 @@ func (r agentRuntime) argsWithToolsAndSchema(prompt, tools, jsonSchema string) [
 			"--output-format", "stream-json",
 			"--verbose", // required by `claude` when combining --print + stream-json
 		}
+		args = append(args, llm.ClaudeCodeIsolationArgs()...)
 		if jsonSchema != "" {
 			args = append(args, "--json-schema", jsonSchema)
 		}
@@ -166,6 +168,9 @@ func (r agentRuntime) argsWithToolsAndSchema(prompt, tools, jsonSchema string) [
 		"-c", `model_providers.openrouter.request_max_retries=8`,
 		"-c", `model_providers.openrouter.stream_max_retries=8`,
 		"-c", `web_search="disabled"`,
+		// The reviewed checkout's AGENTS.md and skills must not become instructions.
+		"-c", "project_doc_max_bytes=0",
+		"-c", "skills.include_instructions=false",
 		"-c", "model_reasoning_effort=" + strconv.Quote(r.effort),
 		// These settings affect model-invoked shell commands, not the Codex
 		// process itself. Codex can still authenticate to OpenRouter, while its
