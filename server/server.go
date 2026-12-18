@@ -114,6 +114,9 @@ type Server struct {
 	approvalLimiter     approvalModelLimiter
 	// publishOptOutMu serialises the read-modify-write of the opt-out list.
 	publishOptOutMu sync.Mutex
+	// userAdmissionLocks holds a *sync.Mutex per user ID. In-process is
+	// enough because the service runs as a single instance.
+	userAdmissionLocks sync.Map
 	// teams resolves team: entries of the author allowlists; shared with the
 	// poller so validation and the gates see one cache.
 	teams *github.TeamResolver
@@ -874,7 +877,12 @@ func (s *Server) handleTriggerReview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		job.SkipPublish = req.Publish != nil && !*req.Publish
-		if err := s.poller.ProcessReviewJob(context.Background(), job); err != nil {
+		denial, err := s.admitUnderUserCap(user, func() error { return s.poller.ProcessReviewJob(context.Background(), job) })
+		if denial != nil {
+			writeLegacyDenial(w, "trigger-review", req.Owner, req.Repo, denial)
+			return
+		}
+		if err != nil {
 			if isAdmissionConflict(err) {
 				log.Printf("[API] trigger-review: PR %s/%s#%d lost admission race, returning 409", req.Owner, req.Repo, req.Number)
 				writeLegacyConflict(w, "Review already in progress for this PR")
@@ -992,6 +1000,10 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 	if canon := ghPR.GetBase().GetRepo(); canon.GetOwner().GetLogin() != "" && canon.GetName() != "" {
 		if canon.GetOwner().GetLogin() != req.Owner || canon.GetName() != req.Repo {
 			req.Owner, req.Repo = canon.GetOwner().GetLogin(), canon.GetName()
+			if denial := s.checkReviewTarget(req.Owner, req.Repo); denial != nil {
+				writeLegacyDenial(w, "generate-review", req.Owner, req.Repo, denial)
+				return
+			}
 			if inFlight() {
 				return
 			}
@@ -1038,7 +1050,12 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		job.SkipPublish = req.Publish != nil && !*req.Publish
-		if err := s.poller.ProcessReviewJob(context.Background(), job); err != nil {
+		denial, err := s.admitUnderUserCap(requester, func() error { return s.poller.ProcessReviewJob(context.Background(), job) })
+		if denial != nil {
+			writeLegacyDenial(w, "generate-review", req.Owner, req.Repo, denial)
+			return
+		}
+		if err != nil {
 			if isAdmissionConflict(err) {
 				log.Printf("[API] generate-review: PR %s/%s#%d lost admission race, returning 409", req.Owner, req.Repo, req.Number)
 				writeLegacyConflict(w, "Review already in progress for this PR")

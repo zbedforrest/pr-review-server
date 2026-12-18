@@ -1,15 +1,20 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"pr-review-server/config"
 	"pr-review-server/db"
 	gh "pr-review-server/github"
+	"pr-review-server/pkg/reviewer/runconfig"
+	"pr-review-server/poller"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -43,12 +48,19 @@ var admissionEndpoints = []admissionEndpoint{
 	}},
 }
 
+const admissionPRJSON = `{"number":1,"title":"Test PR","state":"open","draft":false,"user":{"login":"alice"},"head":{"sha":"0123456789abcdef0123456789abcdef01234567"}}`
+
 func newAdmissionServer(t *testing.T) (*Server, *db.GormDB, *reviewAPITestPoller, *db.User, *db.User) {
 	t.Helper()
-	mockGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return newAdmissionServerWithGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"number":1,"title":"Test PR","state":"open","draft":false,"user":{"login":"alice"},"head":{"sha":"0123456789abcdef0123456789abcdef01234567"}}`)
-	}))
+		_, _ = fmt.Fprint(w, admissionPRJSON)
+	})
+}
+
+func newAdmissionServerWithGitHub(t *testing.T, github http.HandlerFunc) (*Server, *db.GormDB, *reviewAPITestPoller, *db.User, *db.User) {
+	t.Helper()
+	mockGH := httptest.NewServer(github)
 	t.Cleanup(mockGH.Close)
 	s, database := newTestServerWithGH(t, "reviewer", gh.NewTestClient(mockGH.URL, "reviewer"))
 	t.Cleanup(func() { _ = database.Close() })
@@ -139,4 +151,91 @@ func TestReviewAdmission_CapCountsOnlyTodaysRunsOfThisUser(t *testing.T) {
 
 	s.cfg.UserReviewDailyCap = 0
 	assert.Nil(t, s.checkUserReviewCap(member), "0 removes the bound")
+}
+
+func TestReviewAdmission_TargetTransferredOutOfOrgIsRefused(t *testing.T) {
+	for _, ep := range admissionEndpoints[1:] {
+		t.Run(ep.name, func(t *testing.T) {
+			s, _, apiPoller, member, _ := newAdmissionServerWithGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprint(w, `{"number":1,"title":"Test PR","state":"open","user":{"login":"alice"},"head":{"sha":"0123456789abcdef0123456789abcdef01234567"},"base":{"repo":{"name":"example","owner":{"login":"elsewhere"}}}}`)
+			})
+
+			w := ep.call(s, member, "acme", "example", 1)
+			assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), "elsewhere/example is outside the repositories this deployment reviews")
+			assert.Empty(t, apiPoller.jobs)
+		})
+	}
+}
+
+type serialAdmissionPoller struct {
+	*reviewAPITestPoller
+	mu sync.Mutex
+}
+
+func (p *serialAdmissionPoller) PrepareReviewJob(pr gh.PullRequest, requested runconfig.Overrides, force bool, triggerSource string, requestedByUserID *int) (poller.ReviewJob, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.reviewAPITestPoller.PrepareReviewJob(pr, requested, force, triggerSource, requestedByUserID)
+}
+
+func (p *serialAdmissionPoller) ProcessReviewJob(ctx context.Context, job poller.ReviewJob) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.reviewAPITestPoller.ProcessReviewJob(ctx, job)
+}
+
+func TestReviewAdmission_ParallelRequestsCannotExceedTheCap(t *testing.T) {
+	const parallel = 3
+	for _, ep := range admissionEndpoints {
+		t.Run(ep.name, func(t *testing.T) {
+			var arrived sync.WaitGroup
+			arrived.Add(parallel)
+			allArrived := make(chan struct{})
+			go func() { arrived.Wait(); close(allArrived) }()
+			var once sync.Map
+			s, _, apiPoller, member, _ := newAdmissionServerWithGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+				if _, seen := once.LoadOrStore(r.URL.Path, true); !seen {
+					arrived.Done()
+				}
+				select {
+				case <-allArrived:
+				case <-time.After(2 * time.Second):
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprint(w, admissionPRJSON)
+			})
+			serial := &serialAdmissionPoller{reviewAPITestPoller: apiPoller}
+			s.SetPoller(serial)
+
+			codes := make([]int, parallel)
+			var done sync.WaitGroup
+			for i := range parallel {
+				done.Add(1)
+				go func() {
+					defer done.Done()
+					codes[i] = ep.call(s, member, "acme", "example", i+1).Code
+				}()
+			}
+			done.Wait()
+
+			accepted, capped := 0, 0
+			for _, code := range codes {
+				switch code {
+				case ep.accepted:
+					accepted++
+				case http.StatusTooManyRequests:
+					capped++
+				}
+			}
+			assert.Equal(t, 1, accepted, "codes=%v", codes)
+			assert.Equal(t, parallel-1, capped, "codes=%v", codes)
+			assert.Len(t, apiPoller.jobs, 1)
+		})
+	}
+}
+
+func TestUserReviewCapCeilingMatchesTheRunListLimit(t *testing.T) {
+	assert.Equal(t, db.MaxReviewRunListLimit, config.MaxUserReviewDailyCap)
 }

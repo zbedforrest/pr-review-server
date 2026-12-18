@@ -576,7 +576,7 @@ func Load() *Config {
 		MentionPublishDrafts:        strings.EqualFold(strings.TrimSpace(os.Getenv("MENTION_PUBLISH_DRAFTS")), "true"),
 		MentionDailyCap:             getNonNegativeEnvIntOrDefault("MENTION_DAILY_CAP", 6),
 		ReviewExtraTargets:          getEnvListOrDefault("REVIEW_EXTRA_TARGETS", nil, normalizeLogin),
-		UserReviewDailyCap:          getNonNegativeEnvIntOrDefault("USER_REVIEW_DAILY_CAP", 60),
+		UserReviewDailyCap:          userReviewDailyCap(getNonNegativeEnvIntOrDefault("USER_REVIEW_DAILY_CAP", 60)),
 		DisableSettleFooter:         strings.EqualFold(strings.TrimSpace(os.Getenv("PUBLISH_SETTLE_FOOTER")), "false"),
 		HealthJobToken:              os.Getenv("HEALTH_JOB_TOKEN"),
 		FeedbackDigest:              strings.EqualFold(strings.TrimSpace(os.Getenv("FEEDBACK_DIGEST")), "true"),
@@ -631,6 +631,18 @@ func Load() *Config {
 		ReviewSpans:                 reviewSpansEnabled(os.Getenv("REVIEW_SPANS")),
 		ReviewTranscripts:           reviewTranscriptPolicy(os.Getenv("REVIEW_TRANSCRIPTS")),
 	}
+}
+
+// MaxUserReviewDailyCap is the most runs the admission count can read, the
+// database's review run list limit.
+const MaxUserReviewDailyCap = 500
+
+func userReviewDailyCap(n int) int {
+	if n > MaxUserReviewDailyCap {
+		log.Printf("[CONFIG] USER_REVIEW_DAILY_CAP=%d is above %d, using %d", n, MaxUserReviewDailyCap, MaxUserReviewDailyCap)
+		return MaxUserReviewDailyCap
+	}
+	return n
 }
 
 func reviewSpansEnabled(raw string) bool {

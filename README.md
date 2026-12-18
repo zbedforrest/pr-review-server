@@ -93,7 +93,7 @@ The most common ones:
 | `POLLING_INTERVAL` | No | GitHub poll cadence, default `1m` |
 | `DISABLE_POLLING` | No | Run purely as an on-demand review API |
 | `REVIEW_EXTRA_TARGETS` | No | Comma-separated owners or `owner/repo` entries reviewable on request (dashboard, `generate-review`, `trigger-review`, `POST /api/v1/review-runs`) besides `GITHUB_ORG_NAME`'s repositories. Other targets get 403. With neither set, any target the GitHub credentials can read is allowed |
-| `USER_REVIEW_DAILY_CAP` | No | Reviews one non-admin user may request per UTC day across those endpoints, default `60`, `0` for no bound. Past it the request gets 429 |
+| `USER_REVIEW_DAILY_CAP` | No | Reviews one non-admin user may request per UTC day across those endpoints, default `60`, `0` for no bound, at most `500`. Past it the request gets 429 |
 | `MENTION_HANDLE` | No | App login mentioned to request a review (`@<handle> review`) by a repository owner, member or collaborator, the PR author included. Default `prism-pr-review-server`, empty disables |
 | `MENTION_DAILY_CAP` | No | Mention-triggered reviews per PR per UTC day, default `6`, `0` for no bound. A request past it is settled without a review |
 | `MENTION_PUBLISH_DRAFTS` | No | `true` lets a mention on a draft PR post its review; default off, drafts get a dashboard-only review |

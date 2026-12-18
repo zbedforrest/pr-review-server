@@ -719,3 +719,14 @@ func TestReviewCapsDefaultAndKeepDefaultOnTypos(t *testing.T) {
 		t.Fatalf("got %d, %d, want 60, 0", cfg.UserReviewDailyCap, cfg.MentionDailyCap)
 	}
 }
+
+func TestUserReviewDailyCapIsClampedToTheCountableRuns(t *testing.T) {
+	t.Setenv("USER_REVIEW_DAILY_CAP", "501")
+	if got := Load().UserReviewDailyCap; got != MaxUserReviewDailyCap {
+		t.Fatalf("UserReviewDailyCap = %d, want %d", got, MaxUserReviewDailyCap)
+	}
+	t.Setenv("USER_REVIEW_DAILY_CAP", "500")
+	if got := Load().UserReviewDailyCap; got != 500 {
+		t.Fatalf("UserReviewDailyCap = %d, want 500", got)
+	}
+}
