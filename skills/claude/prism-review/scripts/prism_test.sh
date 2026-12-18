@@ -276,6 +276,25 @@ assert_eq "$origin_status" "2"
 assert_contains "$(cat "$TEST_TMP/origin.err")" "run ID or review findings URL"
 assert_eq "$(cat "$FAKE_TRACE")" ""
 
+for rejected_base in http://prism.example.test http://localhost.attacker.example \
+  http://localhost:@attacker.example http://127.0.0.1@attacker.example/ http://attacker.example/localhost; do
+  : >"$FAKE_TRACE"
+  set +e
+  PRISM_BASE_URL="$rejected_base" "$CLIENT" capabilities >"$TEST_TMP/http.out" 2>"$TEST_TMP/http.err"
+  http_status=$?
+  set -e
+  assert_eq "$http_status" "2"
+  assert_contains "$(cat "$TEST_TMP/http.err")" "PRISM_BASE_URL must use https://"
+  assert_eq "$(cat "$FAKE_TRACE")" ""
+done
+
+for allowed_base in http://localhost:7769 http://127.0.0.1:8080/ http://[::1]:8080 http://localhost \
+  https://prism.example.test; do
+  : >"$FAKE_TRACE"
+  PRISM_BASE_URL="$allowed_base" "$CLIENT" capabilities >/dev/null
+  assert_contains "$(cat "$FAKE_TRACE")" "GET	${allowed_base%/}/api/v1/review-capabilities"
+done
+
 export FAKE_V1_CREATE_CODE=202_invalid
 : >"$FAKE_TRACE"
 set +e
