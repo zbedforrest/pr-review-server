@@ -1,6 +1,7 @@
-package main
+package spanflame
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -24,4 +25,16 @@ func RenderHTML(w io.Writer, rep Report) error {
 	)
 	_, err = replacer.WriteString(w, htmlTemplate)
 	return err
+}
+
+func RenderSidecarHTML(body []byte, name, title string) ([]byte, error) {
+	rep, err := BuildReportFromSidecar(body, name, title)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := RenderHTML(&buf, rep); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }

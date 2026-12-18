@@ -15,8 +15,40 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"pr-review-server/internal/spanflame"
 	"pr-review-server/pkg/reviewer/payload"
 )
+
+type (
+	GroupInput  = spanflame.GroupInput
+	ValueEntry  = spanflame.ValueEntry
+	Report      = spanflame.Report
+	Headline    = spanflame.Headline
+	TreeView    = spanflame.TreeView
+	Node        = spanflame.Node
+	ReviewView  = spanflame.ReviewView
+	SidecarFile = spanflame.SidecarFile
+)
+
+var (
+	LoadValuesFile = spanflame.LoadValuesFile
+	BuildReport    = spanflame.BuildReport
+	buildReport    = spanflame.BuildReportWithWarnings
+	RenderHTML     = spanflame.RenderHTML
+	WriteFolded    = spanflame.WriteFolded
+)
+
+func buildReviewTree(rawSpans []payload.Span, _ any, _ bool) *TreeView {
+	return spanflame.BuildReviewTree(rawSpans)
+}
+
+func buildAggregateTree(reviews []ReviewView, hasValues bool) *TreeView {
+	return spanflame.BuildAggregateTree(reviews, hasValues)
+}
+
+func intervalsOverlap(a1, a2, b1, b2 float64) bool {
+	return spanflame.IntervalsOverlap(a1, a2, b1, b2)
+}
 
 var updateGolden = flag.Bool("update", false, "update golden files in testdata/golden")
 

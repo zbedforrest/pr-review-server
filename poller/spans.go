@@ -18,12 +18,21 @@ import (
 	"strings"
 	"time"
 
+	"pr-review-server/gcs"
 	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/service"
 )
 
 func (p *Poller) spansEnabled() bool {
 	return p != nil && p.cfg != nil && p.cfg.ReviewSpans
+}
+
+func (p *Poller) reviewSpansURL(exec *reviewExecution) string {
+	if !p.spansEnabled() || exec == nil || exec.Job.RunID == "" {
+		return ""
+	}
+	pr := exec.Job.PR
+	return "/reviews/spans/" + gcs.ReviewRunFileName(pr.Owner, pr.Repo, pr.Number, pr.CommitSHA, exec.Job.RunID)
 }
 
 func (p *Poller) transcriptPolicy() string {

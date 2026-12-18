@@ -827,6 +827,7 @@ func (p *Poller) runAgentStage(ctx context.Context, execution *reviewExecution, 
 
 	result.Checks = agentOut.Checks
 	applyProfileHeader(result, execution)
+	result.SpansURL = p.reviewSpansURL(execution)
 	modelName := llm.ProModelName()
 	if !execution.Job.Config.Effective.FirstPass.Enabled {
 		modelName = applyAgentUsage(result, agentOut)
@@ -4186,6 +4187,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 		} else {
 			// Legacy HTML report path.
 			applyProfileHeader(result, execution)
+			result.SpansURL = p.reviewSpansURL(execution)
 			htmlContent := service.GenerateHTMLReportContent(result, pr.Number, pr.Owner, pr.Repo, pr.CommitSHA, llm.ProModelName(), p.reportPublishView(result))
 			if htmlContent == nil {
 				err = fmt.Errorf("failed to generate HTML content")

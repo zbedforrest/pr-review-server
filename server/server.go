@@ -415,7 +415,7 @@ func (s *Server) Start() error {
 	http.Handle("/api/v1/approval-candidates/revalidate", withV1Auth(authMiddleware, s.handleApprovalRevalidate))
 
 	// Static content (protected - reviews contain sensitive code)
-	http.Handle("/reviews/", withAuth(s.handleReviewFromGCS))
+	s.registerReviewRoutes(http.DefaultServeMux, withAuth)
 
 	// Agent deep-link redirect (not protected: it carries no review content,
 	// only the PR coordinates already visible on GitHub)
