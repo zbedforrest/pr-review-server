@@ -1138,8 +1138,8 @@ func (r ReplyReactor) settlePendingReaction(ctx context.Context, t db.PublishedR
 // thumbs-down on its root comment. The rollup on the listed comment says
 // whether anyone did; who did takes one more call per such root. Reactions do
 // not move a PR's updated_at, so one left on a quiet PR is seen on the next
-// full scan. Shadow mode writes nothing to a finding's state, like its
-// budget path. complete is false when a reactions read failed, so the
+// full scan. A CRITICAL finding stays open. Shadow mode writes nothing to a
+// finding's state, like its budget path. complete is false when a reactions read failed, so the
 // caller keeps the PR's watermark where it is and retries next scan.
 func (r ReplyReactor) contestThumbsDown(ctx context.Context, t db.PublishedReplyTarget, state PRState, comments []ThreadComment, rep *ReplyReport) (complete bool, err error) {
 	lister, ok := r.GH.(ReactionLister)
@@ -1147,18 +1147,21 @@ func (r ReplyReactor) contestThumbsDown(ctx context.Context, t db.PublishedReply
 		return true, nil
 	}
 	complete = true
-	var states map[string]string
+	var findings map[string]db.PublishedFinding
 	for _, c := range comments {
 		fp, isRoot := t.Roots[c.ID]
 		if !isRoot || c.ThumbsDown == 0 {
 			continue
 		}
-		if states == nil {
-			if states, err = r.findingStates(t); err != nil {
+		if findings == nil {
+			if findings, err = r.findingRows(t); err != nil {
 				return false, err
 			}
 		}
-		if st := states[fp]; st != "" && st != db.PublishedStateOpen && st != db.PublishedStateResolved {
+		if st := findings[fp].State; st != "" && st != db.PublishedStateOpen && st != db.PublishedStateResolved {
+			continue
+		}
+		if criticalRow(findings[fp]) {
 			continue
 		}
 		reactions, err := lister.ListReactions(ctx, t.RepoOwner, t.RepoName, c.ID)
@@ -1186,16 +1189,22 @@ func (r ReplyReactor) contestThumbsDown(ctx context.Context, t db.PublishedReply
 	return complete, nil
 }
 
-func (r ReplyReactor) findingStates(t db.PublishedReplyTarget) (map[string]string, error) {
+func (r ReplyReactor) findingRows(t db.PublishedReplyTarget) (map[string]db.PublishedFinding, error) {
 	rows, err := r.Ledger.GetPublishedFindingsForPR(t.RepoOwner, t.RepoName, t.PRNumber)
 	if err != nil {
 		return nil, err
 	}
-	states := make(map[string]string, len(rows))
+	byFingerprint := make(map[string]db.PublishedFinding, len(rows))
 	for _, row := range rows {
-		states[row.Fingerprint] = row.State
+		byFingerprint[row.Fingerprint] = row
 	}
-	return states, nil
+	return byFingerprint, nil
+}
+
+// criticalRow reports whether a ledger row is a CRITICAL finding, which no
+// author verdict or thumbs-down may settle (see settleVerdict).
+func criticalRow(row db.PublishedFinding) bool {
+	return row.Severity == "critical"
 }
 
 // prContext collects the rest of PRism's review on the PR for the reply
