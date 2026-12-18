@@ -31,6 +31,18 @@ func ClaudeCodeCommand() string {
 	return defaultClaudeCodeCommand
 }
 
+// ClaudeCodeIsolationArgs stops the Claude Code CLI from loading hooks,
+// settings, MCP servers, plugins, CLAUDE.md, skills, commands or agents from
+// its working directory, which may be an untrusted pull request checkout.
+func ClaudeCodeIsolationArgs() []string {
+	return []string{
+		"--safe-mode",
+		"--setting-sources", "user",
+		"--strict-mcp-config",
+		"--disable-slash-commands",
+	}
+}
+
 // ClaudeCodeClient runs a single-shot review through the Claude Code CLI.
 type ClaudeCodeClient struct {
 	command string
@@ -90,6 +102,7 @@ func (c *ClaudeCodeClient) GetReview(prompt string) (string, int32, int32, int32
 		"--no-session-persistence",
 		"--system-prompt", claudeCodeSystemPrompt,
 	}
+	args = append(args, ClaudeCodeIsolationArgs()...)
 	if c.effort != "" {
 		args = append(args, "--effort", c.effort)
 	}
