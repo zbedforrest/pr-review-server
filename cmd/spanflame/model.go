@@ -12,6 +12,7 @@ type SidecarFile struct {
 }
 
 type ValueEntry struct {
+	Group   string  `json:"group,omitempty"`
 	Sidecar string  `json:"sidecar"`
 	SpanID  string  `json:"span_id"`
 	Found   float64 `json:"found"`

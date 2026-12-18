@@ -270,7 +270,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "flags:")
 	fmt.Fprintln(w, "  -o, --out PATH       write self-contained HTML report to PATH (default stdout when --folded is unset)")
 	fmt.Fprintln(w, "      --label NAME     label a group of sidecars (repeat to compare two groups)")
-	fmt.Fprintln(w, "      --values PATH    optional JSON file: [{sidecar, span_id, found, posted, lost}]")
+	fmt.Fprintln(w, "      --values PATH    optional JSON file: [{group?, sidecar, span_id, found, posted, lost}]")
 	fmt.Fprintln(w, "      --folded PATH    write folded-stack text (stack;path weight) to PATH (- for stdout)")
 	fmt.Fprintln(w, "      --weight METRIC  folded weight: seconds (ms), dollars (microdollars), input_tokens, output_tokens, reasoning_tokens")
 	fmt.Fprintln(w, "      --title TEXT     custom page title")

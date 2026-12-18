@@ -33,6 +33,56 @@ type valTotals struct {
 	Lost   float64
 }
 
+type loadedGroup struct {
+	Label    string
+	Sidecars []loadedSidecar
+}
+
+type sidecarRef struct {
+	groupIdx   int
+	sidecarIdx int
+}
+
+type aggExitCode struct {
+	seen  bool
+	mixed bool
+	value int
+}
+
+func (a *aggExitCode) observe(code *int) {
+	if code == nil {
+		return
+	}
+	if !a.seen {
+		a.seen = true
+		a.value = *code
+		return
+	}
+	if a.value != *code {
+		a.mixed = true
+	}
+}
+
+func (a *aggExitCode) merge(other aggExitCode) {
+	if !other.seen {
+		return
+	}
+	if other.mixed {
+		a.seen = true
+		a.mixed = true
+		return
+	}
+	a.observe(&other.value)
+}
+
+func (a aggExitCode) ptr() *int {
+	if !a.seen || a.mixed {
+		return nil
+	}
+	v := a.value
+	return &v
+}
+
 func BuildReport(groups []GroupInput, values []ValueEntry, title string) (Report, error) {
 	return buildReport(groups, values, title, os.Stderr)
 }
@@ -41,25 +91,33 @@ func buildReport(groups []GroupInput, values []ValueEntry, title string, warn io
 	if len(groups) == 0 {
 		return Report{}, fmt.Errorf("at least one input file or directory is required")
 	}
-	hasValues := len(values) > 0
-	rep := Report{
-		Title:     title,
-		HasValues: hasValues,
-		Groups:    make([]GroupReport, 0, len(groups)),
-	}
+	labels := resolveGroupLabels(groups)
+	loaded := make([]loadedGroup, 0, len(groups))
 	for i, g := range groups {
 		sidecars, err := loadGroupSidecars(g.Paths, warn)
 		if err != nil {
-			return Report{}, fmt.Errorf("group %q: %w", g.Label, err)
+			return Report{}, fmt.Errorf("group %q: %w", labels[i], err)
 		}
 		if len(sidecars) == 0 {
-			return Report{}, fmt.Errorf("group %q: no sidecar JSON files with spans found", g.Label)
+			return Report{}, fmt.Errorf("group %q: no sidecar JSON files with spans found", labels[i])
 		}
-		label := g.Label
-		if label == "" {
-			label = defaultGroupLabel(g.Paths, i)
+		loaded = append(loaded, loadedGroup{Label: labels[i], Sidecars: sidecars})
+	}
+
+	hasValues := len(values) > 0
+	matchedValues := matchReportValues(loaded, values, warn)
+
+	rep := Report{
+		Title:     title,
+		HasValues: hasValues,
+		Groups:    make([]GroupReport, 0, len(loaded)),
+	}
+	for i, lg := range loaded {
+		var groupVals []map[string]valTotals
+		if i < len(matchedValues) {
+			groupVals = matchedValues[i]
 		}
-		gr := buildGroupReport(label, sidecars, values, hasValues)
+		gr := buildGroupReport(lg.Label, lg.Sidecars, groupVals, hasValues)
 		rep.Groups = append(rep.Groups, gr)
 	}
 	if rep.Title == "" {
@@ -88,17 +146,82 @@ func LoadValuesFile(path string) ([]ValueEntry, error) {
 }
 
 func defaultGroupLabel(paths []string, idx int) string {
-	if len(paths) == 1 {
-		base := filepath.Base(filepath.Clean(paths[0]))
-		base = strings.TrimSuffix(base, filepath.Ext(base))
-		if base != "" && base != "." && base != string(filepath.Separator) {
-			return base
-		}
+	if base, ok := singlePathStem(paths); ok {
+		return base
 	}
 	if idx == 0 {
 		return "reviews"
 	}
 	return fmt.Sprintf("group-%d", idx+1)
+}
+
+func singlePathStem(paths []string) (string, bool) {
+	if len(paths) != 1 {
+		return "", false
+	}
+	base := filepath.Base(filepath.Clean(paths[0]))
+	base = strings.TrimSuffix(base, filepath.Ext(base))
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return "", false
+	}
+	return base, true
+}
+
+func defaultGroupLabelWithParent(paths []string, base string) string {
+	if stem, ok := singlePathStem(paths); !ok || stem != base {
+		return base
+	}
+	clean := filepath.Clean(paths[0])
+	parent := filepath.Base(filepath.Dir(clean))
+	if parent == "" || parent == "." || parent == ".." || parent == string(filepath.Separator) {
+		return base
+	}
+	return parent + "/" + base
+}
+
+func resolveGroupLabels(groups []GroupInput) []string {
+	labels := make([]string, len(groups))
+	isDefault := make([]bool, len(groups))
+	for i, g := range groups {
+		lbl := strings.TrimSpace(g.Label)
+		if lbl == "" {
+			isDefault[i] = true
+			lbl = defaultGroupLabel(g.Paths, i)
+		}
+		labels[i] = lbl
+	}
+
+	counts := make(map[string]int, len(labels))
+	for _, l := range labels {
+		counts[l]++
+	}
+	for i, l := range labels {
+		if counts[l] > 1 && isDefault[i] {
+			labels[i] = defaultGroupLabelWithParent(groups[i].Paths, l)
+		}
+	}
+
+	taken := make(map[string]bool, len(labels))
+	for _, l := range labels {
+		taken[l] = true
+	}
+	seen := make(map[string]bool, len(labels))
+	for i, l := range labels {
+		if !seen[l] {
+			seen[l] = true
+			continue
+		}
+		for n := 2; ; n++ {
+			cand := fmt.Sprintf("%s-%d", l, n)
+			if !taken[cand] && !seen[cand] {
+				labels[i] = cand
+				taken[cand] = true
+				seen[cand] = true
+				break
+			}
+		}
+	}
+	return labels
 }
 
 func loadGroupSidecars(paths []string, warn io.Writer) ([]loadedSidecar, error) {
@@ -165,7 +288,86 @@ func loadGroupSidecars(paths []string, warn io.Writer) ([]loadedSidecar, error) 
 			out = append(out, loadedSidecar{Path: clean, Doc: doc})
 		}
 	}
-	return out, nil
+	return dedupeGroupSidecars(out, warn), nil
+}
+
+func dedupeGroupSidecars(sidecars []loadedSidecar, warn io.Writer) []loadedSidecar {
+	if len(sidecars) <= 1 {
+		return sidecars
+	}
+	sort.Slice(sidecars, func(i, j int) bool {
+		return sidecars[i].Path < sidecars[j].Path
+	})
+	firstByRun := make(map[string]string, len(sidecars))
+	out := make([]loadedSidecar, 0, len(sidecars))
+	for _, sc := range sidecars {
+		runKey, runLabel := sidecarRunIdentity(sc.Doc)
+		if runKey != "" {
+			if firstPath, dup := firstByRun[runKey]; dup {
+				if warn != nil {
+					fmt.Fprintf(warn, "spanflame: warning: skipping duplicate %s (same run %s as %s)\n", sc.Path, runLabel, firstPath)
+				}
+				continue
+			}
+			firstByRun[runKey] = sc.Path
+		}
+		out = append(out, sc)
+	}
+	return out
+}
+
+func sidecarRunIdentity(doc SidecarFile) (string, string) {
+	if doc.ReviewRun != nil {
+		if id := strings.TrimSpace(doc.ReviewRun.RunID); id != "" {
+			return "run_id:" + id, id
+		}
+	}
+	if len(doc.Spans) == 0 {
+		return "", ""
+	}
+	byID := make(map[string]bool, len(doc.Spans))
+	var minStart time.Time
+	for _, sp := range doc.Spans {
+		if sp.ID != "" {
+			byID[sp.ID] = true
+		}
+		if !sp.Start.IsZero() && (minStart.IsZero() || sp.Start.Before(minStart)) {
+			minStart = sp.Start
+		}
+	}
+	var roots []payload.Span
+	for _, sp := range doc.Spans {
+		if sp.ParentID == "" || !byID[sp.ParentID] {
+			roots = append(roots, sp)
+		}
+	}
+	if len(roots) == 0 {
+		roots = doc.Spans
+	}
+	sort.SliceStable(roots, func(i, j int) bool {
+		return spanBefore(roots[i], roots[j])
+	})
+	root := roots[0]
+	for _, sp := range roots {
+		if sp.Stage == "review_run" || sp.ID == "run" {
+			root = sp
+			break
+		}
+	}
+	rootID := strings.TrimSpace(root.ID)
+	start := root.Start
+	if start.IsZero() {
+		start = minStart
+	}
+	if start.IsZero() && doc.ReviewRun != nil {
+		start = doc.ReviewRun.StartedAt
+	}
+	if rootID == "" || start.IsZero() {
+		return "", ""
+	}
+	ts := start.UTC().Format(time.RFC3339Nano)
+	label := rootID + "@" + ts
+	return "root:" + label, label
 }
 
 func readSidecarFile(path string, skipDecodeErr bool) (SidecarFile, string, error) {
@@ -186,55 +388,163 @@ func readSidecarFile(path string, skipDecodeErr bool) (SidecarFile, string, erro
 	return doc, "", nil
 }
 
-func matchSidecarValues(sc loadedSidecar, entries []ValueEntry) map[string]valTotals {
-	if len(entries) == 0 {
-		return nil
-	}
-	keys := make(map[string]bool, 8)
-	addKey := func(k string) {
+func sidecarMatchKeys(sc loadedSidecar) map[string]struct{} {
+	keys := make(map[string]struct{}, 12)
+	addExact := func(k string) {
 		k = strings.TrimSpace(k)
 		if k == "" {
 			return
 		}
-		keys[k] = true
-		keys[filepath.ToSlash(filepath.Clean(k))] = true
+		keys[k] = struct{}{}
+		keys[filepath.ToSlash(filepath.Clean(k))] = struct{}{}
 	}
-	addKey(sc.Path)
-	base := filepath.Base(sc.Path)
-	addKey(base)
-	addKey(strings.TrimSuffix(base, filepath.Ext(base)))
+	addPathKeys(keys, sc.Path)
 	if sc.Doc.ReviewRun != nil {
-		addKey(sc.Doc.ReviewRun.RunID)
-		addKey(sc.Doc.ReviewRun.JSONPath)
-		if sc.Doc.ReviewRun.JSONPath != "" {
-			jb := filepath.Base(sc.Doc.ReviewRun.JSONPath)
-			addKey(jb)
-			addKey(strings.TrimSuffix(jb, filepath.Ext(jb)))
+		addExact(sc.Doc.ReviewRun.RunID)
+		addPathKeys(keys, sc.Doc.ReviewRun.JSONPath)
+	}
+	return keys
+}
+
+func addPathKeys(keys map[string]struct{}, raw string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return
+	}
+	add := func(k string) {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			return
+		}
+		keys[k] = struct{}{}
+	}
+	addWithStem := func(k string) {
+		add(k)
+		ext := filepath.Ext(k)
+		if ext != "" && filepath.Base(k) != ext {
+			add(strings.TrimSuffix(k, ext))
 		}
 	}
 
-	out := make(map[string]valTotals)
-	for _, e := range entries {
-		k := strings.TrimSpace(e.Sidecar)
-		if !keys[k] && !keys[filepath.ToSlash(filepath.Clean(k))] {
+	add(raw)
+	slash := filepath.ToSlash(filepath.Clean(raw))
+	addWithStem(slash)
+
+	trimmed := strings.TrimLeft(slash, "/")
+	parts := strings.Split(trimmed, "/")
+	for i := range parts {
+		if parts[i] == "" || parts[i] == "." || parts[i] == ".." {
 			continue
 		}
-		cur := out[e.SpanID]
-		cur.Found += sanitizeNonNeg(e.Found)
-		cur.Posted += sanitizeNonNeg(e.Posted)
-		cur.Lost += sanitizeNonNeg(e.Lost)
-		out[e.SpanID] = cur
+		addWithStem(strings.Join(parts[i:], "/"))
+	}
+}
+
+func lookupSidecarMatches(idx map[string][]sidecarRef, rawKey, normKey string) []sidecarRef {
+	if len(idx) == 0 {
+		return nil
+	}
+	if rawKey == normKey {
+		return idx[rawKey]
+	}
+	a := idx[rawKey]
+	b := idx[normKey]
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	out := make([]sidecarRef, 0, len(a)+len(b))
+	seen := make(map[sidecarRef]bool, len(a)+len(b))
+	for _, ref := range a {
+		if !seen[ref] {
+			seen[ref] = true
+			out = append(out, ref)
+		}
+	}
+	for _, ref := range b {
+		if !seen[ref] {
+			seen[ref] = true
+			out = append(out, ref)
+		}
 	}
 	return out
 }
 
-func buildGroupReport(label string, sidecars []loadedSidecar, values []ValueEntry, hasValues bool) GroupReport {
+func matchReportValues(groups []loadedGroup, entries []ValueEntry, warn io.Writer) [][]map[string]valTotals {
+	if len(entries) == 0 {
+		return nil
+	}
+	allMatches := make(map[string][]sidecarRef)
+	groupMatches := make(map[string]map[string][]sidecarRef, len(groups))
+	matched := make([][]map[string]valTotals, len(groups))
+
+	for gi, g := range groups {
+		matched[gi] = make([]map[string]valTotals, len(g.Sidecars))
+		gIdx := make(map[string][]sidecarRef)
+		groupMatches[g.Label] = gIdx
+		for si, sc := range g.Sidecars {
+			ref := sidecarRef{groupIdx: gi, sidecarIdx: si}
+			for k := range sidecarMatchKeys(sc) {
+				allMatches[k] = append(allMatches[k], ref)
+				gIdx[k] = append(gIdx[k], ref)
+			}
+		}
+	}
+
+	for _, e := range entries {
+		rawKey := strings.TrimSpace(e.Sidecar)
+		if rawKey == "" {
+			continue
+		}
+		normKey := filepath.ToSlash(filepath.Clean(rawKey))
+		group := strings.TrimSpace(e.Group)
+
+		var matches []sidecarRef
+		if group != "" {
+			matches = lookupSidecarMatches(groupMatches[group], rawKey, normKey)
+		} else {
+			matches = lookupSidecarMatches(allMatches, rawKey, normKey)
+		}
+		if len(matches) == 0 {
+			continue
+		}
+		if len(matches) > 1 {
+			if warn != nil {
+				if group != "" {
+					fmt.Fprintf(warn, "spanflame: warning: skipping ambiguous values entry for group %q sidecar %q span %q (matches %d sidecars)\n", group, rawKey, e.SpanID, len(matches))
+				} else {
+					fmt.Fprintf(warn, "spanflame: warning: skipping ambiguous values entry for sidecar %q span %q (matches %d sidecars; scope by group or path suffix)\n", rawKey, e.SpanID, len(matches))
+				}
+			}
+			continue
+		}
+		ref := matches[0]
+		m := matched[ref.groupIdx][ref.sidecarIdx]
+		if m == nil {
+			m = make(map[string]valTotals)
+			matched[ref.groupIdx][ref.sidecarIdx] = m
+		}
+		cur := m[e.SpanID]
+		cur.Found += sanitizeNonNeg(e.Found)
+		cur.Posted += sanitizeNonNeg(e.Posted)
+		cur.Lost += sanitizeNonNeg(e.Lost)
+		m[e.SpanID] = cur
+	}
+	return matched
+}
+
+func buildGroupReport(label string, sidecars []loadedSidecar, sidecarVals []map[string]valTotals, hasValues bool) GroupReport {
 	reviews := make([]ReviewView, 0, len(sidecars))
 	var sumSec, sumDol, sumIn, sumOut, sumReas float64
 	var sumFound, sumPosted, sumLost float64
 
 	for i, sc := range sidecars {
-		sv := matchSidecarValues(sc, values)
+		var sv map[string]valTotals
+		if i < len(sidecarVals) {
+			sv = sidecarVals[i]
+		}
 		tree := buildReviewTree(sc.Doc.Spans, sv, hasValues)
 		rv := ReviewView{
 			ID:        fmt.Sprintf("review-%d", i+1),
@@ -579,6 +889,7 @@ func buildAggregateTree(reviews []ReviewView, hasValues bool) *TreeView {
 		model           string
 		command         string
 		status          string
+		exitCode        aggExitCode
 		count           int
 		sumStartSec     float64
 		sumDurSec       float64
@@ -608,12 +919,12 @@ func buildAggregateTree(reviews []ReviewView, hasValues bool) *TreeView {
 			idToKey[n.ID] = n.Key
 		}
 
-		// Merge duplicate keys within one sidecar (e.g. retry attempts of the same stage invocation).
 		type perReviewNode struct {
 			node      Node
 			parentKey string
 			minStart  float64
 			sumDur    float64
+			exitCode  aggExitCode
 		}
 		local := make(map[string]*perReviewNode, len(rv.Tree.Nodes))
 		localOrder := make([]string, 0, len(rv.Tree.Nodes))
@@ -634,23 +945,21 @@ func buildAggregateTree(reviews []ReviewView, hasValues bool) *TreeView {
 				existing.node.SelfPosted += n.SelfPosted
 				existing.node.SelfLost += n.SelfLost
 				existing.node.OutputBytes += n.OutputBytes
-				if existing.node.Model == "" && n.Model != "" {
-					existing.node.Model = n.Model
-				}
-				if existing.node.Command == "" && n.Command != "" {
-					existing.node.Command = n.Command
-				}
-				if n.Status != "" {
-					existing.node.Status = n.Status
-				}
+				existing.node.Model = mergeAggregateText(existing.node.Model, n.Model)
+				existing.node.Command = mergeAggregateText(existing.node.Command, n.Command)
+				existing.node.Status = mergeAggregateStatus(existing.node.Status, n.Status)
+				existing.exitCode.observe(n.ExitCode)
 				continue
 			}
 			cp := n
+			var ec aggExitCode
+			ec.observe(n.ExitCode)
 			local[n.Key] = &perReviewNode{
 				node:      cp,
 				parentKey: pKey,
 				minStart:  n.StartSec,
 				sumDur:    n.DurationSec,
+				exitCode:  ec,
 			}
 			localOrder = append(localOrder, n.Key)
 		}
@@ -668,9 +977,6 @@ func buildAggregateTree(reviews []ReviewView, hasValues bool) *TreeView {
 					kind:            ln.node.Kind,
 					invocation:      ln.node.Invocation,
 					toolName:        ln.node.ToolName,
-					model:           ln.node.Model,
-					command:         ln.node.Command,
-					status:          ln.node.Status,
 					firstOrderIndex: order,
 				}
 				buckets[key] = b
@@ -688,13 +994,10 @@ func buildAggregateTree(reviews []ReviewView, hasValues bool) *TreeView {
 			b.sumSelfPosted += ln.node.SelfPosted
 			b.sumSelfLost += ln.node.SelfLost
 			b.sumOutputBytes += ln.node.OutputBytes
-			if b.model == "" && ln.node.Model != "" {
-				b.model = ln.node.Model
-			}
-			if b.command == "" && ln.node.Command != "" {
-				b.command = ln.node.Command
-			}
+			b.model = mergeAggregateText(b.model, ln.node.Model)
+			b.command = mergeAggregateText(b.command, ln.node.Command)
 			b.status = mergeAggregateStatus(b.status, ln.node.Status)
+			b.exitCode.merge(ln.exitCode)
 		}
 	}
 
@@ -726,6 +1029,7 @@ func buildAggregateTree(reviews []ReviewView, hasValues bool) *TreeView {
 			ToolName:            b.toolName,
 			Command:             b.command,
 			OutputBytes:         int(math.Round(float64(b.sumOutputBytes) / div)),
+			ExitCode:            b.exitCode.ptr(),
 			Depth:               b.depth,
 			StartSec:            startSec,
 			EndSec:              endSec,
@@ -748,6 +1052,10 @@ func buildAggregateTree(reviews []ReviewView, hasValues bool) *TreeView {
 }
 
 func mergeAggregateStatus(cur, next string) string {
+	return mergeAggregateText(cur, next)
+}
+
+func mergeAggregateText(cur, next string) string {
 	if next == "" {
 		return cur
 	}
