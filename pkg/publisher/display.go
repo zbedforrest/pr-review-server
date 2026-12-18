@@ -1,7 +1,6 @@
 package publisher
 
 import (
-	"fmt"
 	"strings"
 
 	"pr-review-server/pkg/reviewer/payload"
@@ -49,7 +48,7 @@ func renderDisplayInline(f payload.Finding, d types.Display, sourceTag, agentLin
 		details.WriteString(howToVerify(c))
 	}
 	if agentLinkBase != "" {
-		fmt.Fprintf(&details, "\nAgent prompt:\n```text\n%s\n```\n", agentPrompt(agentLinkBase, f, false))
+		details.WriteString("\nAgent prompt:\n" + escapeProseBlock(codeFence(agentPrompt(agentLinkBase, f, false), "text")))
 	}
 	b.WriteString("\n<details><summary>Reasoning and how to verify</summary>\n\n" + details.String() + "</details>\n")
 	b.WriteString(inlineFooter(f, sourceTag, agentLinkBase, settleFooter))
