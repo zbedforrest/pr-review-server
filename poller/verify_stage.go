@@ -363,7 +363,7 @@ func (p *Poller) escalateVerify(ctx context.Context, t verifyTarget, in verify.I
 	if t.Exec != nil {
 		runID, execAttempt = t.Exec.Job.RunID, t.Exec.ExecutionAttempt
 	}
-	cfg := p.verifyAgentConfigForRun(ctx, t.CloneRoot, runID, execAttempt)
+	cfg := p.verifyAgentConfigForRun(ctx, t.CloneRoot, t.Owner, t.Repo, runID, execAttempt)
 	res, err := escalateVerifyFn(ctx, cfg, p.agentSpawner, service.VerifyAgentInput{
 		Owner: t.Owner, Repo: t.Repo, DefaultBranch: t.BaseRef, PRNumber: t.Number,
 		HeadSHA: in.Head, BaseSHA: in.Base, Packet: pkt, Findings: in.Findings, Slots: p.ensembleSlots,
@@ -405,14 +405,14 @@ func (p *Poller) verifyAgentBackendModel() (backend, model string) {
 }
 
 func (p *Poller) verifyAgentConfig(ctx context.Context, cloneRoot string) service.AgentConfig {
-	return p.verifyAgentConfigForRun(ctx, cloneRoot, "", 0)
+	return p.verifyAgentConfigForRun(ctx, cloneRoot, "", "", "", 0)
 }
 
-func (p *Poller) verifyAgentConfigForRun(ctx context.Context, cloneRoot, runID string, execAttempt int) service.AgentConfig {
+func (p *Poller) verifyAgentConfigForRun(ctx context.Context, cloneRoot, owner, repo, runID string, execAttempt int) service.AgentConfig {
 	backend, model := p.verifyAgentBackendModel()
 	token := ""
-	if p.ghClientConcrete != nil {
-		if tok, err := p.ghClientConcrete.CurrentToken(ctx); err == nil {
+	if p.ghClientConcrete != nil && owner != "" {
+		if tok, err := p.ghClientConcrete.CloneToken(ctx, owner, repo); err == nil {
 			token = tok
 		}
 	}

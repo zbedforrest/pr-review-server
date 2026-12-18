@@ -35,6 +35,11 @@ const headingIDPrefix = "user-content-"
 var mdSanitizer = func() *bluemonday.Policy {
 	p := bluemonday.UGCPolicy()
 	p.AllowAttrs("id").Matching(regexp.MustCompile(`^user-content-[\p{L}\p{N}\p{M}_-]+$`)).OnElements("h1", "h2", "h3", "h4", "h5", "h6")
+	p.RewriteSrc(func(u *url.URL) {
+		if u.Scheme != "" || u.Host != "" {
+			*u = url.URL{}
+		}
+	})
 	return p
 }()
 

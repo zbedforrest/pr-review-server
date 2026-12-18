@@ -89,10 +89,13 @@ The most common ones:
 | `REVIEW_AGENT_MODELS_*`, `REVIEW_AGENT_EFFORTS_*` | No | Per-backend allowlists for authenticated review API callers |
 | `REVIEW_MAX_WALL_CLOCK_SEC`, `REVIEW_MAX_TURNS`, `REVIEW_MAX_FIRST_PASS_SAMPLES` | No | Operator-owned ceilings for per-review overrides |
 | `DATABASE_URL` | No | PostgreSQL connection string; unset = SQLite at `DB_PATH` |
-| `SERVER_PORT` | No | Default `8080` (docker-compose publishes it on `7769`) |
+| `SERVER_PORT` | No | Default `8080` (docker-compose and `prod-like.sh` publish it on `127.0.0.1` only, docker-compose on port `7769`) |
 | `POLLING_INTERVAL` | No | GitHub poll cadence, default `1m` |
 | `DISABLE_POLLING` | No | Run purely as an on-demand review API |
-| `MENTION_HANDLE` | No | App login mentioned to request a review (`@<handle> review`) by the PR author or a repository owner, member or collaborator; default `prism-pr-review-server`, empty disables |
+| `REVIEW_EXTRA_TARGETS` | No | Comma-separated owners or `owner/repo` entries reviewable on request (dashboard, `generate-review`, `trigger-review`, `POST /api/v1/review-runs`) besides `GITHUB_ORG_NAME`'s repositories. Other targets get 403. With neither set, any target the GitHub credentials can read is allowed |
+| `USER_REVIEW_DAILY_CAP` | No | Reviews one non-admin user may request per UTC day across those endpoints, default `60`, `0` for no bound. Past it the request gets 429 |
+| `MENTION_HANDLE` | No | App login mentioned to request a review (`@<handle> review`) by a repository owner, member or collaborator, the PR author included. Default `prism-pr-review-server`, empty disables |
+| `MENTION_DAILY_CAP` | No | Mention-triggered reviews per PR per UTC day, default `6`, `0` for no bound. A request past it is settled without a review |
 | `MENTION_PUBLISH_DRAFTS` | No | `true` lets a mention on a draft PR post its review; default off, drafts get a dashboard-only review |
 | `PUBLISH_SETTLE_FOOTER` | No | `false` drops the settle and opt-out footer from posted comments and summaries; default on |
 | `PUBLISH_RESOLVE_NOTES` | No | Default `false`: resolving a PRism thread (a fixed finding, or `threadcleanup`) posts no reply; the ledger records the transition. `true` restores the old in-thread notes ("Not seen at <sha7>.", "Resolving: ...") |
@@ -116,7 +119,7 @@ The most common ones:
 | `PUBLISH_PR_MUTE` | No | Default `true`: a PR author mutes PRism on one PR with `@<handle> stop` in the conversation or a thumbs-down on the sticky summary; the mute is a flag on the summary ledger row, acknowledged with a reaction only, and `@<handle> review` from the author lifts it. `false` ignores both |
 | `AUTO_REVIEW_SYNC_DEBOUNCE_SEC` | No | Default `120` (two minutes): a pushed head waits at least this long before its automatic review is admitted, so a burst of pushes reviews the last head once; it is admitted on the first poll after the window, so up to one `POLLING_INTERVAL` later. `0` admits every push at once |
 | `AUTO_REVIEW_SKIP_UNCHANGED_DIFF` | No | Default `false`: every push is reviewed. `true` settles a push whose PR diff has the patch-id of the last automatically reviewed head (a merge from the base branch, a rebase, an amended message) without a review and counts it as `reviews_skipped_unchanged_diff` on the daily health report. The patch-id covers the PR diff only, not the base branch |
-| `AUTO_REVIEW_DAILY_ROUND_CAP` | No | Default `true`: a PR gets at most `auto_review_daily_round_cap` automatic rounds per UTC day (setting, default 4; 0 removes the bound); a later push that day is settled as `skipped: daily round cap`, counted as `reviews_skipped_daily_round_cap` on the daily health report, and the sticky summary's footer says "Further pushes today are reviewed on request". Manual reviews (`@<handle> review`, generate-review, the dashboard) never count and are never capped. `false` admits every push |
+| `AUTO_REVIEW_DAILY_ROUND_CAP` | No | Default `true`: a PR gets at most `auto_review_daily_round_cap` automatic rounds per UTC day (setting, default 4; 0 removes the bound); a later push that day is settled as `skipped: daily round cap`, counted as `reviews_skipped_daily_round_cap` on the daily health report, and the sticky summary's footer says "Further pushes today are reviewed on request". Manual reviews (`@<handle> review`, generate-review, the dashboard) never count and are not held by this cap (see `MENTION_DAILY_CAP` and `USER_REVIEW_DAILY_CAP`). `false` admits every push |
 | `AGENT_PRIOR_FINDINGS` | No | Default off: `true` adds a "findings already raised on this PR" block to the review agent prompt, built from the PR's publication ledger (state, severity, file and lines, headline, author verdicts, under labels `P-1`, `P-2`, ...), and lets the finding contract carry `prior_id` (this finding restates that earlier one) and `relates_to` (distinct, builds on those). References to anything not shown are dropped before the finding is stored |
 | `PUBLISH_RENDER_HYGIENE` | No | Default `true`: the renderer strips a confidence label ("Low;", "Medium:") and any internal finding label (`A-1`, `FP-2`) from the sentences under a comment's badge, titles a comment that opens with a compliment by its first sentence that reports something, holds a praise-only finding and a design opinion that admits no impact and calls itself a preference, drops the "Source: PRism · Both" footer, names the folded notes on the "Since last review" line and skips a summary refresh that would change nothing. `false` restores the previous rendering |
 | `PUBLISH_LIBRARY_CLAIM_HOLD` | No | Default `true`: a finding that admits it rests on third-party behaviour the agent did not read ("from memory", "cannot inspect the pinned release", "unverified against the pinned version", or a library's defaults asserted as certain) is held: not posted, not listed, recorded as `findings_held` telemetry with `reason=unverified_library_claim`, still on the dashboard. The rule is the admission, not a cited-path check; `AGENT_CLAIM_EVIDENCE` makes the agent write it. A held finding whose thread is already open stays listed as still open. `false` posts such findings |
@@ -235,7 +238,8 @@ capped (`synchronize` deliveries and the poll fallback, which also stands in
 for a missed ready-for-review delivery): a PR becoming ready for review
 through the webhook is reviewed whatever the day held, and manual reviews
 (`@<handle> review`, generate-review, the dashboard) neither count nor are
-capped. The daily health report shows `rounds_per_pr_per_day`
+held by it (they have their own `MENTION_DAILY_CAP` and
+`USER_REVIEW_DAILY_CAP`). The daily health report shows `rounds_per_pr_per_day`
 (p50, max, PR-days at and over the cap) and the pushes the cap skipped;
 `AUTO_REVIEW_DAILY_ROUND_CAP=false` turns the cap off.
 

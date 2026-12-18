@@ -91,13 +91,11 @@ func mentionCandidates(prs []*db.PR, lastScanned map[string]time.Time, full bool
 	return out
 }
 
-// mentionAllowed decides who may ask for a review: the PR's author, or someone
-// GitHub reports as an owner, member or collaborator of the repository. On a
-// public repository anyone else can comment, and a review costs money.
-func mentionAllowed(c github.IssueCommentInfo, prAuthor string) bool {
-	if strings.EqualFold(c.Author, prAuthor) {
-		return true
-	}
+// mentionAllowed decides who may ask for a review: someone GitHub reports as
+// an owner, member or collaborator of the repository, the PR's author
+// included. On a public repository anyone else can comment or open a PR, and
+// a review costs money.
+func mentionAllowed(c github.IssueCommentInfo) bool {
 	switch strings.ToUpper(c.Association) {
 	case "OWNER", "MEMBER", "COLLABORATOR":
 		return true
@@ -183,10 +181,13 @@ type mentionScanner struct {
 	// publishDrafts lets an explicit request on a draft PR post its review.
 	publishDrafts bool
 	mute          mentionMuter
-	now           func() time.Time
-	log           func(format string, args ...any)
-	onEvent       func(pr github.PullRequest, by string, publish bool)
-	onMute        func(pr github.PullRequest, by string)
+	// capped reports whether the PR has had its day's mention-triggered
+	// reviews. Nil means no bound.
+	capped  func(owner, repo string, number int, now time.Time) (bool, error)
+	now     func() time.Time
+	log     func(format string, args ...any)
+	onEvent func(pr github.PullRequest, by string, publish bool)
+	onMute  func(pr github.PullRequest, by string)
 }
 
 type mentionResult struct {
@@ -223,7 +224,7 @@ func (m mentionScanner) handlePR(ctx context.Context, pr *db.PR) (mentionResult,
 		}
 		// Authorisation against the cached author first: an unauthorised
 		// request is never recorded, so it must not cost a GitHub read per cycle.
-		if !mentionAllowed(c, pr.Author) {
+		if !mentionAllowed(c) {
 			m.log("[MENTIONS] %s: ignoring request in comment %d from %s (%s)", key, c.ID, c.Author, c.Association)
 			continue
 		}
@@ -293,6 +294,20 @@ func (m mentionScanner) handlePR(ctx context.Context, pr *db.PR) (mentionResult,
 				}
 				m.acknowledge(ctx, pr, c.ID, reactionCurrent, silent)
 				m.log("[MENTIONS] %s: comment %d asked for a review of %s, which completed recently", key, c.ID, short)
+				continue
+			}
+		}
+		if m.capped != nil {
+			full, err := m.capped(pr.RepoOwner, pr.RepoName, pr.PRNumber, now)
+			if err != nil {
+				_ = m.ledger.ReleaseMention(c.ID, m.holder)
+				return res, err
+			}
+			if full {
+				if _, err := m.ledger.FinalizeMention(c.ID, m.holder); err != nil {
+					return res, err
+				}
+				m.log("[MENTIONS] %s: ignoring request in comment %d, the PR has had its mention-triggered reviews for today", key, c.ID)
 				continue
 			}
 		}
@@ -484,9 +499,10 @@ func (p *Poller) scanMentions(ctx context.Context) {
 	scanner := mentionScanner{
 		gh: mentionGitHubAdapter{p.ghClientConcrete}, ledger: ledger, handle: p.cfg.MentionHandle, holder: p.holderID, since: since,
 		allowed: gate.Allowed, optedOut: gate.OptedOut, publishDrafts: p.cfg.MentionPublishDrafts,
-		mute: p.mentionMuter(),
-		now:  func() time.Time { return time.Now().UTC() },
-		log:  log.Printf,
+		mute:   p.mentionMuter(),
+		capped: p.mentionCapped,
+		now:    func() time.Time { return time.Now().UTC() },
+		log:    log.Printf,
 		onMute: func(pr github.PullRequest, by string) {
 			p.recordHygieneEvent(pr, health.ActionPRMuted, "via=stop by="+by)
 		},
@@ -566,6 +582,29 @@ func (p *Poller) scanMentions(ctx context.Context) {
 	if len(candidates) > 0 {
 		log.Printf("[MENTIONS] cycle=%d full=%t handle=%s checked=%d triggered=%d deferred=%d muted=%d errors=%d", cycle, full, p.cfg.MentionHandle, len(candidates), triggered, deferred, muted, failed)
 	}
+}
+
+// mentionCapped reports whether the PR has had MENTION_DAILY_CAP
+// mention-triggered reviews since midnight UTC. Mentions stay outside the
+// automatic daily round cap on purpose: a request is how a capped PR gets
+// its next push reviewed.
+func (p *Poller) mentionCapped(owner, repo string, number int, now time.Time) (bool, error) {
+	limit := p.cfg.MentionDailyCap
+	if limit <= 0 {
+		return false, nil
+	}
+	runs, err := p.db.ListReviewRuns(db.ReviewRunFilter{RepoOwner: owner, RepoName: repo, PRNumber: number, Limit: db.MaxReviewRunListLimit})
+	if err != nil {
+		return false, err
+	}
+	since := utcDayStart(now)
+	n := 0
+	for _, run := range runs {
+		if run.TriggerSource == mentionTriggerSource && !run.AcceptedAt.Before(since) {
+			n++
+		}
+	}
+	return n >= limit, nil
 }
 
 // mentionMuter is the scanner's mute handle; nil when the mute is off or

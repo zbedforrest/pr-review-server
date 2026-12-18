@@ -714,3 +714,57 @@ func TestLoadLiteStackSwitches(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_GitHubAppPrivateKeyFromEnv(t *testing.T) {
+	t.Setenv("GITHUB_APP_ID", "1")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY_PATH", "")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY", "-----BEGIN RSA PRIVATE KEY-----")
+	cfg := Load()
+	if cfg.GitHubAppPrivateKey != "-----BEGIN RSA PRIVATE KEY-----" {
+		t.Fatalf("GitHubAppPrivateKey = %q", cfg.GitHubAppPrivateKey)
+	}
+	if !cfg.IsMultiUserMode() {
+		t.Fatal("an inline key with an app id should count as App mode")
+	}
+}
+
+func TestReviewTargetAllowed(t *testing.T) {
+	t.Setenv("GITHUB_ORG_NAME", "Acme")
+	t.Setenv("REVIEW_EXTRA_TARGETS", " Tools-Owner , other/Service ")
+	cfg := Load()
+	assertStringsEqual(t, cfg.ReviewExtraTargets, []string{"tools-owner", "other/service"})
+	for _, tc := range []struct {
+		owner, repo string
+		want        bool
+	}{
+		{"acme", "example", true},
+		{"ACME", "anything", true},
+		{"tools-owner", "any-repo", true},
+		{"Other", "service", true},
+		{"other", "different", false},
+		{"attacker", "example", false},
+		{"acme-evil", "example", false},
+	} {
+		if got := cfg.ReviewTargetAllowed(tc.owner, tc.repo); got != tc.want {
+			t.Errorf("ReviewTargetAllowed(%q, %q) = %t, want %t", tc.owner, tc.repo, got, tc.want)
+		}
+	}
+	if !(&Config{}).ReviewTargetAllowed("anyone", "anything") {
+		t.Error("without an org or extra targets every target is allowed")
+	}
+}
+
+func TestReviewCapsDefaultAndKeepDefaultOnTypos(t *testing.T) {
+	os.Unsetenv("USER_REVIEW_DAILY_CAP")
+	os.Unsetenv("MENTION_DAILY_CAP")
+	cfg := Load()
+	if cfg.UserReviewDailyCap != 60 || cfg.MentionDailyCap != 6 {
+		t.Fatalf("defaults = %d, %d, want 60, 6", cfg.UserReviewDailyCap, cfg.MentionDailyCap)
+	}
+	t.Setenv("USER_REVIEW_DAILY_CAP", "-1")
+	t.Setenv("MENTION_DAILY_CAP", "0")
+	cfg = Load()
+	if cfg.UserReviewDailyCap != 60 || cfg.MentionDailyCap != 0 {
+		t.Fatalf("got %d, %d, want 60, 0", cfg.UserReviewDailyCap, cfg.MentionDailyCap)
+	}
+}

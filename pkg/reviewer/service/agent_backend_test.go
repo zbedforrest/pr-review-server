@@ -120,9 +120,35 @@ func TestResolveAgentRuntimeDefaultsToClaude(t *testing.T) {
 		"--permission-mode", "bypassPermissions",
 		"--output-format", "stream-json",
 		"--verbose",
+		"--safe-mode",
+		"--setting-sources", "user",
+		"--strict-mcp-config",
+		"--disable-slash-commands",
 	}, "\x00")
 	if got != want {
 		t.Errorf("Claude argv changed:\n got: %q\nwant: %q", args, strings.Split(want, "\x00"))
+	}
+}
+
+func TestClaudeArgsIgnoreCheckoutConfigOnEverySpawnPath(t *testing.T) {
+	runtime, err := resolveAgentRuntime(AgentConfig{})
+	if err != nil {
+		t.Fatalf("resolveAgentRuntime: %v", err)
+	}
+	paths := map[string][]string{
+		"review":  runtime.argsWithToolsAndSchema("p", "Read,Grep,Glob,Bash", `{"type":"object"}`),
+		"verify":  runtime.argsWithTools("p", verifyAgentTools),
+		"grade":   runtime.argsWithTools("p", gradeAgentTools),
+		"reply":   runtime.argsWithTools("p", replyAgentTools),
+		"rewrite": runtime.argsWithToolsAndSchema("p", rewriteTools, `{"type":"object"}`),
+	}
+	for name, args := range paths {
+		joined := strings.Join(args, "\x00")
+		for _, want := range []string{"--safe-mode", "--setting-sources\x00user", "--strict-mcp-config", "--disable-slash-commands"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("%s argv missing %q: %q", name, want, args)
+			}
+		}
 	}
 }
 
@@ -158,8 +184,10 @@ func TestOpenRouterRuntimeBuildsIsolatedCodexInvocation(t *testing.T) {
 		`model_providers.openrouter.env_key="OPENROUTER_API_KEY"`,
 		`model_providers.openrouter.wire_api="responses"`,
 		`model_reasoning_effort="high"`,
+		"project_doc_max_bytes=0",
+		"skills.include_instructions=false",
 		`shell_environment_policy.ignore_default_excludes=false`,
-		`shell_environment_policy.exclude=["DATABASE_URL","GOOGLE_APPLICATION_CREDENTIALS","GITHUB_TOKEN","GEMINI_API_KEY","OPENROUTER_API_KEY","ANTHROPIC_API_KEY","GITHUB_APP_PRIVATE_KEY_PATH","GITHUB_APP_CLIENT_SECRET","SESSION_SECRET"]`,
+		`shell_environment_policy.exclude=["DATABASE_URL","GOOGLE_APPLICATION_CREDENTIALS","GITHUB_TOKEN","GEMINI_API_KEY","OPENROUTER_API_KEY","ANTHROPIC_API_KEY","GITHUB_APP_PRIVATE_KEY_PATH","GITHUB_APP_PRIVATE_KEY","GITHUB_APP_CLIENT_SECRET","SESSION_SECRET"]`,
 		DefaultOpenRouterAgentModel,
 		"review this",
 	} {

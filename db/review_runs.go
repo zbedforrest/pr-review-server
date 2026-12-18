@@ -107,6 +107,7 @@ type ReviewRunFilter struct {
 	PRNumber         int
 	CommitSHA        string
 	Status           string
+	RequestedBy      int
 	BeforeAcceptedAt time.Time
 	BeforeRunID      string
 	Limit            int

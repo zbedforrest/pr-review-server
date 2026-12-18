@@ -636,6 +636,13 @@ func TestRenderMarkdown(t *testing.T) {
 		assert.NotContains(t, out, "onerror")
 	})
 
+	t.Run("does not emit remote image sources", func(t *testing.T) {
+		out := string(renderMarkdown("![beacon](https://tracker.example/p.gif?pr=1) " +
+			`<img src="http://tracker.example/raw.gif"> <img src="//tracker.example/proto.gif"> ![local](icon.png)`))
+		assert.NotContains(t, out, "tracker.example")
+		assert.Contains(t, out, `src="icon.png"`)
+	})
+
 	t.Run("preserves real markdown formatting", func(t *testing.T) {
 		out := string(renderMarkdown("This is **bold** and _italic_."))
 		assert.Contains(t, out, "<strong>bold</strong>")

@@ -433,6 +433,9 @@ func (g *GormDB) ListReviewRuns(filter ReviewRunFilter) ([]ReviewRun, error) {
 	if filter.Status != "" {
 		query = query.Where("status = ?", filter.Status)
 	}
+	if filter.RequestedBy > 0 {
+		query = query.Where("requested_by_user_id = ?", filter.RequestedBy)
+	}
 	if !filter.BeforeAcceptedAt.IsZero() && filter.BeforeRunID != "" {
 		query = query.Where(
 			"(accepted_at < ?) OR (accepted_at = ? AND run_id < ?)",

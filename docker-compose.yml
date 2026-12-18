@@ -20,7 +20,7 @@ services:
       - PULSE_SERVER=host.docker.internal
       - PULSE_COOKIE=/tmp/pulse-cookie
     ports:
-      - "${SERVER_PORT:-7769}:8080"
+      - "127.0.0.1:${SERVER_PORT:-7769}:8080"
     volumes:
       # Persistent data
       - ./reviews:/app/reviews

@@ -142,8 +142,11 @@ type Round struct {
 	// unbacked are findings that stay listed because their thread from an
 	// earlier round is still open, though this round holds or refutes them;
 	// the merge confidence leaves them out and their bullet says so.
-	unbacked   map[string]bool
-	reanchored map[string]bool
+	unbacked map[string]bool
+	// authorDisputed are CRITICAL findings the author ruled on in a reply
+	// (OutcomeDisputedVerdict). They stay counted and their bullet says so.
+	authorDisputed map[string]bool
+	reanchored     map[string]bool
 }
 
 // PriorComment is one of PRism's own inline comments as GitHub lists it now,
@@ -325,11 +328,17 @@ func (r Round) bullet(f payload.Finding) string {
 	if r.unbacked[f.ID] {
 		return r.markedBullet(f, unbackedMarker)
 	}
+	if r.authorDisputed[f.ID] {
+		return r.markedBullet(f, authorDisputedMarker)
+	}
 	return r.markedBullet(f, "")
 }
 
 // unbackedMarker flags a bullet the confidence no longer counts.
 const unbackedMarker = "Held this round, thread still open:"
+
+// authorDisputedMarker flags a CRITICAL bullet the author called intended.
+const authorDisputedMarker = "Disputed by the author, still open:"
 
 // backed drops the findings this round no longer stands behind.
 func (r Round) backed(findings []payload.Finding) []payload.Finding {

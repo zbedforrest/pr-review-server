@@ -381,7 +381,7 @@ func (p *Poller) finishLiteFirstPass(
 	if execution != nil {
 		runID, execAttempt = execution.Job.RunID, execution.ExecutionAttempt
 	}
-	checkCfg := p.verifyAgentConfigForRun(ctx, base.CloneRootDir, runID, execAttempt)
+	checkCfg := p.verifyAgentConfigForRun(ctx, base.CloneRootDir, owner, repo, runID, execAttempt)
 	if checkCfg.WallClock <= 0 {
 		checkCfg.WallClock = base.WallClock
 		if checkCfg.WallClock <= 0 {

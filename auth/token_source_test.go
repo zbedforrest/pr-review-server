@@ -224,6 +224,9 @@ func TestMiddleware_BearerTokenIsNeverPersisted(t *testing.T) {
 	mux.HandleFunc("/user", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(GitHubUser{ID: 42, Login: "alice"})
 	})
+	mux.HandleFunc("/orgs/test-org/members/alice", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
 	authInst, _ := newTokenTestAuth(t, mockDB, mux)
 
 	var token, source string

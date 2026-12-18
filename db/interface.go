@@ -439,6 +439,7 @@ type Database interface {
 	CreateSession(session *Session) error
 	GetSession(id string) (*Session, error)
 	DeleteSession(id string) error
+	DeleteUserSessions(userID int) error
 
 	// User-PR view operations
 	GetUserPRAssignment(userID, prID int) (*UserPRAssignment, error)

@@ -71,6 +71,11 @@ func (g *GormDB) DeleteSession(id string) error {
 	return g.db.Where("id = ?", id).Delete(&SessionModel{}).Error
 }
 
+// DeleteUserSessions removes every session belonging to a user.
+func (g *GormDB) DeleteUserSessions(userID int) error {
+	return g.db.Where("user_id = ?", userID).Delete(&SessionModel{}).Error
+}
+
 // UpdateSessionGitHubToken replaces the sealed GitHub tokens on a session,
 // but only while the row still holds expectedEnc: two instances refreshing
 // the same rotating token must not overwrite each other's result. Empty

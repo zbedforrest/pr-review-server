@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"crypto/rsa"
 	"crypto/x509"
@@ -8,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -37,6 +39,7 @@ type AppClient struct {
 	repoInstallations map[string]repoInstallation // owner/repo -> installation id
 	notInstalled      map[string]time.Time        // owner/repo -> when the 404 was seen
 	extraTokens       map[string]InstallationToken
+	readTokens        map[string]InstallationToken // owner/repo -> contents:read token
 	extraLock         sync.Mutex
 
 	// Installation token caching
@@ -56,14 +59,20 @@ type InstallationToken struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// NewAppClient creates a new GitHub App client
-func NewAppClient(appID, privateKeyPath, installationID string) (*AppClient, error) {
-	// Read private key file
-	keyData, err := os.ReadFile(privateKeyPath)
+// LoadAppPrivateKey returns inlinePEM when set, otherwise the contents of path.
+func LoadAppPrivateKey(inlinePEM, path string) ([]byte, error) {
+	if inlinePEM != "" {
+		return []byte(inlinePEM), nil
+	}
+	keyData, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read private key: %w", err)
 	}
+	return keyData, nil
+}
 
+// NewAppClient creates a new GitHub App client from a PEM-encoded private key
+func NewAppClient(appID string, keyData []byte, installationID string) (*AppClient, error) {
 	// Parse PEM block
 	block, _ := pem.Decode(keyData)
 	if block == nil {
@@ -143,7 +152,7 @@ func (c *AppClient) getInstallationToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("failed to generate JWT: %w", err)
 	}
 
-	tokenResp, err := c.mintInstallationToken(ctx, jwtToken, c.installationID)
+	tokenResp, err := c.mintInstallationToken(ctx, jwtToken, c.installationID, nil)
 	if err != nil {
 		return "", err
 	}
@@ -164,11 +173,24 @@ const githubAPIBase = "https://api.github.com"
 
 var errInstallationGone = errors.New("installation no longer exists")
 
-func (c *AppClient) mintInstallationToken(ctx context.Context, jwtToken, installationID string) (InstallationToken, error) {
+// mintInstallationToken mints a token for installationID. A nil scope asks
+// for the App's full permissions on every repo the installation covers.
+func (c *AppClient) mintInstallationToken(ctx context.Context, jwtToken, installationID string, scope *tokenScope) (InstallationToken, error) {
 	url := fmt.Sprintf("%s/app/installations/%s/access_tokens", c.baseURL(), installationID)
-	req, err := http.NewRequestWithContext(ctx, "POST", url, nil)
+	var body io.Reader
+	if scope != nil {
+		encoded, err := json.Marshal(scope)
+		if err != nil {
+			return InstallationToken{}, fmt.Errorf("failed to encode token scope: %w", err)
+		}
+		body = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", url, body)
 	if err != nil {
 		return InstallationToken{}, fmt.Errorf("failed to create request: %w", err)
+	}
+	if scope != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+jwtToken)
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
@@ -241,7 +263,7 @@ func (c *AppClient) TokenForInstallation(ctx context.Context, installationID str
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("failed to generate JWT: %w", err)
 	}
-	tok, err = c.mintInstallationToken(ctx, jwtToken, installationID)
+	tok, err = c.mintInstallationToken(ctx, jwtToken, installationID, nil)
 	if err != nil {
 		if errors.Is(err, errInstallationGone) {
 			c.extraLock.Lock()
@@ -263,6 +285,49 @@ func (c *AppClient) TokenForInstallation(ctx context.Context, installationID str
 	c.extraLock.Unlock()
 	log.Printf("[GITHUB APP] Installation token for installation %s refreshed, expires at %s", installationID, tok.ExpiresAt.Format(time.RFC3339))
 	return tok.Token, tok.ExpiresAt, nil
+}
+
+type tokenScope struct {
+	Repositories []string          `json:"repositories"`
+	Permissions  map[string]string `json:"permissions"`
+}
+
+// ReadOnlyTokenForRepo returns a token that can only read owner/repo's
+// contents, for git fetches whose credential a child process might reach.
+// It returns ErrAppNotInstalled when no installation covers the repo.
+func (c *AppClient) ReadOnlyTokenForRepo(ctx context.Context, owner, repo string) (string, error) {
+	repoKey := owner + "/" + repo
+	c.extraLock.Lock()
+	tok, ok := c.readTokens[repoKey]
+	c.extraLock.Unlock()
+	if ok && time.Now().Add(5*time.Minute).Before(tok.ExpiresAt) {
+		return tok.Token, nil
+	}
+	installationID, err := c.installationFor(ctx, owner, repo)
+	if err != nil {
+		return "", err
+	}
+	jwtToken, err := c.generateJWT()
+	if err != nil {
+		return "", fmt.Errorf("failed to generate JWT: %w", err)
+	}
+	scope := &tokenScope{Repositories: []string{repo}, Permissions: map[string]string{"contents": "read"}}
+	tok, err = c.mintInstallationToken(ctx, jwtToken, installationID, scope)
+	if err != nil {
+		if errors.Is(err, errInstallationGone) {
+			c.extraLock.Lock()
+			delete(c.repoInstallations, repoKey)
+			c.extraLock.Unlock()
+		}
+		return "", err
+	}
+	c.extraLock.Lock()
+	if c.readTokens == nil {
+		c.readTokens = map[string]InstallationToken{}
+	}
+	c.readTokens[repoKey] = tok
+	c.extraLock.Unlock()
+	return tok.Token, nil
 }
 
 // installationFor resolves the installation covering owner/repo, caching hits

@@ -522,3 +522,101 @@ func TestReplyReactor_VerdictIsNotRememberedWithCrossPRSettledOff(t *testing.T) 
 		t.Fatalf("the verdict still dismisses but records no point: states=%v settled=%+v", ledger.states, ledger.settled)
 	}
 }
+
+func TestReplyReactor_VerdictOnACriticalFindingKeepsItOpenAndUnresolved(t *testing.T) {
+	for _, mode := range []string{ReplyModeReact, ReplyModeRespond} {
+		r, gh, ledger, runs := verdictFixture(mode, t)
+		r.ResolveThreads = true
+		ledger.findings = []db.PublishedFinding{{Fingerprint: "a.go:1:abc", Severity: "critical", State: db.PublishedStateOpen}}
+		rep, err := r.Run(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ledger.states["a.go:1:abc"] != "" || len(gh.resolved) != 0 || len(rep.Verdicts) != 0 || len(ledger.settled) != 0 {
+			t.Fatalf("%s: states=%v resolved=%v verdicts=%+v settled=%+v", mode, ledger.states, gh.resolved, rep.Verdicts, ledger.settled)
+		}
+		if row := ledger.rows[0]; row.Class != string(ReplyVerdict) || row.Outcome != OutcomeDisputedVerdict || fmt.Sprint(gh.reactions) != "[101]" || *runs != 0 {
+			t.Fatalf("%s: row=%+v reactions=%v runs=%d", mode, row, gh.reactions, *runs)
+		}
+		if _, err := r.Run(context.Background()); err != nil || fmt.Sprint(gh.reactions) != "[101]" || ledger.states["a.go:1:abc"] != "" {
+			t.Fatalf("%s: a second scan changes nothing: err=%v reactions=%v states=%v", mode, err, gh.reactions, ledger.states)
+		}
+	}
+}
+
+func TestReplyReactor_VerdictOnANonCriticalFindingStillDismisses(t *testing.T) {
+	for _, severity := range []string{"medium", "low"} {
+		r, gh, ledger, _ := verdictFixture(ReplyModeRespond, t)
+		r.ResolveThreads = true
+		ledger.findings = []db.PublishedFinding{{Fingerprint: "a.go:1:abc", Severity: severity, State: db.PublishedStateOpen}}
+		if _, err := r.Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if ledger.states["a.go:1:abc"] != db.PublishedStateDismissed || fmt.Sprint(gh.resolved) != "[T100]" || ledger.rows[0].Outcome != OutcomeSettledVerdict {
+			t.Fatalf("%s: states=%v resolved=%v row=%+v", severity, ledger.states, gh.resolved, ledger.rows[0])
+		}
+	}
+}
+
+func TestReplyReactor_VerdictSeenUnderShadowOnACriticalFindingIsDisputedWhenTheModeRises(t *testing.T) {
+	r, _, ledger, _ := verdictFixture(ReplyModeShadow, t)
+	ledger.findings = []db.PublishedFinding{{Fingerprint: "a.go:1:abc", Severity: "critical", State: db.PublishedStateOpen}}
+	if _, err := r.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r.Mode = ReplyModeRespond
+	if _, err := r.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if ledger.states["a.go:1:abc"] != "" || ledger.rows[0].Outcome != OutcomeDisputedVerdict {
+		t.Fatalf("states=%v row=%+v", ledger.states, ledger.rows[0])
+	}
+}
+
+func TestReplyReactor_ThumbsDownOnACriticalRootDoesNotContestIt(t *testing.T) {
+	r, gh, ledger := reactorFixture(ReplyModeReact)
+	ledger.findings = []db.PublishedFinding{{Fingerprint: "a.go:1:abc", Severity: "critical", State: db.PublishedStateOpen}}
+	gh.threads["acme/example#7"][0].ThumbsDown = 1
+	gh.given = map[int64][]Reaction{100: {{UserID: 42, Content: "-1"}}}
+	rep, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ledger.states["a.go:1:abc"] != "" || rep.Contested != 0 || len(rep.Verdicts) != 0 {
+		t.Fatalf("states=%v rep=%+v", ledger.states, rep)
+	}
+}
+
+type disputeLedger struct {
+	*fakeLedger
+	replies []db.PublishedReply
+}
+
+func (l disputeLedger) ListPublishedRepliesForPR(_, _ string, _ int) ([]db.PublishedReply, error) {
+	return l.replies, nil
+}
+
+func TestPublishCountsACriticalTheAuthorDisputedAndMarksIt(t *testing.T) {
+	gh, ledger := newFakeGitHub(), newFakeLedger()
+	first := publishRound(t, gh, ledger, roundOne())
+	dl := disputeLedger{fakeLedger: ledger, replies: []db.PublishedReply{{Fingerprint: "c1", Class: string(ReplyVerdict), Outcome: OutcomeDisputedVerdict}}}
+
+	r2 := roundOne()
+	r2.HeadSHA = "sha-round-2"
+	r2.RoundNumber = 0
+	p := &Publisher{GH: gh, Ledger: dl, Policy: testPolicy(), Now: func() time.Time { return time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC) }}
+	rep, err := p.Publish(context.Background(), r2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Confidence != first.Confidence {
+		t.Errorf("Confidence = %d, want %d", rep.Confidence, first.Confidence)
+	}
+	edited := gh.issueEdits[501]
+	if !strings.Contains(edited, "**"+authorDisputedMarker+"** Critical thing") || strings.Contains(edited, "No blocking findings.") {
+		t.Errorf("summary must keep and mark the disputed critical:\n%s", edited)
+	}
+	if strings.Count(edited, authorDisputedMarker) != 1 {
+		t.Errorf("only the disputed finding is marked:\n%s", edited)
+	}
+}
