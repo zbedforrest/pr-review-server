@@ -724,6 +724,24 @@ func TestAuthedGitCommandKeepsTheTokenOffArgvAndEnv(t *testing.T) {
 	}
 }
 
+func TestAuthedGitCommandAnswersEveryCredentialRequest(t *testing.T) {
+	const tok = "ghs_secrettoken"
+	ask := `printf 'protocol=https\nhost=github.com\n\n' | git credential fill`
+	cmd, release, err := authedGitCommand(context.Background(), "", tok,
+		"-c", "alias.thrice=!"+ask+" && "+ask+" && "+ask, "thrice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("three credential requests in one command: %v (%s)", err, strings.ReplaceAll(string(out), tok, "***"))
+	}
+	if got := strings.Count(string(out), "password="+tok); got != 3 {
+		t.Fatalf("answered %d of 3 requests", got)
+	}
+}
+
 func TestAuthedGitCommandRefusesOtherHosts(t *testing.T) {
 	cmd, release, err := authedGitCommand(context.Background(), "", "ghs_secrettoken", "credential", "fill")
 	if err != nil {

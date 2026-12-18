@@ -1688,8 +1688,9 @@ func hasCommit(ctx context.Context, cacheDir, commitSHA string) bool {
 	return err == nil
 }
 
-// gitCredentialHelper answers only github.com, from the pipe on fd 3.
-const gitCredentialHelper = `credential.helper=!f() { if test "$1" = get && grep -x host=github.com >/dev/null; then cat <&3; fi; }; f`
+// gitCredentialHelper answers only github.com, one record per call from the
+// pipe on fd 3: git asks more than once in a fetch that follows tags.
+const gitCredentialHelper = `credential.helper=!f() { if test "$1" = get && grep -x host=github.com >/dev/null; then IFS= read -r u <&3 && IFS= read -r p <&3 && printf '%s\n%s\n' "$u" "$p"; fi; }; f`
 
 // gitCommand builds a server-run git command through gitsafe.
 func gitCommand(ctx context.Context, cwd string, args ...string) (*exec.Cmd, error) {
@@ -1716,11 +1717,20 @@ func authedGitCommand(ctx context.Context, cwd, token string, args ...string) (c
 		return nil, nil, err
 	}
 	cmd.ExtraFiles = []*os.File{reader}
+	record := "username=x-access-token\npassword=" + token + "\n"
 	go func() {
-		defer writer.Close()
-		_, _ = io.WriteString(writer, "username=x-access-token\npassword="+token+"\n\n")
+		for {
+			if _, err := io.WriteString(writer, record); err != nil {
+				return
+			}
+		}
 	}()
-	return cmd, func() { _ = reader.Close() }, nil
+	release = func() {
+		_ = reader.Close()
+		_ = writer.Close()
+	}
+	context.AfterFunc(ctx, release)
+	return cmd, release, nil
 }
 
 // runGitWithToken is runGit authenticated to github.com with token, or
