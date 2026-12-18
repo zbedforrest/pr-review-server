@@ -152,8 +152,12 @@ func BuildPublishRoundWith(pr github.PullRequest, pl payload.Payload, comments [
 		})
 	}
 	commentable := make(map[string]map[int]bool, len(patches))
+	addedLines := make(map[string]map[int]bool, len(patches))
+	hunks := make(map[string][]publisher.Hunk, len(patches))
 	for file, patch := range patches {
 		commentable[file] = publisher.CommentableLines(patch)
+		addedLines[file] = publisher.ChangedLines(patch)
+		hunks[file] = publisher.ParseHunks(patch)
 	}
 
 	r := publisher.Round{
@@ -165,6 +169,8 @@ func BuildPublishRoundWith(pr github.PullRequest, pl payload.Payload, comments [
 		ExternalThreads: reconcile.BuildExternalThreads(external, externalRoots, pr.Author),
 		Previous:        previous,
 		Commentable:     commentable,
+		AddedLines:      addedLines,
+		Hunks:           hunks,
 		InlineComments:  inlineComments,
 		PriorComments:   priorComments,
 
@@ -368,6 +374,7 @@ func (p *Poller) publishPolicy() publisher.Policy {
 		pol.NoScopeGuard = p.cfg.PublishNoScopeGuard
 		pol.LibraryClaimHold = !p.cfg.PublishNoLibraryClaimHold
 		pol.RegressionEvidence = !p.cfg.PublishNoRegressionEvidence
+		pol.SupportBar = p.cfg.PublishSupportBar
 	}
 	return pol
 }

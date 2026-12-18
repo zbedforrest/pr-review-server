@@ -135,6 +135,19 @@ func (c *Client) GetReview(prompt string) (string, int32, int32, int32, error) {
 	return c.GetReviewContext(context.Background(), prompt)
 }
 
+func (c *Client) GetReviewDetailed(ctx context.Context, prompt string) (ReviewCall, error) {
+	content, promptTokens, completionTokens, totalTokens, err := c.GetReviewContext(ctx, prompt)
+	if err != nil {
+		return ReviewCall{}, err
+	}
+	return ReviewCall{
+		Content:          content,
+		PromptTokens:     promptTokens,
+		CompletionTokens: completionTokens,
+		TotalTokens:      totalTokens,
+	}, nil
+}
+
 // GetReviewContext is GetReview bounded by the caller's context.
 func (c *Client) GetReviewContext(ctx context.Context, prompt string) (string, int32, int32, int32, error) {
 	resp, err := c.genaiClient.GenerateContent(ctx, genai.Text(prompt))

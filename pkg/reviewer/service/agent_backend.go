@@ -127,6 +127,10 @@ func (r agentRuntime) argsWithTools(prompt, tools string) []string {
 // its structured output (--json-schema); empty means none. Codex has no
 // equivalent flag, so the schema is ignored there.
 func (r agentRuntime) argsWithToolsAndSchema(prompt, tools, jsonSchema string) []string {
+	return r.argsWithToolsSystemAndSchema(prompt, tools, "", jsonSchema)
+}
+
+func (r agentRuntime) argsWithToolsSystemAndSchema(prompt, tools, systemPrompt, jsonSchema string) []string {
 	if strings.TrimSpace(tools) == "" {
 		tools = runconfig.ToolsDefault
 	}
@@ -140,12 +144,18 @@ func (r agentRuntime) argsWithToolsAndSchema(prompt, tools, jsonSchema string) [
 			"--output-format", "stream-json",
 			"--verbose", // required by `claude` when combining --print + stream-json
 		}
+		if systemPrompt != "" {
+			args = append(args, "--system-prompt", systemPrompt)
+		}
 		if jsonSchema != "" {
 			args = append(args, "--json-schema", jsonSchema)
 		}
 		return args
 	}
 
+	if systemPrompt != "" {
+		prompt = systemPrompt + "\n\n" + prompt
+	}
 	// Every provider setting is an explicit CLI override so a developer's
 	// ~/.codex/config.toml cannot silently route a review somewhere else.
 	// env_key names the environment variable; the secret itself never appears

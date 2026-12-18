@@ -122,6 +122,7 @@ type LineComment struct {
 	LineageID     string         `json:"-"`
 	Parents       []string       `json:"-"`
 	LineageEvents []LineageEvent `json:"-"`
+	Support       int            `json:"-"`
 }
 
 // Display is a finding rewritten for posting.

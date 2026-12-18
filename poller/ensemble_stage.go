@@ -81,6 +81,7 @@ type EnsembleReport struct {
 	Merge        ensemble.MergeResult `json:"merge"`
 	MergeModel   string               `json:"merge_model"`
 	TotalCostUSD float64              `json:"total_cost_usd"`
+	FirstPass    *LiteFirstPassReport `json:"first_pass,omitempty"`
 	Verify       *VerifyReport        `json:"verify,omitempty"`
 	Gate         *GateReport          `json:"gate,omitempty"`
 	Rewrite      *RewriteReport       `json:"rewrite,omitempty"`
@@ -117,7 +118,7 @@ func (p *Poller) runEnsembleStage(ctx context.Context, execution *reviewExecutio
 	pr := execution.Job.PR
 	ens := execution.Job.Config.Effective.Ensemble
 	started := time.Now()
-	review, report, err := p.runEnsembleAgentsForExecution(ctx, execution, ens, base, pr.Owner, pr.Repo, result.BaseRef, pr.Number, pr.CommitSHA)
+	review, report, err := p.runEnsembleAgentsWithResult(ctx, execution, ens, base, pr.Owner, pr.Repo, result.BaseRef, pr.Number, pr.CommitSHA, result)
 	defer func() { execution.Ensemble = &report }()
 	p.recordEnsembleFinderOutcomes(report.Runs, base.Model)
 	if errors.Is(err, errEnsembleTooFewValid) {
@@ -241,6 +242,10 @@ func (p *Poller) runEnsembleAgents(ctx context.Context, ens *runconfig.Ensemble,
 }
 
 func (p *Poller) runEnsembleAgentsForExecution(ctx context.Context, execution *reviewExecution, ens *runconfig.Ensemble, base service.AgentConfig, owner, repo, baseRef string, number int, sha string) (*service.AgentReview, EnsembleReport, error) {
+	return p.runEnsembleAgentsWithResult(ctx, execution, ens, base, owner, repo, baseRef, number, sha, nil)
+}
+
+func (p *Poller) runEnsembleAgentsWithResult(ctx context.Context, execution *reviewExecution, ens *runconfig.Ensemble, base service.AgentConfig, owner, repo, baseRef string, number int, sha string, result *service.ReviewResult) (*service.AgentReview, EnsembleReport, error) {
 	start := time.Now()
 	// One read-only worktree serves every run (the OpenRouter agents run in
 	// a read-only sandbox). If it cannot be made, each run clones its own.
@@ -262,8 +267,13 @@ func (p *Poller) runEnsembleAgentsForExecution(ctx context.Context, execution *r
 	} else {
 		log.Printf("[ENSEMBLE %s/%s#%d] shared checkout failed, runs clone their own: %v", owner, repo, number, checkoutErr)
 	}
+	parentCtx := ctx
 	ctx, cancelAll := context.WithCancel(ctx)
 	defer cancelAll()
+	var fpHandle *liteFirstPassHandle
+	if p.liteFirstPassEnabled() {
+		fpHandle = p.startLiteFirstPass(parentCtx, execution, base.SharedCheckout, result)
+	}
 	results := make(chan ensembleOutcome, ens.Runs+ensembleMaxRelaunches)
 	cancels := map[int]context.CancelFunc{}
 	launchStarted := map[int]time.Time{}
@@ -413,6 +423,10 @@ wait:
 		valid = valid[:ens.Quorum]
 	}
 	if len(valid) < ens.MinValid {
+		if fpHandle != nil {
+			fpHandle.cancel()
+			<-fpHandle.done
+		}
 		report.Runs, report.TotalCostUSD = ensembleRuns(all, nil, cancelled, parentDeadline, execution, p.spansEnabled())
 		if ctx.Err() != nil {
 			return nil, report, ctx.Err()
@@ -426,9 +440,37 @@ wait:
 		runs[i] = o.review.Comments
 	}
 	merge, model, mergeCost := p.mergeEnsemble(ctx, execution, ens, runs)
+	if p.liteFirstPassEnabled() || p.publishSupportBarEnabled() {
+		for i := range merge.Findings {
+			if i < len(merge.Support) {
+				merge.Findings[i].Support = merge.Support[i]
+			}
+		}
+	}
+	var fpRejected []types.LineComment
+	if fpHandle != nil {
+		diff := base.APIDiff
+		if result != nil && result.Diff != "" {
+			diff = result.Diff
+		}
+		var fpRep *LiteFirstPassReport
+		fpRep, fpRejected = p.finishLiteFirstPass(parentCtx, execution, fpHandle, base, base.SharedCheckout, owner, repo, baseRef, number, sha, diff, &merge)
+		report.FirstPass = fpRep
+		if fpRep != nil {
+			report.TotalCostUSD += fpRep.CostUSD + fpRep.CheckCostUSD
+		}
+	}
 	report.Merge, report.MergeModel = merge, model
 	report.TotalCostUSD += mergeCost
-	return ensembleReview(valid, merge, report, time.Since(start)), report, nil
+	out := ensembleReview(valid, merge, report, time.Since(start))
+	if len(fpRejected) > 0 {
+		out.DroppedFindings = append(out.DroppedFindings, fpRejected...)
+	}
+	if report.FirstPass != nil {
+		out.InputTokens += report.FirstPass.InputTokens + report.FirstPass.CheckInputTokens
+		out.OutputTokens += report.FirstPass.OutputTokens + report.FirstPass.CheckOutputTokens
+	}
+	return out, report, nil
 }
 
 // mergeEnsemble merges with the configured model, then the fallback model,
@@ -657,25 +699,26 @@ func logEnsembleReport(owner, repo string, number int, r EnsembleReport) {
 // ensembleSidecar is the report as stored in the review sidecar: the merged
 // findings themselves are already the sidecar's findings.
 type ensembleSidecar struct {
-	Runs         []EnsembleRun   `json:"runs"`
-	Launched     int             `json:"launched"`
-	Valid        int             `json:"valid"`
-	Merged       int             `json:"merged"`
-	Relaunches   int             `json:"relaunches"`
-	StopReason   string          `json:"stop_reason"`
-	QuorumMS     int64           `json:"quorum_ms"`
-	Fallback     string          `json:"fallback,omitempty"`
-	MergeMethod  string          `json:"merge_method"`
-	MergeModel   string          `json:"merge_model"`
-	MergeError   string          `json:"merge_error,omitempty"`
-	MergeCall    llm.Call        `json:"merge_call"`
-	Clusters     int             `json:"clusters"`
-	Guard        ensemble.Report `json:"guard"`
-	Support      []int           `json:"support"`
-	TotalCostUSD float64         `json:"total_cost_usd"`
-	Verify       *VerifyReport   `json:"verify,omitempty"`
-	Gate         *GateReport     `json:"gate,omitempty"`
-	Rewrite      *RewriteReport  `json:"rewrite,omitempty"`
+	Runs         []EnsembleRun        `json:"runs"`
+	Launched     int                  `json:"launched"`
+	Valid        int                  `json:"valid"`
+	Merged       int                  `json:"merged"`
+	Relaunches   int                  `json:"relaunches"`
+	StopReason   string               `json:"stop_reason"`
+	QuorumMS     int64                `json:"quorum_ms"`
+	Fallback     string               `json:"fallback,omitempty"`
+	MergeMethod  string               `json:"merge_method"`
+	MergeModel   string               `json:"merge_model"`
+	MergeError   string               `json:"merge_error,omitempty"`
+	MergeCall    llm.Call             `json:"merge_call"`
+	Clusters     int                  `json:"clusters"`
+	Guard        ensemble.Report      `json:"guard"`
+	Support      []int                `json:"support"`
+	TotalCostUSD float64              `json:"total_cost_usd"`
+	FirstPass    *LiteFirstPassReport `json:"first_pass,omitempty"`
+	Verify       *VerifyReport        `json:"verify,omitempty"`
+	Gate         *GateReport          `json:"gate,omitempty"`
+	Rewrite      *RewriteReport       `json:"rewrite,omitempty"`
 }
 
 // sidecar returns the compact form, or nil (no sidecar field) for a nil report.
@@ -688,7 +731,7 @@ func (r *EnsembleReport) sidecar() any {
 		StopReason: r.StopReason, QuorumMS: r.QuorumMS, Fallback: r.Fallback,
 		MergeMethod: r.Merge.Method, MergeModel: r.MergeModel, MergeError: r.Merge.AuthorErr, MergeCall: r.Merge.Call,
 		Clusters: r.Merge.Clusters, Guard: r.Merge.Report, Support: r.Merge.Support, TotalCostUSD: r.TotalCostUSD,
-		Verify: r.Verify, Gate: r.Gate, Rewrite: r.Rewrite,
+		FirstPass: r.FirstPass, Verify: r.Verify, Gate: r.Gate, Rewrite: r.Rewrite,
 	}
 }
 

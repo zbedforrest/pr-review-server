@@ -125,7 +125,7 @@ func (p *Publisher) withoutSettledElsewhere(r *Round, rows map[string]*db.Publis
 			continue
 		}
 		points := elsewhere
-		if Shown(f) {
+		if r.shown(f) {
 			points = append(append([]db.SettledPoint(nil), elsewhere...), here...)
 		}
 		pt, ok := MatchSettledElsewhere(f, points)

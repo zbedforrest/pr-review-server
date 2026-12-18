@@ -145,7 +145,7 @@ func (p *Poller) verifyEnsembleReview(ctx context.Context, execution *reviewExec
 	var findings []verify.Finding
 	var index []int
 	for i, c := range review.Comments {
-		if c.FilePath == "SUMMARY" || c.FilePath == "CHECK" || c.Inactive {
+		if c.FilePath == "SUMMARY" || c.FilePath == "CHECK" || c.Inactive || c.Provenance == payload.ProvenanceCheckedFirstPass {
 			continue
 		}
 		findings = append(findings, verify.Finding{Key: "F" + strconv.Itoa(len(findings)+1), Comment: c})

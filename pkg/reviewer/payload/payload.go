@@ -334,6 +334,7 @@ type Finding struct {
 	LineageID     string               `json:"lineage_id,omitempty"`
 	Parents       []string             `json:"parents,omitempty"`
 	LineageEvents []types.LineageEvent `json:"lineage_events,omitempty"`
+	Support       int                  `json:"support,omitempty"`
 }
 
 func (f *Finding) AppendLineageEvent(stage, action, reason string) {
@@ -565,6 +566,7 @@ func (p Payload) ToLineComments() []types.LineComment {
 			Verification:    f.Verification,
 			Display:         f.Display,
 			Summary:         f.Summary,
+			Support:         f.Support,
 		})
 	}
 	return out
@@ -724,6 +726,9 @@ func Build(
 				f.Parents = append([]string(nil), c.Parents...)
 			}
 			f.LineageEvents = types.CloneLineageEvents(c.LineageEvents)
+		}
+		if c.Support > 0 {
+			f.Support = c.Support
 		}
 		findings = append(findings, f)
 	}

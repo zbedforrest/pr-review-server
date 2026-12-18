@@ -48,11 +48,12 @@ type ClaudeCodeClient struct {
 }
 
 type claudeCodeResponse struct {
-	Type    string `json:"type"`
-	Subtype string `json:"subtype"`
-	IsError bool   `json:"is_error"`
-	Result  string `json:"result"`
-	Usage   struct {
+	Type         string  `json:"type"`
+	Subtype      string  `json:"subtype"`
+	IsError      bool    `json:"is_error"`
+	Result       string  `json:"result"`
+	TotalCostUSD float64 `json:"total_cost_usd"`
+	Usage        struct {
 		InputTokens              int32 `json:"input_tokens"`
 		CacheCreationInputTokens int32 `json:"cache_creation_input_tokens"`
 		CacheReadInputTokens     int32 `json:"cache_read_input_tokens"`
@@ -78,7 +79,15 @@ func NewClaudeCodeClient(model, thinking string, verbose bool) *ClaudeCodeClient
 }
 
 func (c *ClaudeCodeClient) GetReview(prompt string) (string, int32, int32, int32, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	call, err := c.GetReviewDetailed(context.Background(), prompt)
+	if err != nil {
+		return "", 0, 0, 0, err
+	}
+	return call.Content, call.PromptTokens, call.CompletionTokens, call.TotalTokens, nil
+}
+
+func (c *ClaudeCodeClient) GetReviewDetailed(parentCtx context.Context, prompt string) (ReviewCall, error) {
+	ctx, cancel := context.WithTimeout(parentCtx, c.timeout)
 	defer cancel()
 
 	args := []string{
@@ -98,7 +107,7 @@ func (c *ClaudeCodeClient) GetReview(prompt string) (string, int32, int32, int32
 	// CLAUDE.md left in the shared temp dir out of the first pass.
 	workDir, err := os.MkdirTemp("", "claude-code-first-pass-")
 	if err != nil {
-		return "", 0, 0, 0, fmt.Errorf("create Claude Code working directory: %w", err)
+		return ReviewCall{}, fmt.Errorf("create Claude Code working directory: %w", err)
 	}
 	defer os.RemoveAll(workDir)
 
@@ -115,10 +124,10 @@ func (c *ClaudeCodeClient) GetReview(prompt string) (string, int32, int32, int32
 	cmd.Stderr = &stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return "", 0, 0, 0, fmt.Errorf("prepare Claude Code stdin: %w", err)
+		return ReviewCall{}, fmt.Errorf("prepare Claude Code stdin: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		return "", 0, 0, 0, fmt.Errorf("start Claude Code command %q: %w", c.command, err)
+		return ReviewCall{}, fmt.Errorf("start Claude Code command %q: %w", c.command, err)
 	}
 	writeResult := make(chan error, 1)
 	go func() {
@@ -133,25 +142,28 @@ func (c *ClaudeCodeClient) GetReview(prompt string) (string, int32, int32, int32
 	runErr := cmd.Wait()
 	writeErr := <-writeResult
 	if ctx.Err() == context.DeadlineExceeded {
-		return "", 0, 0, 0, fmt.Errorf("Claude Code first pass timed out after %s", c.timeout)
+		return ReviewCall{}, fmt.Errorf("Claude Code first pass timed out after %s: %w", c.timeout, context.DeadlineExceeded)
+	}
+	if ctx.Err() != nil {
+		return ReviewCall{}, ctx.Err()
 	}
 	snippet := diagnosticSnippetFunc(cmd.Env)
 	if c.verbose {
 		log.Printf("Claude Code first-pass stdout: %s", snippet(stdout.String()))
 	}
 	if writeErr != nil && runErr == nil {
-		return "", 0, 0, 0, fmt.Errorf("write Claude Code prompt to stdin: %w", writeErr)
+		return ReviewCall{}, fmt.Errorf("write Claude Code prompt to stdin: %w", writeErr)
 	}
 
 	var response claudeCodeResponse
 	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
 		// A crashed or misconfigured CLI usually reports on stderr with an
 		// empty or non-JSON stdout; surface both so the failure is diagnosable.
-		return "", 0, 0, 0, fmt.Errorf("decode Claude Code JSON output (exit_error=%v): %w; stdout=%q stderr=%q",
+		return ReviewCall{}, fmt.Errorf("decode Claude Code JSON output (exit_error=%v): %w; stdout=%q stderr=%q",
 			runErr, err, snippet(stdout.String()), snippet(stderr.String()))
 	}
 	if runErr != nil || response.Type != "result" || response.IsError || response.Subtype != "success" || strings.TrimSpace(response.Result) == "" {
-		return "", 0, 0, 0, fmt.Errorf(
+		return ReviewCall{}, fmt.Errorf(
 			"Claude Code first pass failed (type=%q subtype=%q is_error=%t exit_error=%v): result=%q stderr=%q",
 			response.Type, response.Subtype, response.IsError, runErr,
 			snippet(response.Result), snippet(stderr.String()),
@@ -160,7 +172,14 @@ func (c *ClaudeCodeClient) GetReview(prompt string) (string, int32, int32, int32
 
 	promptTokens := response.Usage.InputTokens + response.Usage.CacheCreationInputTokens + response.Usage.CacheReadInputTokens
 	candidateTokens := response.Usage.OutputTokens
-	return response.Result, promptTokens, candidateTokens, promptTokens + candidateTokens, nil
+	return ReviewCall{
+		Content:          response.Result,
+		PromptTokens:     promptTokens,
+		CachedTokens:     response.Usage.CacheReadInputTokens,
+		CompletionTokens: candidateTokens,
+		TotalTokens:      promptTokens + candidateTokens,
+		CostUSD:          response.TotalCostUSD,
+	}, nil
 }
 
 // GetReviewStream writes once after the CLI's non-incremental JSON response

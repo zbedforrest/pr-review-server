@@ -47,6 +47,32 @@ func reportStages(ens *EnsembleReport, agent *service.AgentReview, agentModel st
 	} else {
 		stages = append(stages, html.StageRecord{Name: "Merge", Model: ens.MergeModel, CostUSD: ens.Merge.Call.CostUSD, DurationMS: ens.Merge.Call.Latency.Milliseconds()})
 	}
+	if fp := ens.FirstPass; fp != nil {
+		detail := fmt.Sprintf("%d of %d samples, %d claims", fp.SamplesSucceeded, fp.SamplesRequested, fp.RawClaims)
+		if fp.Status == "failed" {
+			detail = "failed"
+		}
+		stages = append(stages, html.StageRecord{
+			Name:       "First pass",
+			Model:      fp.Model,
+			Detail:     detail,
+			CostUSD:    fp.CostUSD,
+			DurationMS: fp.DurationMS,
+		})
+		if fp.CheckStatus != "" && fp.CheckStatus != "skipped" {
+			checkDetail := fmt.Sprintf("%d accepted, %d rejected", fp.Accepted, fp.Rejected)
+			if fp.CheckStatus == "failed" {
+				checkDetail = "failed"
+			}
+			stages = append(stages, html.StageRecord{
+				Name:       "First-pass check",
+				Model:      firstNonEmpty(fp.CheckModel, configured.VerifyAgent),
+				Detail:     checkDetail,
+				CostUSD:    fp.CheckCostUSD,
+				DurationMS: fp.CheckDurationMS,
+			})
+		}
+	}
 	if v := ens.Verify; v != nil && v.Sync {
 		cost, model := v.AgentCostUSD, configured.VerifyAgent
 		if v.Call != nil {

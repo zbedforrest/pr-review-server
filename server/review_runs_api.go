@@ -716,6 +716,19 @@ func (s *Server) handleReviewCapabilities(w http.ResponseWriter, r *http.Request
 		if note := runconfig.ProfileNote(name); note != "" {
 			notes[name] = note
 		}
+		if name == runconfig.ProfileLite && s.cfg != nil && s.cfg.LiteFirstPass {
+			samples := s.cfg.LiteFirstPassSamples
+			if samples <= 0 {
+				samples = 2
+			}
+			fpNote := fmt.Sprintf("deployment runs a parallel first pass (%d samples, %s/%s) and claim checker alongside the ensemble; request-level first_pass overrides remain rejected",
+				samples, defaults.FirstPass.Provider, defaults.FirstPass.Model)
+			if existing := notes[name]; existing != "" {
+				notes[name] = existing + "; " + fpNote
+			} else {
+				notes[name] = fpNote
+			}
+		}
 	}
 	writeV1JSON(w, http.StatusOK, reviewCapabilitiesResponse{
 		SchemaVersion:       runconfig.SchemaVersion,

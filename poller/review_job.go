@@ -303,6 +303,8 @@ func providerStageOrder(stage string) int {
 		return 40
 	case "ensemble_merge":
 		return 45
+	case "first_pass_check":
+		return 46
 	case "verify":
 		return 50
 	case "verify_agent":
@@ -735,7 +737,7 @@ func (p *Poller) reviewTimeout(cfg runconfig.Effective) time.Duration {
 	}
 	timeout := reviewTimeoutWithMargin(cfg, margin)
 	if cfg.Ensemble != nil && cfg.Ensemble.Runs > 1 {
-		timeout += p.verifyTimeoutAllowance() + p.gateTimeoutAllowance() + p.rewriteTimeoutAllowance()
+		timeout += p.liteFirstPassTimeoutAllowance() + p.verifyTimeoutAllowance() + p.gateTimeoutAllowance() + p.rewriteTimeoutAllowance()
 	}
 	return timeout
 }

@@ -21,11 +21,12 @@ import (
 // provenance labels the poller passes to service.MergeFindings so consumers
 // can branch on a stable enum instead of scraping prose.
 const (
-	ProvenanceAgent         = "agent"          // canonical review-agent voice (first merge set)
-	ProvenanceFirstPass     = "first-pass"     // re-admitted first-pass critical
-	ProvenanceMechanical    = "mechanical"     // deterministic gate alert
-	ProvenanceRequiredCheck = "required-check" // required-check escalation/synthesis
-	ProvenanceCarried       = "carried"        // carried forward from a prior push's review
+	ProvenanceAgent            = "agent"      // canonical review-agent voice (first merge set)
+	ProvenanceFirstPass        = "first-pass" // re-admitted first-pass critical
+	ProvenanceCheckedFirstPass = "first_pass"
+	ProvenanceMechanical       = "mechanical"     // deterministic gate alert
+	ProvenanceRequiredCheck    = "required-check" // required-check escalation/synthesis
+	ProvenanceCarried          = "carried"        // carried forward from a prior push's review
 )
 
 // provenanceNoteRe matches the marker service.MergeFindings prepends to

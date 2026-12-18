@@ -59,7 +59,7 @@ func (p *Poller) reportPublishView(result *service.ReviewResult) html.PublishVie
 			held[f.ID] = holdReasonText(reason, f.Verification)
 			continue
 		}
-		inline[f.ID] = publisher.Shown(f)
+		inline[f.ID] = publisher.ShownForPolicy(f, pol)
 		posted = append(posted, f)
 	}
 	key := func(c types.LineComment) string { return payload.Fingerprint(c.FilePath, c.LineNumber, c.CommentBody) }

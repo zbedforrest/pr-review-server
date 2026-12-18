@@ -266,6 +266,9 @@ type Config struct {
 	// default; PUBLISH_RENDER_HYGIENE is read by the publisher itself.
 	PublishNoLibraryClaimHold   bool
 	PublishNoRegressionEvidence bool
+	PublishSupportBar           bool
+	LiteFirstPass               bool
+	LiteFirstPassSamples        int
 	// AutoReviewSyncDebounceSec of 0 admits every push at once.
 	AutoReviewSyncDebounceSec   int
 	AutoReviewSkipUnchangedDiff bool
@@ -596,7 +599,21 @@ func Load() *Config {
 		AutoReviewNoDailyRoundCap:   !getEnvBoolOrDefault("AUTO_REVIEW_DAILY_ROUND_CAP", true),
 		ReviewSpans:                 reviewSpansEnabled(os.Getenv("REVIEW_SPANS")),
 		ReviewTranscripts:           reviewTranscriptPolicy(os.Getenv("REVIEW_TRANSCRIPTS")),
+		LiteFirstPass:               onOffSwitch("LITE_FIRST_PASS", os.Getenv("LITE_FIRST_PASS")),
+		LiteFirstPassSamples:        getPositiveEnvIntOrDefault("LITE_FIRST_PASS_SAMPLES", 2),
+		PublishSupportBar:           onOffSwitch("PUBLISH_SUPPORT_BAR", os.Getenv("PUBLISH_SUPPORT_BAR")),
 	}
+}
+
+func onOffSwitch(name, raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "on":
+		return true
+	case "", "off":
+	default:
+		log.Printf("[CONFIG] %s=%q is not off or on; it is off", name, raw)
+	}
+	return false
 }
 
 func reviewSpansEnabled(raw string) bool {

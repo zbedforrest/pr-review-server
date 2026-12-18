@@ -80,7 +80,11 @@ type Round struct {
 	Previous []db.PublishedFinding
 	// Commentable is file -> RIGHT-side lines a review comment may target,
 	// typically built with CommentableLines from the PR file patches.
-	Commentable map[string]map[int]bool
+	Commentable       map[string]map[int]bool
+	AddedLines        map[string]map[int]bool
+	Hunks             map[string][]Hunk
+	SupportBar        bool
+	InlineMinSeverity string
 
 	RequiredCheckViolated bool
 	DashboardURL          string
@@ -138,7 +142,8 @@ type Round struct {
 	// unbacked are findings that stay listed because their thread from an
 	// earlier round is still open, though this round holds or refutes them;
 	// the merge confidence leaves them out and their bullet says so.
-	unbacked map[string]bool
+	unbacked   map[string]bool
+	reanchored map[string]bool
 }
 
 // PriorComment is one of PRism's own inline comments as GitHub lists it now,
@@ -197,10 +202,17 @@ func (r Round) sourceTag(id string) string {
 	return SourceTagPrismOnly
 }
 
+func (r Round) shown(f payload.Finding) bool {
+	if !r.SupportBar {
+		return Shown(f)
+	}
+	return ShownForPolicy(f, Policy{SupportBar: true, InlineMinSeverity: r.InlineMinSeverity})
+}
+
 func (r Round) currentFindings() []payload.Finding {
 	var out []payload.Finding
 	for _, f := range r.Findings {
-		if Shown(f) {
+		if r.shown(f) {
 			out = append(out, f)
 		}
 	}
@@ -424,7 +436,7 @@ func severityLabel(severity, badgeBase string) string {
 func (r Round) lowerSeverityNotes() []payload.Finding {
 	var notes []payload.Finding
 	for _, f := range r.Findings {
-		if Publishable(f) && !Shown(f) {
+		if Publishable(f) && !r.shown(f) {
 			notes = append(notes, f)
 		}
 	}

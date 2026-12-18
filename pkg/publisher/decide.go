@@ -222,6 +222,8 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 	}
 	r.ShowUnverified = p.Policy.ShowUnverified
 	r.LegacyClamp = p.Policy.LegacyClamp
+	r.SupportBar = p.Policy.SupportBar
+	r.InlineMinSeverity = p.Policy.InlineMinSeverity
 	threads := newThreadIndex(p.GH, p.Policy, r.Owner, r.Repo, r.Number)
 	guard := newTransitionGuard(r, summaryRow, p.Policy.NoScopeGuard)
 	if guard.drift {
@@ -368,7 +370,11 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 			r.InlineComments[id] = row.CommentID
 		}
 	}
-	sel := Select(r.Findings, alreadyPublished, r.Commentable, p.Policy.forRound(r.Previous, stillReported(r.Findings, held, rows)))
+	selectFindings := r.Findings
+	if p.Policy.SupportBar {
+		selectFindings, r.reanchored = Reanchor(r.Findings, r.AddedLines, r.Hunks, r.Commentable)
+	}
+	sel := Select(selectFindings, alreadyPublished, r.Commentable, p.Policy.forRound(r.Previous, stillReported(r.Findings, held, rows)))
 	p.shadowDuplicates(r, sel.Inline, rows)
 
 	shown := map[string]bool{}
@@ -475,7 +481,7 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 			if !p.withdraw(ctx, r, row.CommentID, refutedFinding, r.PriorComments[id].OwnReplies, &rep) {
 				// Still open on GitHub, so still listed and counted.
 				r.Findings = append(r.Findings, refutedFinding)
-				if Shown(refutedFinding) {
+				if r.shown(refutedFinding) {
 					d.StillOpen++
 				}
 				backfill(&next, refutedFinding, r.PriorComments[id])
@@ -643,7 +649,7 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 				recordOutcome(f, types.LineageActionNotPosted, "already_published", r.InlineComments[f.ID])
 				continue
 			}
-			if !Shown(f) {
+			if !r.shown(f) {
 				switch {
 				case Publishable(f):
 					recordOutcome(f, types.LineageActionNotPosted, "below_inline_bar", 0)
@@ -1132,7 +1138,7 @@ func withoutBodyCovered(r Round, rows map[string]*db.PublishedFinding) ([]payloa
 			kept = append(kept, f)
 			continue
 		}
-		if summaryNote(f) && reconcile.BodyCovers(f, r.PRBody) {
+		if r.summaryNote(f) && reconcile.BodyCovers(f, r.PRBody) {
 			log.Printf("[PUBLISH] %s/%s#%d: note %s is stated in the pull request body, held", r.Owner, r.Repo, r.Number, f.ID)
 			covered++
 			continue
@@ -1144,8 +1150,8 @@ func withoutBodyCovered(r Round, rows map[string]*db.PublishedFinding) ([]payloa
 
 // summaryNote reports whether a finding reaches GitHub only as a folded
 // summary note: confirmed and publishable, but below the inline bar.
-func summaryNote(f payload.Finding) bool {
-	return Publishable(f) && !Shown(f)
+func (r Round) summaryNote(f payload.Finding) bool {
+	return Publishable(f) && !r.shown(f)
 }
 
 // securityException is decision 4's one exception; withoutTerminal has

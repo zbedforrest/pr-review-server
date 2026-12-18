@@ -92,13 +92,21 @@ func (c *GeminiThinkingClient) ValidateAPIKey() error {
 
 // GetReview sends the prompt to the Gemini API and returns the review.
 func (c *GeminiThinkingClient) GetReview(prompt string) (string, int32, int32, int32, error) {
-	resp, err := c.client.Models.GenerateContent(context.Background(), c.model, genai.Text(prompt), c.generateConfig())
+	call, err := c.GetReviewDetailed(context.Background(), prompt)
 	if err != nil {
-		return "", 0, 0, 0, classifyGeminiError(err)
+		return "", 0, 0, 0, err
+	}
+	return call.Content, call.PromptTokens, call.CompletionTokens, call.TotalTokens, nil
+}
+
+func (c *GeminiThinkingClient) GetReviewDetailed(ctx context.Context, prompt string) (ReviewCall, error) {
+	resp, err := c.client.Models.GenerateContent(ctx, c.model, genai.Text(prompt), c.generateConfig())
+	if err != nil {
+		return ReviewCall{}, classifyGeminiError(err)
 	}
 	text := resp.Text()
 	if text == "" {
-		return "", 0, 0, 0, fmt.Errorf("no response from AI")
+		return ReviewCall{}, fmt.Errorf("no response from AI")
 	}
 	var promptTokens, candidateTokens, totalTokens int32
 	if resp.UsageMetadata != nil {
@@ -106,7 +114,12 @@ func (c *GeminiThinkingClient) GetReview(prompt string) (string, int32, int32, i
 		candidateTokens = resp.UsageMetadata.CandidatesTokenCount
 		totalTokens = resp.UsageMetadata.TotalTokenCount
 	}
-	return text, promptTokens, candidateTokens, totalTokens, nil
+	return ReviewCall{
+		Content:          text,
+		PromptTokens:     promptTokens,
+		CompletionTokens: candidateTokens,
+		TotalTokens:      totalTokens,
+	}, nil
 }
 
 // GetReviewStream streams the response, accumulating the full review text.

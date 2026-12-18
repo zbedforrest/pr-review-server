@@ -665,3 +665,52 @@ func TestLoadReviewSpansAndTranscripts(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadLiteStackSwitches(t *testing.T) {
+	t.Setenv("LITE_FIRST_PASS", "")
+	t.Setenv("LITE_FIRST_PASS_SAMPLES", "")
+	t.Setenv("PUBLISH_SUPPORT_BAR", "")
+	cfg := Load()
+	if cfg.LiteFirstPass || cfg.LiteFirstPassSamples != 2 || cfg.PublishSupportBar {
+		t.Fatalf("unexpected defaults: lite_fp=%v samples=%d support_bar=%v",
+			cfg.LiteFirstPass, cfg.LiteFirstPassSamples, cfg.PublishSupportBar)
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"", false},
+		{"off", false},
+		{"OFF", false},
+		{"on", true},
+		{" ON ", true},
+		{"true", false},
+		{"invalid", false},
+	} {
+		t.Setenv("LITE_FIRST_PASS", tc.raw)
+		t.Setenv("PUBLISH_SUPPORT_BAR", tc.raw)
+		got := Load()
+		if got.LiteFirstPass != tc.want || got.PublishSupportBar != tc.want {
+			t.Errorf("raw=%q: LiteFirstPass=%v PublishSupportBar=%v want %v",
+				tc.raw, got.LiteFirstPass, got.PublishSupportBar, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{"", 2},
+		{"1", 1},
+		{"4", 4},
+		{"0", 2},
+		{"-1", 2},
+		{"abc", 2},
+	} {
+		t.Setenv("LITE_FIRST_PASS_SAMPLES", tc.raw)
+		if got := Load().LiteFirstPassSamples; got != tc.want {
+			t.Errorf("LITE_FIRST_PASS_SAMPLES=%q: got %d want %d", tc.raw, got, tc.want)
+		}
+	}
+}

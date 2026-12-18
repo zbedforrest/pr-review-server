@@ -237,6 +237,8 @@ func (p *Publisher) publishLegacy(ctx context.Context, r Round) (Report, error) 
 	r.Findings = WithoutDismissed(r.Findings, r.Previous)
 	r.LegacyTitles = p.Policy.LegacyTitles
 	r.LegacyClamp = p.Policy.LegacyClamp
+	r.SupportBar = p.Policy.SupportBar
+	r.InlineMinSeverity = p.Policy.InlineMinSeverity
 	if r.RoundNumber == 0 {
 		r.RoundNumber = 1
 		if summaryRow != nil {
@@ -258,7 +260,11 @@ func (p *Publisher) publishLegacy(ctx context.Context, r Round) (Report, error) 
 	// The legacy ledger has no withdrawal; a refuted root stays open and
 	// listed, since its thread is still open on GitHub.
 	r.Findings = append(r.Findings, sortedFindings(refuted)...)
-	sel := Select(r.Findings, alreadyPublished, r.Commentable, p.Policy.forRound(r.Previous, stillReported(r.Findings, held, published)))
+	selectFindings := r.Findings
+	if p.Policy.SupportBar {
+		selectFindings, r.reanchored = Reanchor(r.Findings, r.AddedLines, r.Hunks, r.Commentable)
+	}
+	sel := Select(selectFindings, alreadyPublished, r.Commentable, p.Policy.forRound(r.Previous, stillReported(r.Findings, held, published)))
 	r.ShowUnverified = p.Policy.ShowUnverified
 	// The counts see a held finding as present but not shown: absence by
 	// the gate is not a fix, and the summary never announces what it lists
@@ -382,7 +388,13 @@ func (p *Publisher) postInline(ctx context.Context, r Round, sel Selection, prio
 	}
 	inputs := make([]ReviewCommentInput, 0, len(sel.Inline))
 	for _, f := range sel.Inline {
-		start, line, placed := anchorInline(f, r.Commentable[f.File])
+		var start, line int
+		var placed bool
+		if r.reanchored[f.ID] {
+			line = f.Line
+		} else {
+			start, line, placed = anchorInline(f, r.Commentable[f.File])
+		}
 		body := renderInline(f, r.sourceTag(f.ID), r.AgentLinkBase, r.BadgeBaseURL, r.SettleFooter, r.LegacyTitles, r.LegacyClamp)
 		if !placed {
 			body = demoteSuggestions(body)
@@ -403,6 +415,10 @@ func (p *Publisher) postInline(ctx context.Context, r Round, sel Selection, prio
 			commentID = commentIDs[i]
 		}
 		postedThisRound[f.ID] = commentID
+		provenance := ""
+		if p.Policy.SupportBar && isCheckedFirstPass(f) {
+			provenance = f.Provenance
+		}
 		if err := p.Ledger.UpsertPublishedFinding(&db.PublishedFinding{
 			RepoOwner: r.Owner, RepoName: r.Repo, PRNumber: r.Number,
 			Kind: db.PublishedKindFinding, Fingerprint: f.ID,
@@ -411,7 +427,7 @@ func (p *Publisher) postInline(ctx context.Context, r Round, sel Selection, prio
 			CommentID: commentID, ReviewID: reviewID, ThreadNodeID: threads.nodeIDOf(ctx, commentID),
 			State: db.PublishedStateOpen, PublishedAt: now, Line: f.Line,
 			CommentText: f.Comment, FindingKind: findingKindOf(f), Subjects: subjectsColumn(f),
-			RunID: r.RunID, LineageID: f.LineageID,
+			RunID: r.RunID, LineageID: f.LineageID, Provenance: provenance,
 		}); err != nil {
 			return postedThisRound, fmt.Errorf("record finding %s: %w", f.ID, err)
 		}
@@ -532,6 +548,8 @@ func (p *Publisher) RefreshSummary(ctx context.Context, r Round) error {
 	r.LegacyTitles = p.Policy.LegacyTitles
 	r.LegacyClamp = p.Policy.LegacyClamp
 	r.ShowUnverified = p.Policy.ShowUnverified
+	r.SupportBar = p.Policy.SupportBar
+	r.InlineMinSeverity = p.Policy.InlineMinSeverity
 	if r.InlineComments == nil {
 		r.InlineComments = map[string]int64{}
 	}

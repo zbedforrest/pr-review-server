@@ -246,6 +246,7 @@ var publishedFindingColumns = []struct {
 	{"settled_comment_id", "SettledCommentID", "bigint NOT NULL DEFAULT 0"},
 	{"run_id", "RunID", "varchar(64) NOT NULL DEFAULT ''"},
 	{"lineage_id", "LineageID", "varchar(128) NOT NULL DEFAULT ''"},
+	{"provenance", "Provenance", "varchar(32) NOT NULL DEFAULT ''"},
 }
 
 var greptileStatusColumns = []struct {

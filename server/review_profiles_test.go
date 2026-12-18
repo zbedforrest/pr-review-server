@@ -280,3 +280,37 @@ func TestSettings_AutoReviewAuthorsNormalizesAndValidates(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "auto_review_authors")
 }
+
+func TestReviewCapabilitiesLiteFirstPassDeploymentNoteAndRequestRejection(t *testing.T) {
+	headSHA := "0123456789abcdef0123456789abcdef01234567"
+	s, _, _, userID := newReviewAPIServer(t, githubPRResponse(headSHA))
+
+	recOff := httptest.NewRecorder()
+	s.handleReviewCapabilities(recOff, addReviewAPIUser(httptest.NewRequest(http.MethodGet, reviewCapabilitiesPath, nil), *userID))
+	require.Equal(t, http.StatusOK, recOff.Code)
+	var capsOff struct {
+		ProfileNotes map[string]string `json:"profile_notes"`
+	}
+	require.NoError(t, json.Unmarshal(recOff.Body.Bytes(), &capsOff))
+	assert.NotContains(t, capsOff.ProfileNotes["lite"], "parallel first pass")
+
+	s.cfg.LiteFirstPass = true
+	s.cfg.LiteFirstPassSamples = 3
+	recOn := httptest.NewRecorder()
+	s.handleReviewCapabilities(recOn, addReviewAPIUser(httptest.NewRequest(http.MethodGet, reviewCapabilitiesPath, nil), *userID))
+	require.Equal(t, http.StatusOK, recOn.Code)
+	var capsOn struct {
+		Profiles     map[string]runconfig.Effective `json:"profiles"`
+		ProfileNotes map[string]string              `json:"profile_notes"`
+	}
+	require.NoError(t, json.Unmarshal(recOn.Body.Bytes(), &capsOn))
+	assert.Contains(t, capsOn.ProfileNotes["lite"], "parallel first pass (3 samples")
+	assert.Contains(t, capsOn.ProfileNotes["lite"], "request-level first_pass overrides remain rejected")
+	assert.False(t, capsOn.Profiles["lite"].FirstPass.Enabled)
+
+	body := `{"target":{"owner":"acme","repo":"example","pull_request":42,"expected_head_sha":"` + headSHA + `"},"publish":false,"config":{"profile":"lite","first_pass":{"samples":2}}}`
+	recReject := httptest.NewRecorder()
+	s.handleReviewRuns(recReject, addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(body)), *userID))
+	assert.Equal(t, http.StatusUnprocessableEntity, recReject.Code)
+	assert.Contains(t, recReject.Body.String(), "first_pass overrides are not allowed")
+}

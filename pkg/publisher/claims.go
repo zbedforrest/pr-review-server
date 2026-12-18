@@ -533,7 +533,7 @@ func HoldReason(f payload.Finding, p Policy) string {
 			return HoldReasonless
 		}
 	}
-	if p.LibraryClaimHold && UnverifiedLibraryClaim(f) {
+	if p.LibraryClaimHold && !supportPassed(f, p) && UnverifiedLibraryClaim(f) {
 		return HoldLibraryClaim
 	}
 	if p.RegressionEvidence && UncitedRegressionClaim(f) {
