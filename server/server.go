@@ -831,6 +831,10 @@ func (s *Server) handleTriggerReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[API] trigger-review: received for %s/%s#%d", req.Owner, req.Repo, req.Number)
+	user := auth.GetCurrentUser(r)
+	if !s.admitLegacyReview(w, "trigger-review", user, req.Owner, req.Repo) {
+		return
+	}
 
 	pr, err := s.db.GetPR(req.Owner, req.Repo, req.Number)
 	if err != nil {
@@ -863,7 +867,7 @@ func (s *Server) handleTriggerReview(w http.ResponseWriter, r *http.Request) {
 			Owner: req.Owner, Repo: req.Repo, Number: req.Number, CommitSHA: latestSHA,
 			Title: pr.Title, Author: pr.Author, CreatedAt: pr.CreatedAt, Draft: pr.Draft,
 		}
-		job, err := s.poller.PrepareReviewJob(ghPR, runconfig.Overrides{}, true, "legacy_api", nil)
+		job, err := s.poller.PrepareReviewJob(ghPR, runconfig.Overrides{}, true, "legacy_api", userIDOf(user))
 		if err != nil {
 			log.Printf("[API] trigger-review: PrepareReviewJob failed for %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
 			http.Error(w, fmt.Sprintf("Could not prepare review: %v", err), http.StatusInternalServerError)
@@ -947,6 +951,10 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[API] generate-review: received for %s/%s#%d", req.Owner, req.Repo, req.Number)
+	requester := auth.GetCurrentUser(r)
+	if !s.admitLegacyReview(w, "generate-review", requester, req.Owner, req.Repo) {
+		return
+	}
 
 	inFlight := func() bool {
 		if s.poller == nil || !s.poller.IsReviewTracked(req.Owner, req.Repo, req.Number) {
@@ -1018,7 +1026,7 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 		}
 		pr := github.PullRequest{Owner: req.Owner, Repo: req.Repo, Number: req.Number, CommitSHA: headSHA,
 			Title: title, Author: author, CreatedAt: createdAtPtr, Draft: draft}
-		job, err := s.poller.PrepareReviewJob(pr, overrides, true, "legacy_api", nil)
+		job, err := s.poller.PrepareReviewJob(pr, overrides, true, "legacy_api", userIDOf(requester))
 		if err != nil {
 			log.Printf("[API] generate-review: config rejected for %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
 			status, prefix := http.StatusInternalServerError, "Could not prepare review"

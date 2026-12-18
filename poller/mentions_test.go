@@ -445,3 +445,54 @@ func TestMentionScanner_ReviewRequestByTheAuthorLiftsTheMute(t *testing.T) {
 		t.Fatalf("the lifting request is acknowledged again: %v", gh.reacted)
 	}
 }
+
+func TestMentionScanner_AuthorWithoutRepositoryAssociationCannotTrigger(t *testing.T) {
+	for _, association := range []string{"NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", ""} {
+		t.Run(association, func(t *testing.T) {
+			m, gh, ledger, pr := mentionFixture(func(context.Context, github.PullRequest, bool) error {
+				t.Fatal("an author outside the repository must not trigger a review")
+				return nil
+			})
+			gh.comments = []github.IssueCommentInfo{{ID: 30, Author: "alice", Association: association, Body: "@prism-pr-review-server review", CreatedAt: m.since.Add(time.Minute)}}
+			res, err := m.handlePR(context.Background(), pr)
+			if err != nil || res.triggered != 0 || len(ledger.rows) != 0 || gh.liveCalls != 0 || len(gh.reacted) != 0 {
+				t.Fatalf("err=%v res=%+v rows=%d live=%d reacted=%v", err, res, len(ledger.rows), gh.liveCalls, gh.reacted)
+			}
+		})
+	}
+}
+
+func TestMentionScanner_CappedPRIsNotReviewedAndTheRequestIsSettled(t *testing.T) {
+	m, gh, ledger, pr := mentionFixture(func(context.Context, github.PullRequest, bool) error {
+		t.Fatal("a PR past its mention cap must not be reviewed")
+		return nil
+	})
+	m.capped = func(string, string, int, time.Time) (bool, error) { return true, nil }
+	res, err := m.handlePR(context.Background(), pr)
+	if err != nil || res.triggered != 0 || res.deferred != 0 || len(gh.reacted) != 0 {
+		t.Fatalf("err=%v res=%+v reacted=%v", err, res, gh.reacted)
+	}
+	if ledger.rows[1] == nil || !ledger.rows[1].Queued {
+		t.Fatalf("the capped request is settled so it is not answered on a later day: %+v", ledger.rows[1])
+	}
+}
+
+func TestMentionCappedCountsTodaysMentionRuns(t *testing.T) {
+	f := newAutoReviewFixture(t, false, "*")
+	f.p.cfg.MentionDailyCap = 2
+	now := time.Now().UTC()
+	seedRun(t, f, "m0", mentionTriggerSource, db.ReviewRunStatusCompleted, utcDayStart(now).Add(-time.Minute))
+	seedRun(t, f, "a1", autoReviewTriggerSource, db.ReviewRunStatusCompleted, earlierToday())
+	seedRun(t, f, "m1", mentionTriggerSource, db.ReviewRunStatusFailed, earlierToday())
+	if capped, err := f.p.mentionCapped("acme", "example", 7, now); err != nil || capped {
+		t.Fatalf("yesterday's and automatic runs do not count: capped=%t err=%v", capped, err)
+	}
+	seedRun(t, f, "m2", mentionTriggerSource, db.ReviewRunStatusRunning, earlierToday().Add(time.Minute))
+	if capped, err := f.p.mentionCapped("acme", "example", 7, now); err != nil || !capped {
+		t.Fatalf("two mention runs today reach a cap of 2: capped=%t err=%v", capped, err)
+	}
+	f.p.cfg.MentionDailyCap = 0
+	if capped, err := f.p.mentionCapped("acme", "example", 7, now); err != nil || capped {
+		t.Fatalf("0 removes the bound: capped=%t err=%v", capped, err)
+	}
+}

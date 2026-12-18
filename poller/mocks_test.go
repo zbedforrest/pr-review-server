@@ -1523,6 +1523,9 @@ func (m *MockDatabase) ListReviewRuns(filter db.ReviewRunFilter) ([]db.ReviewRun
 		if filter.Status != "" && run.Status != filter.Status {
 			continue
 		}
+		if filter.RequestedBy > 0 && (run.RequestedByUserID == nil || *run.RequestedByUserID != filter.RequestedBy) {
+			continue
+		}
 		if !filter.BeforeAcceptedAt.IsZero() && filter.BeforeRunID != "" &&
 			(run.AcceptedAt.After(filter.BeforeAcceptedAt) ||
 				(run.AcceptedAt.Equal(filter.BeforeAcceptedAt) && run.RunID >= filter.BeforeRunID)) {
