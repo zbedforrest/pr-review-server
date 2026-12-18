@@ -730,3 +730,26 @@ func TestUserReviewDailyCapIsClampedToTheCountableRuns(t *testing.T) {
 		t.Fatalf("UserReviewDailyCap = %d, want 500", got)
 	}
 }
+
+func TestListenAddrDefaultsPerMode(t *testing.T) {
+	cases := []struct {
+		name, devMode, clientID, bind, want string
+	}{
+		{"dev mode binds loopback", "true", "client", "", "127.0.0.1:8080"},
+		{"no OAuth is dev mode", "", "", "", "127.0.0.1:8080"},
+		{"prod binds every interface", "", "client", "", ":8080"},
+		{"override in dev mode", "true", "client", "0.0.0.0", "0.0.0.0:8080"},
+		{"override in prod", "", "client", "10.0.0.5", "10.0.0.5:8080"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DEV_MODE", tc.devMode)
+			t.Setenv("GITHUB_APP_CLIENT_ID", tc.clientID)
+			t.Setenv("BIND_ADDRESS", tc.bind)
+			t.Setenv("SERVER_PORT", "8080")
+			if got := Load().ListenAddr(); got != tc.want {
+				t.Fatalf("ListenAddr() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

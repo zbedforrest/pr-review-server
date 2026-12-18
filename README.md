@@ -90,6 +90,7 @@ The most common ones:
 | `REVIEW_MAX_WALL_CLOCK_SEC`, `REVIEW_MAX_TURNS`, `REVIEW_MAX_FIRST_PASS_SAMPLES` | No | Operator-owned ceilings for per-review overrides |
 | `DATABASE_URL` | No | PostgreSQL connection string; unset = SQLite at `DB_PATH` |
 | `SERVER_PORT` | No | Default `8080` (docker-compose and `prod-like.sh` publish it on `127.0.0.1` only, docker-compose on port `7769`) |
+| `BIND_ADDRESS` | No | Listen address. Default `127.0.0.1` in dev mode, where every request is treated as an admin, and every interface otherwise. docker-compose and `prod-like.sh` set `0.0.0.0` inside the container |
 | `POLLING_INTERVAL` | No | GitHub poll cadence, default `1m` |
 | `DISABLE_POLLING` | No | Run purely as an on-demand review API |
 | `REVIEW_EXTRA_TARGETS` | No | Comma-separated owners or `owner/repo` entries reviewable on request (dashboard, `generate-review`, `trigger-review`, `POST /api/v1/review-runs`) besides `GITHUB_ORG_NAME`'s repositories. Other targets get 403. With neither set, any target the GitHub credentials can read is allowed |

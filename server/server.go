@@ -439,8 +439,8 @@ func (s *Server) Start() error {
 	// Frontend: Serve React app (not protected - handles own auth redirect)
 	http.HandleFunc("/", s.handleReactApp)
 
-	addr := ":" + s.cfg.ServerPort
-	log.Printf("Starting server on http://localhost%s", addr)
+	addr := s.cfg.ListenAddr()
+	log.Printf("Starting server on %s", addr)
 	return http.ListenAndServe(addr, nil)
 }
 

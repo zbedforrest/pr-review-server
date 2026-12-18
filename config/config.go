@@ -3,6 +3,7 @@ package config
 import (
 	"log"
 	"math"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -66,6 +67,7 @@ type Config struct {
 	ReviewsDir      string // Deprecated: use GCSBucket instead
 	GCSBucket       string
 	ServerPort      string
+	BindAddress     string // empty: 127.0.0.1 in dev mode, every interface otherwise
 	ReviewerEnabled bool
 	GeminiAPIKey    string
 
@@ -344,6 +346,16 @@ func (c *Config) ReviewTargetAllowed(owner, repo string) bool {
 	return false
 }
 
+// ListenAddr is the HTTP listen address. Dev mode treats every request as an
+// admin, so it stays on loopback unless BIND_ADDRESS says otherwise.
+func (c *Config) ListenAddr() string {
+	host := c.BindAddress
+	if host == "" && c.IsDevMode() {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, c.ServerPort)
+}
+
 func (c *Config) IsDevMode() bool {
 	// Explicit dev mode flag
 	if os.Getenv("DEV_MODE") == "true" {
@@ -506,6 +518,7 @@ func Load() *Config {
 		ReviewsDir:      getEnvOrDefault("REVIEWS_DIR", "./reviews"), // Deprecated
 		GCSBucket:       os.Getenv("GCS_BUCKET"),                     // Required for cloud storage
 		ServerPort:      getEnvOrDefault("SERVER_PORT", "8080"),
+		BindAddress:     strings.TrimSpace(os.Getenv("BIND_ADDRESS")),
 		ReviewerEnabled: false, // Will be set to true in main.go if API key is available
 		GeminiAPIKey:    os.Getenv("GEMINI_API_KEY"),
 
