@@ -192,7 +192,7 @@ func TestHandleReviewSpans_404WithoutSpansAndInvalidPaths(t *testing.T) {
 		{"dot filename", "/reviews/spans/.", http.StatusBadRequest},
 		{"traversal", "/reviews/spans/../acme_example_1_abc1234.html", http.StatusBadRequest},
 		{"nul byte", "/reviews/spans/acme\x00example.html", http.StatusBadRequest},
-		{"over-long name", "/reviews/spans/" + strings.Repeat("a", 300) + ".html", http.StatusBadRequest},
+		{"over-long name", "/reviews/spans/" + strings.Repeat("a", 300) + ".html", http.StatusNotFound},
 	}
 
 	for _, tc := range cases {
@@ -282,4 +282,19 @@ func TestHandleReviewSpans_AuthMatchesReportRoute(t *testing.T) {
 		assert.Equal(t, http.StatusOK, spansRec.Code)
 		assert.Contains(t, spansRec.Body.String(), "spanflame-data")
 	})
+}
+
+func TestHandleReviewSpans_RefusesANonReportSidecarName(t *testing.T) {
+	server, _, _, dir := newReviewAPITestServer(t)
+	raw, err := json.Marshal(sampleSpanPayload("run-0123456789abcdef0123456789abcdef", "x.html", "x.json"))
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "agent-logs"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "agent-logs", "notes.json"), raw, 0o644))
+
+	req := httptest.NewRequest(http.MethodGet, "/reviews/spans/agent-logs/notes.html", nil)
+	w := httptest.NewRecorder()
+	server.handleReviewSpans(w, req)
+
+	assert.Equal(t, http.StatusNotFound, w.Code, "body=%q", w.Body.String())
+	assert.NotContains(t, w.Body.String(), "agent:i1:a1")
 }
