@@ -1180,3 +1180,19 @@ func (s *transcriptStubStorage) SaveReviewSidecar(_ context.Context, filename, c
 	s.contentTypes[filename] = contentType
 	return nil
 }
+
+func TestFinderFailedBeforeParentDeadlineStaysFailed(t *testing.T) {
+	e := &reviewExecution{}
+	now := time.Now()
+	all := []ensembleOutcome{
+		{invocation: 1, invoked: true, err: errors.New("provider error"), started: now, finished: now},
+		{invocation: 2, invoked: true, err: context.Canceled, started: now, finished: now},
+	}
+	e.reconcileEnsembleFinderSpans(all, nil, nil, true, now)
+	if got := e.finderSpanOverrides[1].status; got != "failed" {
+		t.Fatalf("finder 1 status = %q, want failed", got)
+	}
+	if got := e.finderSpanOverrides[2].status; got != "timeout" {
+		t.Fatalf("finder 2 status = %q, want timeout", got)
+	}
+}

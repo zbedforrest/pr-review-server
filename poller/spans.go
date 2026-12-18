@@ -146,7 +146,7 @@ func (e *reviewExecution) reconcileEnsembleFinderSpans(all []ensembleOutcome, la
 		case !o.invoked || cancelled[o.invocation] || (!parentDeadline && errors.Is(o.err, context.Canceled)):
 			status, stopReason = "cancelled", "cancelled"
 		case errors.Is(o.err, service.ErrAgentWallClockTimeout) || errors.Is(o.err, service.ErrCloneTimeout) ||
-			errors.Is(o.err, context.DeadlineExceeded) || parentDeadline:
+			errors.Is(o.err, context.DeadlineExceeded) || (parentDeadline && errors.Is(o.err, context.Canceled)):
 			status, stopReason = "timeout", "wall_clock_timeout"
 		default:
 			status, stopReason = "failed", "error"
