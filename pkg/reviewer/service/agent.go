@@ -454,6 +454,15 @@ func RunAgentReview(
 	log.Printf("%s spawning %s after %s of prep (backend=%s, model=%s, effort=%s, prompt_chars=%d)",
 		logPrefix, runtime.command, prepDuration, runtime.backend, runtime.model, runtime.effort, len(prompt))
 
+	credentialKey, credentialValue := "ANTHROPIC_API_KEY", agentCfg.AnthropicAPIKey
+	if runtime.backend == AgentBackendOpenRouter {
+		credentialKey, credentialValue = "OPENROUTER_API_KEY", agentCfg.OpenRouterAPIKey
+	}
+	childEnv, cleanupEnv, err := agentChildEnvironment(os.Environ(), credentialKey, credentialValue)
+	if err != nil {
+		return nil, fmt.Errorf("agent: child environment: %w", err)
+	}
+	defer cleanupEnv()
 	agentStartedAt := time.Now().UTC()
 	turnBudgetUnit, turnBudgetVersion := runconfig.TurnBudgetSemantics(runtime.backend)
 	startedEvent := ProviderAttemptEvent{
@@ -472,12 +481,7 @@ func RunAgentReview(
 	runCtx, cancel := context.WithTimeout(ctx, wallClock)
 	defer cancel()
 	agentStartedAt = time.Now().UTC()
-	credentialKey, credentialValue := "ANTHROPIC_API_KEY", agentCfg.AnthropicAPIKey
-	if runtime.backend == AgentBackendOpenRouter {
-		credentialKey, credentialValue = "OPENROUTER_API_KEY", agentCfg.OpenRouterAPIKey
-	}
-	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, args, cloneDir,
-		agentChildEnvironment(os.Environ(), credentialKey, credentialValue))
+	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, args, cloneDir, childEnv)
 	if err != nil {
 		log.Printf("%s spawn FAILED: %v", logPrefix, err)
 		completedAt := time.Now().UTC()
@@ -1810,8 +1814,8 @@ func (r *agentParseResult) noteUsage(ev map[string]any) {
 	}
 }
 
-func agentChildEnvironment(base []string, credentialKey, credentialValue string) []string {
-	return llm.ChildEnvironment(base, credentialKey, credentialValue)
+func agentChildEnvironment(base []string, credentialKey, credentialValue string) ([]string, func(), error) {
+	return llm.IsolatedChildEnvironment(base, credentialKey, credentialValue)
 }
 
 // diagnostic returns the best available explanation of a failed run — under
