@@ -18,6 +18,11 @@ const OutcomeSettledVerdict = "settled:verdict"
 // finishes the settlement.
 const OutcomeShadowedVerdict = "settled:verdict:shadow"
 
+// OutcomeDisputedVerdict marks a verdict on a CRITICAL finding: the comment
+// was thumbed up and the verdict recorded, but the finding stays open, its
+// thread unresolved and the summary counts it, marked as disputed.
+const OutcomeDisputedVerdict = "settled:verdict:disputed"
+
 // Verdict kinds, for telemetry.
 const (
 	VerdictKindReply      = "reply"
@@ -233,7 +238,8 @@ var htmlCommentRe = regexp.MustCompile(`(?s)<!--.*?-->`)
 // idempotent and the outcome goes last, so a failure part way is finished by
 // the next scan, which sees a row with no outcome. The dismissal is keyed by
 // the thread's fingerprint, which is what the publisher checks before
-// posting any later wording of the finding.
+// posting any later wording of the finding. A CRITICAL finding is never
+// dismissed this way: it is recorded with OutcomeDisputedVerdict instead.
 func (r ReplyReactor) settleVerdict(ctx context.Context, t db.PublishedReplyTarget, state PRState, reply AuthorReply, row db.PublishedReply, handled bool, rep *ReplyReport) (bool, error) {
 	switch {
 	case !handled:
@@ -260,6 +266,15 @@ func (r ReplyReactor) settleVerdict(ctx context.Context, t db.PublishedReplyTarg
 		}()
 	}
 	dismisses := r.Mode == ReplyModeReact || r.Mode == ReplyModeRespond
+	disputes := false
+	if dismisses {
+		findings, err := r.findingRows(t)
+		if err != nil {
+			return false, err
+		}
+		disputes = criticalRow(findings[reply.Fingerprint])
+		dismisses = !disputes
+	}
 	if dismisses {
 		if err := r.Ledger.SetPublishedFindingState(t.RepoOwner, t.RepoName, t.PRNumber, reply.Fingerprint, db.PublishedStateDismissed); err != nil {
 			return false, err
@@ -281,8 +296,11 @@ func (r ReplyReactor) settleVerdict(ctx context.Context, t db.PublishedReplyTarg
 		rep.Handled = append(rep.Handled, row)
 	}
 	outcome := OutcomeShadowedVerdict
-	if dismisses {
+	switch {
+	case dismisses:
 		outcome = OutcomeSettledVerdict
+	case disputes:
+		outcome = OutcomeDisputedVerdict
 	}
 	if err := r.Ledger.SetPublishedReplyOutcome(t.RepoOwner, t.RepoName, t.PRNumber, reply.CommentID, outcome); err != nil {
 		return false, err
