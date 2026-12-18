@@ -571,7 +571,7 @@ func renderDecision(d ReplyDecision, reply AuthorReply, root ThreadComment, prBo
 	if !ok {
 		return abstain(), 0
 	}
-	d.Reply = EscapeProseHTML(paragraph) + appendix
+	d.Reply = escapeProseBlock(paragraph) + appendix
 	return d, len([]rune(appendix))
 }
 
