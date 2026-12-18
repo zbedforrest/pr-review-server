@@ -347,8 +347,7 @@ func (c *Client) ApprovalRepositoryToken(ctx context.Context, owner, repo string
 	if c.appClient == nil {
 		return c.token, nil
 	}
-	token, _, err := c.appClient.TokenForRepo(ctx, owner, repo)
-	return token, err
+	return c.appClient.ReadOnlyTokenForRepo(ctx, owner, repo)
 }
 
 type approvalPageInfo struct {

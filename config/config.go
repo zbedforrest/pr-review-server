@@ -41,6 +41,7 @@ type Config struct {
 
 	// GitHub App configuration (multi-user mode)
 	GitHubAppID             string
+	GitHubAppPrivateKey     string // PEM, takes precedence over GitHubAppPrivateKeyPath
 	GitHubAppPrivateKeyPath string
 	GitHubAppClientID       string
 	GitHubAppClientSecret   string
@@ -308,7 +309,7 @@ type Config struct {
 // IsMultiUserMode returns true if the application is configured for multi-user mode (GitHub App)
 // Deprecated: Use IsDevMode() instead. The single-user vs multi-user distinction is being removed.
 func (c *Config) IsMultiUserMode() bool {
-	return c.GitHubAppID != "" && c.GitHubAppPrivateKeyPath != ""
+	return c.GitHubAppID != "" && (c.GitHubAppPrivateKey != "" || c.GitHubAppPrivateKeyPath != "")
 }
 
 // IsDevMode returns true if the application is running in development mode.
@@ -453,6 +454,7 @@ func Load() *Config {
 
 		// GitHub App (multi-user mode)
 		GitHubAppID:             os.Getenv("GITHUB_APP_ID"),
+		GitHubAppPrivateKey:     os.Getenv("GITHUB_APP_PRIVATE_KEY"),
 		GitHubAppPrivateKeyPath: os.Getenv("GITHUB_APP_PRIVATE_KEY_PATH"),
 		GitHubAppClientID:       os.Getenv("GITHUB_APP_CLIENT_ID"),
 		GitHubAppClientSecret:   os.Getenv("GITHUB_APP_CLIENT_SECRET"),

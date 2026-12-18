@@ -80,7 +80,7 @@ func seedShallowCache(t *testing.T, cloneRoot, bareURL string) string {
 func traceGit(t *testing.T) (readTrace func() string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "git-trace.log")
-	t.Setenv("GIT_TRACE", path)
+	wrapGit(t, fmt.Sprintf("printf '%%s\\n' \"$*\" >> %s\n", path))
 	return func() string {
 		b, _ := os.ReadFile(path)
 		_ = os.WriteFile(path, nil, 0o644)
@@ -230,19 +230,30 @@ func (s *deadlineSpawner) SpawnWithEnv(ctx context.Context, name string, args []
 	return s.fakeSpawner.SpawnWithEnv(ctx, name, args, dir, env)
 }
 
-// slowPrep makes every worktree checkout in the cache take at least the given
-// time via a post-checkout hook, standing in for a slow clone or fetch.
-func slowPrep(t *testing.T, cloneRoot string, d time.Duration) {
+// slowPrep makes every worktree add take at least the given time, standing
+// in for a slow clone or fetch.
+func slowPrep(t *testing.T, d time.Duration) {
+	t.Helper()
+	wrapGit(t, fmt.Sprintf("case \" $* \" in *\" worktree add \"*) sleep %.1f ;; esac\n", d.Seconds()))
+}
+
+// wrapGit puts a git on PATH that runs the shell snippet pre, then the real
+// git, since server-run git ignores repo hooks and GIT_* tracing variables.
+func wrapGit(t *testing.T, pre string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("hook needs sh")
+		t.Skip("wrapper needs sh")
 	}
-	hooks := t.TempDir()
-	script := fmt.Sprintf("#!/bin/sh\nsleep %.1f\n", d.Seconds())
-	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte(script), 0o755); err != nil {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
 		t.Fatal(err)
 	}
-	gitIn(t, filepath.Join(cloneRoot, ".cache", "acme__example"), "config", "core.hooksPath", hooks)
+	bin := t.TempDir()
+	script := "#!/bin/sh\n" + pre + "exec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func TestRunAgentReview_WallClockStartsAtSpawn(t *testing.T) {
@@ -250,7 +261,7 @@ func TestRunAgentReview_WallClockStartsAtSpawn(t *testing.T) {
 	cloneRoot := t.TempDir()
 	seedAgentCache(t, cloneRoot, "acme", "example", bare)
 	const prepDelay, wallClock, agentRun = 1500 * time.Millisecond, time.Second, 300 * time.Millisecond
-	slowPrep(t, cloneRoot, prepDelay)
+	slowPrep(t, prepDelay)
 
 	spawner := &deadlineSpawner{fakeSpawner: &fakeSpawner{proc: &fakeProcess{
 		stdout: bytes.NewBufferString(fakeStream), stderr: &bytes.Buffer{}, killCh: make(chan struct{}), exitAfter: agentRun,
@@ -280,7 +291,7 @@ func TestRunAgentReview_PrepBudgetExhaustedIsCloneTimeout(t *testing.T) {
 	bare, sha := setupLocalBareRepo(t)
 	cloneRoot := t.TempDir()
 	seedAgentCache(t, cloneRoot, "acme", "example", bare)
-	slowPrep(t, cloneRoot, 1500*time.Millisecond)
+	slowPrep(t, 1500*time.Millisecond)
 
 	spawner := &fakeSpawner{proc: &fakeProcess{stdout: bytes.NewBufferString(fakeStream), stderr: &bytes.Buffer{}, killCh: make(chan struct{})}}
 	_, err := RunAgentReview(context.Background(), AgentConfig{

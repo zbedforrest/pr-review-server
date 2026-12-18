@@ -23,11 +23,13 @@ import (
 )
 
 func main() {
+	disableProcessDumping()
 	// Load configuration
 	if os.Getenv(github.ReadOnlyEnv) == "true" {
 		github.EnableReadOnly()
 	}
 	cfg := config.Load()
+	_ = os.Unsetenv("GITHUB_APP_PRIVATE_KEY")
 
 	// Unified startup - always use the same architecture
 	if cfg.IsDevMode() {
@@ -61,8 +63,8 @@ func start(cfg *config.Config) {
 		if cfg.GitHubAppID == "" {
 			log.Fatal("GITHUB_APP_ID environment variable is required for production mode")
 		}
-		if cfg.GitHubAppPrivateKeyPath == "" {
-			log.Fatal("GITHUB_APP_PRIVATE_KEY_PATH environment variable is required for production mode")
+		if cfg.GitHubAppPrivateKey == "" && cfg.GitHubAppPrivateKeyPath == "" {
+			log.Fatal("GITHUB_APP_PRIVATE_KEY or GITHUB_APP_PRIVATE_KEY_PATH environment variable is required for production mode")
 		}
 		if cfg.GitHubAppClientID == "" {
 			log.Fatal("GITHUB_APP_CLIENT_ID environment variable is required for production mode")
@@ -170,7 +172,11 @@ func start(cfg *config.Config) {
 		log.Println("GitHub client initialized with personal access token")
 	} else {
 		// Prod mode: Use GitHub App installation token
-		appClient, err := github.NewAppClient(cfg.GitHubAppID, cfg.GitHubAppPrivateKeyPath, cfg.GitHubAppInstallationID)
+		keyData, err := github.LoadAppPrivateKey(cfg.GitHubAppPrivateKey, cfg.GitHubAppPrivateKeyPath)
+		if err != nil {
+			log.Fatalf("Failed to load GitHub App private key: %v", err)
+		}
+		appClient, err := github.NewAppClient(cfg.GitHubAppID, keyData, cfg.GitHubAppInstallationID)
 		if err != nil {
 			log.Fatalf("Failed to initialize GitHub App client: %v", err)
 		}

@@ -692,27 +692,69 @@ func TestCloneForAgent_LocalBare(t *testing.T) {
 	}
 }
 
-// TestAuthHeaderArgs locks in that token-bearing args use http.extraheader
-// (so the token never lands in .git/config or in the persisted clone URL),
-// and that the public path returns no auth args at all.
-func TestAuthHeaderArgs(t *testing.T) {
-	if got := authHeaderArgs(""); got != nil {
-		t.Errorf("public token: expected nil, got %v", got)
+func TestAuthedGitCommandKeepsTheTokenOffArgvAndEnv(t *testing.T) {
+	const tok = "ghs_secrettoken"
+	cmd, release, err := authedGitCommand(context.Background(), "", tok, "credential", "fill")
+	if err != nil {
+		t.Fatal(err)
 	}
-	got := authHeaderArgs("tok")
-	if len(got) != 2 || got[0] != "-c" {
-		t.Fatalf("expected [-c <header>], got %v", got)
-	}
-	expected := "http.extraheader=Authorization: Basic " +
-		base64.StdEncoding.EncodeToString([]byte("x-access-token:tok"))
-	if got[1] != expected {
-		t.Errorf("header arg: got %q want %q", got[1], expected)
-	}
-	// Token should NOT appear unencoded in the args.
-	for _, a := range got {
-		if strings.Contains(a, "tok@github") {
-			t.Errorf("plain token leaked into argv: %q", a)
+	defer release()
+	for _, s := range append(append([]string{}, cmd.Args...), cmd.Env...) {
+		if strings.Contains(s, tok) || strings.Contains(s, base64.StdEncoding.EncodeToString([]byte("x-access-token:"+tok))) {
+			t.Fatalf("token reachable through argv or env: %q", s)
 		}
+	}
+	args := strings.Join(cmd.Args, " ")
+	for _, flag := range []string{"core.hooksPath=/dev/null", "core.fsmonitor=false", "credential.helper= ", "protocol.ext.allow=never", "protocol.file.allow=never"} {
+		if !strings.Contains(args, flag) {
+			t.Errorf("argv lacks %q: %s", flag, args)
+		}
+	}
+	if strings.Index(args, "credential.helper= ") > strings.Index(args, "credential.helper=!") {
+		t.Errorf("repo credential helpers must be reset before ours: %s", args)
+	}
+
+	cmd.Stdin = strings.NewReader("protocol=https\nhost=github.com\n\n")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("credential fill: %v", err)
+	}
+	if !strings.Contains(string(out), "password="+tok) {
+		t.Fatalf("helper did not answer github.com: %q", out)
+	}
+}
+
+func TestAuthedGitCommandRefusesOtherHosts(t *testing.T) {
+	cmd, release, err := authedGitCommand(context.Background(), "", "ghs_secrettoken", "credential", "fill")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	cmd.Stdin = strings.NewReader("protocol=https\nhost=evil.example\n\n")
+	out, _ := cmd.Output()
+	if strings.Contains(string(out), "ghs_secrettoken") {
+		t.Fatalf("helper answered another host: %q", out)
+	}
+}
+
+func TestRunGitIgnoresRepositoryHooksAndServerSecrets(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://secret")
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-q", "-b", "main", ".")
+	gitIn(t, dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one")
+	marker := filepath.Join(t.TempDir(), "ran")
+	hook := "#!/bin/sh\nenv > " + marker + "\n"
+	if err := os.WriteFile(filepath.Join(dir, ".git", "hooks", "post-checkout"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGit(context.Background(), dir, "checkout", "-q", "-b", "other"); err != nil {
+		t.Fatalf("checkout: %v (%s)", err, out)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a repository hook ran under server-run git")
+	}
+	if env := gitCommand(context.Background(), dir, "status").Env; strings.Contains(strings.Join(env, "\n"), "DATABASE_URL") {
+		t.Fatal("server secrets passed to git")
 	}
 }
 

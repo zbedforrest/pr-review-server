@@ -132,7 +132,7 @@ func (p *Poller) qualityGateReview(ctx context.Context, execution *reviewExecuti
 	if review.Scope != nil {
 		in.BaseSHA = review.Scope.MergeBase
 	}
-	cfg := p.verifyAgentConfigForRun(ctx, base.CloneRootDir, job.RunID, execution.ExecutionAttempt)
+	cfg := p.verifyAgentConfigForRun(ctx, base.CloneRootDir, job.PR.Owner, job.PR.Repo, job.RunID, execution.ExecutionAttempt)
 	cfg.Backend, cfg.Model = service.AgentBackendClaude, p.cfg.GraderModel
 	cfg.WallClock = time.Duration(p.cfg.GraderWallClockSec) * time.Second
 	cfg.MaxTurns = p.cfg.GraderMaxTurns

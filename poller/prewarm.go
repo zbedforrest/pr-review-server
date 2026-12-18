@@ -39,7 +39,7 @@ func (p *Poller) prewarmCloneCaches(ctx context.Context) {
 			log.Printf("[PREWARM] skipping %q: want owner/repo", full)
 			continue
 		}
-		token, err := p.ghClientConcrete.CurrentToken(ctx)
+		token, err := p.ghClientConcrete.CloneToken(ctx, owner, repo)
 		if err != nil {
 			log.Printf("[PREWARM] no GitHub token, stopping: %v", err)
 			return
