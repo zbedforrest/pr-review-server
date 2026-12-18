@@ -281,7 +281,7 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 		if banner != "" {
 			html = withBanner(html, fmt.Sprintf(banner, shortSHA(commitSHAFromFilename(filename))))
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		setReviewObjectHeaders(w, "text/html; charset=utf-8")
 		_, _ = w.Write(html) // nolint:errcheck
 		return
 	}
@@ -330,7 +330,7 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 		if banner != "" {
 			html = withBanner(html, fmt.Sprintf(banner, shortSHA(reviewSHA)))
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		setReviewObjectHeaders(w, "text/html; charset=utf-8")
 		_, _ = w.Write(html) // nolint:errcheck
 		return
 	}
@@ -410,7 +410,7 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 			FindingsAvailable: resp.FindingsAvailable,
 		})
 		downloadName := strings.TrimSuffix(filepath.Base(filename), ".html") + ".md"
-		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		setReviewObjectHeaders(w, "text/markdown; charset=utf-8")
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", downloadName))
 		_, _ = w.Write([]byte(md)) // nolint:errcheck
 		return
@@ -422,7 +422,7 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 // writeReviewJSON encodes the response body and sets the right Content-Type +
 // status code. Centralized so the no-review branches stay terse.
 func writeReviewJSON(w http.ResponseWriter, status int, body reviewAPIResponse) {
-	w.Header().Set("Content-Type", "application/json")
+	setReviewObjectHeaders(w, "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body) // nolint:errcheck
 }

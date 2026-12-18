@@ -400,6 +400,10 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if denial := s.checkReviewTarget(canonicalOwner, canonicalRepo); denial != nil {
+		writeV1Error(w, denial.status, denial.code, denial.message)
+		return
+	}
 	pr := localgithub.PullRequest{
 		Owner: canonicalOwner, Repo: canonicalRepo, Number: target.PullRequest, CommitSHA: headSHA,
 		Title: ghPR.GetTitle(), Author: ghPR.GetUser().GetLogin(), URL: ghPR.GetHTMLURL(),
@@ -421,7 +425,12 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 	job.IdempotencyScope = idempotencyScope
 	job.IdempotencyKeyHash = idempotencyKeyHash
 	job.RequestHash = requestHash
-	if err := s.poller.ProcessReviewJob(r.Context(), job); err != nil {
+	denial, err := s.admitUnderUserCap(user, func() error { return s.poller.ProcessReviewJob(r.Context(), job) })
+	if denial != nil {
+		writeV1Error(w, denial.status, denial.code, denial.message)
+		return
+	}
+	if err != nil {
 		if idempotencyScope != "" {
 			existing, lookupErr := s.waitForIdempotentReviewRun(r.Context(), idempotencyScope, idempotencyKeyHash)
 			if lookupErr != nil && !errors.Is(lookupErr, context.Canceled) && !errors.Is(lookupErr, context.DeadlineExceeded) {

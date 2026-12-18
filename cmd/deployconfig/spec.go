@@ -16,6 +16,10 @@ type node = map[string]any
 
 var placeholder = regexp.MustCompile(`\$\{(PRISM_[A-Z0-9_]+)\}`)
 
+// optionalPlaceholders may be unset or empty. An env entry whose whole value
+// is one of them is then left out of the rendered spec.
+var optionalPlaceholders = map[string]bool{"PRISM_REVIEW_EXTRA_TARGETS": true}
+
 // Server-written fields that differ on every deploy and say nothing about config.
 var (
 	volatileAnnotations = []string{
@@ -49,12 +53,14 @@ func placeholderValues(environ []string) map[string]string {
 
 // Render substitutes placeholders inside parsed string scalars, so a value can
 // hold any characters without breaking the YAML, and sets the revision name and
-// traffic. Every placeholder must resolve to a non-empty value.
+// traffic. Every placeholder must resolve to a non-empty value, except an
+// optional one that is a whole env value, whose entry is dropped instead.
 func Render(raw []byte, vals map[string]string, t Traffic) (node, error) {
 	var svc node
 	if err := yaml.Unmarshal(raw, &svc); err != nil {
 		return nil, err
 	}
+	dropEmptyOptionalEnv(svc, vals)
 	var missing []string
 	resolved := substitute(svc, vals, &missing).(node)
 	if len(missing) > 0 {
@@ -82,6 +88,24 @@ func Render(raw []byte, vals map[string]string, t Traffic) (node, error) {
 		spec["traffic"] = []any{node{"latestRevision": true, "percent": 100}}
 	}
 	return resolved, nil
+}
+
+func dropEmptyOptionalEnv(svc node, vals map[string]string) {
+	c := container(svc)
+	env, ok := c["env"].([]any)
+	if !ok {
+		return
+	}
+	kept := make([]any, 0, len(env))
+	for _, e := range env {
+		m, _ := e.(node)
+		value, _ := m["value"].(string)
+		if sub := placeholder.FindStringSubmatch(value); sub != nil && sub[0] == value && optionalPlaceholders[sub[1]] && vals[sub[1]] == "" {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	c["env"] = kept
 }
 
 func substitute(v any, vals map[string]string, missing *[]string) any {

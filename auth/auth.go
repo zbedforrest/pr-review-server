@@ -505,6 +505,9 @@ func (a *Auth) sessionMemberOK(ctx context.Context, user *db.User) bool {
 
 	err := a.checkOrgMembership(ctx, "", user.GitHubUsername)
 	if errors.Is(err, errNotOrgMember) {
+		err = a.recheckRenamedMember(ctx, user, err)
+	}
+	if errors.Is(err, errNotOrgMember) {
 		a.memberCheckMux.Lock()
 		delete(a.memberRecheckAt, user.ID)
 		a.memberCheckMux.Unlock()
@@ -524,6 +527,65 @@ func (a *Auth) sessionMemberOK(ctx context.Context, user *db.User) bool {
 	a.memberRecheckAt[user.ID] = now.Add(retry)
 	a.memberCheckMux.Unlock()
 	return true
+}
+
+// recheckRenamedMember handles a 404 for the stored login, which a GitHub
+// rename also produces. It looks up the account's current login by its
+// numeric ID and, when it changed, stores it and asks again. It returns
+// notMember unchanged when the login is current, and a lookup failure as an
+// unknown answer.
+func (a *Auth) recheckRenamedMember(ctx context.Context, user *db.User, notMember error) error {
+	if user.GitHubID == 0 {
+		return notMember
+	}
+	login, err := a.currentLogin(ctx, user.GitHubID)
+	if err != nil {
+		return err
+	}
+	if login == "" || strings.EqualFold(login, user.GitHubUsername) {
+		return notMember
+	}
+	log.Printf("[AUTH] GitHub user %d was renamed from %s to %s", user.GitHubID, user.GitHubUsername, login)
+	if err := a.db.UpdateUserGitHubUsername(user.ID, login); err != nil {
+		log.Printf("[AUTH] failed to store the new login for user %d: %v", user.ID, err)
+	}
+	user.GitHubUsername = login
+	return a.checkOrgMembership(ctx, "", login)
+}
+
+// currentLogin returns the login of the GitHub account with this numeric ID,
+// or "" when GitHub has no such account.
+func (a *Auth) currentLogin(ctx context.Context, githubID int64) (string, error) {
+	token, err := a.membershipToken(ctx)
+	if err != nil {
+		return "", fmt.Errorf("membership credential: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/user/%d", a.apiBase(), githubID), nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := a.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return "", nil
+	default:
+		return "", fmt.Errorf("user lookup for %d returned %d", githubID, resp.StatusCode)
+	}
+	var account GitHubUser
+	if err := json.NewDecoder(resp.Body).Decode(&account); err != nil {
+		return "", err
+	}
+	if account.Login == "" {
+		return "", fmt.Errorf("user lookup for %d returned no login", githubID)
+	}
+	return account.Login, nil
 }
 
 // makeRoom keeps m under max entries before an insert: expired entries go
