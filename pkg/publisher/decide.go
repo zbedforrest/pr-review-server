@@ -232,14 +232,55 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 	}
 
 	handed := findingIDs(r.Findings)
+	trackLineage := hasLineage(r.Findings)
+	var handedFindings []payload.Finding
+	var outcomes map[string]LineageDecision
+	if trackLineage {
+		handedFindings = append([]payload.Finding(nil), r.Findings...)
+		outcomes = map[string]LineageDecision{}
+	}
 	originalIDs := p.aliasToLedger(&r, rows)
+	origOf := func(id string) string {
+		if from := originalIDs[id]; from != "" {
+			return from
+		}
+		return id
+	}
+	recordOutcome := func(f payload.Finding, action, reason string, commentID int64) {
+		if !trackLineage || isNarrative(f) {
+			return
+		}
+		origID := origOf(f.ID)
+		if _, exists := outcomes[origID]; exists {
+			return
+		}
+		outcomes[origID] = LineageDecision{
+			FindingID: origID, LineageID: f.LineageID, Action: action, Reason: reason, CommentID: commentID,
+		}
+	}
+	recordRemoved := func(before, after []payload.Finding, action string, reasonFn func(payload.Finding) string) {
+		if !trackLineage {
+			return
+		}
+		kept := make(map[string]bool, len(after))
+		for _, f := range after {
+			kept[f.ID] = true
+		}
+		for _, f := range before {
+			if !kept[f.ID] {
+				recordOutcome(f, action, reasonFn(f), 0)
+			}
+		}
+	}
 	rememberExternal(ctx, &r, rows, threads, p.Policy.NoteReconcile)
 	rememberSettled(&r, rows)
 	settledDropped, bodyCovered := 0, 0
 	if p.Policy.SettledAlias {
 		// Before withoutTerminal: the root the security exception mints
 		// there restates its settled row by construction.
+		before := r.Findings
 		r.Findings, settledDropped = withoutSettled(r, rows)
+		recordRemoved(before, r.Findings, types.LineageActionDropped, func(payload.Finding) string { return "settled_alias" })
 	}
 	now := p.now()
 	// The threads other reviewers withdrew are recorded first so one they
@@ -252,24 +293,61 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 		p.refreshExternal(ctx, &r, rows)
 	}
 	p.recordExternalSettled(ctx, r, threads, now)
+	beforeCrossPR := r.Findings
 	settledRows, crossPRSettled := p.withoutSettledElsewhere(&r, rows, now)
+	recordRemoved(beforeCrossPR, r.Findings, types.LineageActionDropped, func(payload.Finding) string { return "cross_pr_settled" })
+	beforeTerminal := r.Findings
 	r.Findings = p.withoutTerminal(r, rows, originalIDs)
+	recordRemoved(beforeTerminal, r.Findings, types.LineageActionDropped, func(f payload.Finding) string {
+		if row := rows[f.ID]; row != nil && row.State != "" {
+			return "terminal_" + row.State
+		}
+		return "terminal"
+	})
+	beforeGuarded := r.Findings
 	r.Findings = withoutGuardedReturns(r, rows, guard)
+	recordRemoved(beforeGuarded, r.Findings, types.LineageActionDropped, func(payload.Finding) string { return "guarded_return" })
 	forgetShown(&r)
 	var rep Report
 	held, refuted := p.holdFindings(&r, &rep, func(id string) bool {
 		row, ok := rows[id]
 		return ok && row.CommentID != 0 && row.State == db.PublishedStateOpen
 	})
+	for _, f := range held {
+		if !trackLineage {
+			break
+		}
+		reason := HoldReason(f, p.Policy)
+		action := types.LineageActionHeld
+		if reason == HoldVerifierDrop {
+			action = types.LineageActionDropped
+		}
+		recordOutcome(f, action, reason, 0)
+	}
 	var external externalPass
 	if p.Policy.ExternalReconcile {
+		beforeExt := r.Findings
 		external = p.matchExternal(ctx, &r, rows, now, threads)
+		if trackLineage {
+			matchedExt := make(map[string]bool, len(r.ExternalMatches))
+			for _, m := range r.ExternalMatches {
+				matchedExt[m.Finding.ID] = true
+			}
+			recordRemoved(beforeExt, r.Findings, types.LineageActionDropped, func(f payload.Finding) string {
+				if matchedExt[f.ID] {
+					return "external_matched"
+				}
+				return "external_settled"
+			})
+		}
 		r.GreptileOnly = withoutClaimedRoots(r.GreptileOnly, rows, external.rows)
 	}
 	// After the threads: a point another reviewer raised is remembered as
 	// external; the body check leaves no row.
 	if p.Policy.BodyCheck {
+		beforeBody := r.Findings
 		r.Findings, bodyCovered = withoutBodyCovered(r, rows)
+		recordRemoved(beforeBody, r.Findings, types.LineageActionHeld, func(payload.Finding) string { return "body_covered" })
 	}
 	notes := append(p.clampSeverity(&r, rows, guard), external.notes...)
 
@@ -354,6 +432,9 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 			// Someone resolved PRism's thread: the PR settled the point, so
 			// the summary stops listing it and it is not raised again.
 			log.Printf("[PUBLISH] %s/%s#%d: thread of %s was resolved on GitHub, settled", r.Owner, r.Repo, r.Number, id)
+			if isPresent {
+				recordOutcome(f, types.LineageActionDropped, "resolved_on_github", 0)
+			}
 			r.Findings = withoutID(r.Findings, id)
 			if shown[id] && isRetryNew(row) {
 				d.New--
@@ -395,6 +476,7 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 				continue
 			}
 			rep.Refuted++
+			recordOutcome(refutedFinding, types.LineageActionDropped, HoldVerifierDrop, row.CommentID)
 			next.State = db.PublishedStateDismissed
 			writes = append(writes, pending{row: &next, thread: resolveThread})
 			if t, found := threads.thread(ctx, row.ThreadNodeID, row.CommentID); found {
@@ -540,7 +622,36 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 	for id, cid := range postedThisRound {
 		r.InlineComments[id] = cid
 	}
+	if trackLineage {
+		for _, f := range sel.Inline {
+			if cid, ok := postedThisRound[f.ID]; ok {
+				recordOutcome(f, types.LineageActionPosted, "inline", cid)
+			}
+		}
+		for _, f := range sel.Annotations {
+			recordOutcome(f, types.LineageActionNotPosted, sel.AnnotationReason(f.ID), 0)
+		}
+		for _, f := range r.Findings {
+			if alreadyPublished[f.ID] {
+				recordOutcome(f, types.LineageActionNotPosted, "already_published", r.InlineComments[f.ID])
+				continue
+			}
+			if !Shown(f) {
+				switch {
+				case Publishable(f):
+					recordOutcome(f, types.LineageActionNotPosted, "below_inline_bar", 0)
+				case UnverifiedNote(f):
+					recordOutcome(f, types.LineageActionNotPosted, "unverified_note", 0)
+				default:
+					recordOutcome(f, types.LineageActionNotPosted, "not_publishable", 0)
+				}
+			}
+		}
+	}
 	rep.Decisions = roundDecisions(handed, originalIDs, r, held)
+	if trackLineage {
+		attachLineageDecisions(rep.Decisions, handedFindings, outcomes)
+	}
 	summaryLedger, err := p.writeSummary(ctx, r, sel, summaryRow, now, &rep)
 	if err != nil {
 		return rep, err
@@ -564,12 +675,19 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 			ReviewedSHA: r.HeadSHA, LastSeenSHA: r.HeadSHA,
 			State: db.PublishedStateOpen, PublishedAt: now, Line: f.Line,
 			CommentText: f.Comment, FindingKind: findingKindOf(f), Subjects: subjectsColumn(f),
+			RunID: r.RunID, LineageID: f.LineageID,
 		}
 		if prev, ok := rows[f.ID]; ok {
 			// A row that already exists keeps its first publication and its
 			// comment; only its state, severity and last-seen sha move.
 			row.Kind, row.ReviewedSHA, row.PublishedAt = prev.Kind, prev.ReviewedSHA, prev.PublishedAt
 			row.CommentID, row.ReviewID, row.ThreadNodeID = prev.CommentID, prev.ReviewID, prev.ThreadNodeID
+			if prev.RunID != "" {
+				row.RunID = prev.RunID
+			}
+			if prev.LineageID != "" {
+				row.LineageID = prev.LineageID
+			}
 		}
 		if err := p.Ledger.UpsertPublishedFinding(row); err != nil {
 			return rep, fmt.Errorf("record annotation %s: %w", f.ID, err)
@@ -1257,6 +1375,41 @@ func roundDecisions(handed []string, originalIDs map[string]string, r Round, hel
 		}
 	}
 	return d
+}
+
+func hasLineage(findings []payload.Finding) bool {
+	for _, f := range findings {
+		if f.LineageID != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func attachLineageDecisions(d *Decisions, handedFindings []payload.Finding, outcomes map[string]LineageDecision) {
+	if d == nil {
+		return
+	}
+	for _, f := range handedFindings {
+		if f.LineageID == "" || isNarrative(f) {
+			continue
+		}
+		if d.ByLineage == nil {
+			d.ByLineage = map[string]LineageDecision{}
+		}
+		if dec, ok := outcomes[f.ID]; ok {
+			if dec.LineageID == "" {
+				dec.LineageID = f.LineageID
+			}
+			d.ByLineage[f.LineageID] = dec
+		} else {
+			action, reason := types.LineageActionNotPosted, "not_selected"
+			if d.Dropped[f.ID] {
+				action, reason = types.LineageActionDropped, "dropped"
+			}
+			d.ByLineage[f.LineageID] = LineageDecision{FindingID: f.ID, LineageID: f.LineageID, Action: action, Reason: reason}
+		}
+	}
 }
 
 // resolvedOnGitHub reports whether a person resolved the open row's thread

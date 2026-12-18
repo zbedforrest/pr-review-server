@@ -437,6 +437,10 @@ func EnforceRequiredChecks(
 				anchor = evPath
 			}
 			if !hasFindingOnFile(outComments, anchor) {
+				var parents []string
+				if c.Source == "gate" && c.gateIndex >= 0 && c.gateIndex < len(outGates) && outGates[c.gateIndex].LineageID != "" {
+					parents = []string{outGates[c.gateIndex].LineageID}
+				}
 				escalated = append(escalated, types.LineComment{
 					FilePath:   anchor,
 					LineNumber: 0,
@@ -445,6 +449,7 @@ func EnforceRequiredChecks(
 					CommentBody: fmt.Sprintf(
 						"**Required check %s answered VIOLATED without an accompanying finding — escalated automatically.** %s",
 						c.ID, ans.Body),
+					Parents: parents,
 				})
 			}
 		default: // SAFE / NOT-APPLICABLE

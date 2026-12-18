@@ -93,7 +93,7 @@ func (s *Server) collectApprovalPRism(ctx context.Context, target approval.Targe
 					source.Incomplete = true
 					source.Completion = "unknown"
 				} else {
-					meta["execution"] = pl.ReviewRun
+					meta["execution"] = stripApprovalReviewRunLineage(pl.ReviewRun)
 					meta["required_checks"] = pl.RequiredChecks
 					meta["carried_findings"] = pl.CarriedFindings
 					if pl.RequiredChecks != nil && pl.RequiredChecks.Answered < pl.RequiredChecks.Issued {
@@ -112,7 +112,7 @@ func (s *Server) collectApprovalPRism(ctx context.Context, target approval.Targe
 					}
 					for index, finding := range pl.Findings {
 						id := source.ID + ":finding:" + strconv.Itoa(index)
-						body, _ := json.Marshal(finding)
+						body, _ := json.Marshal(stripApprovalFindingLineage(finding))
 						e := approval.Evidence{ID: id, SourceID: source.ID, Kind: "prism_finding", RemoteID: run.RunID + ":" + strconv.Itoa(index), ParentID: source.ID, Body: string(body), BodyDigest: approvalBodyDigest(string(body)), URL: url, ReviewedSHA: run.CommitSHA, CreatedAt: pl.ReviewRun.CompletedAt, UpdatedAt: pl.ReviewRun.CompletedAt}
 						if strings.EqualFold(finding.File, "SUMMARY") {
 							e.Kind = "prism_summary"
@@ -172,6 +172,77 @@ func (s *Server) collectApprovalPRism(ctx context.Context, target approval.Targe
 
 func approvalRunIdentity(run db.ReviewRun, target approval.Target) bool {
 	return approvalArtifactID.MatchString(run.RunID) && github.IsLowerFullSHA(run.CommitSHA) && strings.EqualFold(run.RepoOwner, target.Owner) && strings.EqualFold(run.RepoName, target.Repo) && run.PRNumber == target.Number
+}
+
+func stripApprovalFindingLineage(f payload.Finding) payload.Finding {
+	f.LineageID = ""
+	f.Parents = nil
+	f.LineageEvents = nil
+	return f
+}
+
+func stripApprovalReviewRunLineage(run *payload.ReviewRunInfo) *payload.ReviewRunInfo {
+	if run == nil {
+		return nil
+	}
+	cp := *run
+	cp.Ensemble = stripApprovalEnsembleLineage(run.Ensemble)
+	return &cp
+}
+
+func stripApprovalEnsembleLineage(raw any) any {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return raw
+	}
+	out := copyJSONMap(m)
+	if runs, ok := out["runs"].([]any); ok {
+		cleanRuns := make([]any, len(runs))
+		for i, item := range runs {
+			rm, ok := item.(map[string]any)
+			if !ok {
+				cleanRuns[i] = item
+				continue
+			}
+			rc := copyJSONMap(rm)
+			if comments, ok := rc["comments"].([]any); ok {
+				cleanComments := make([]any, len(comments))
+				for j, c := range comments {
+					cm, ok := c.(map[string]any)
+					if !ok {
+						cleanComments[j] = c
+						continue
+					}
+					cc := copyJSONMap(cm)
+					delete(cc, "lineage_id")
+					cleanComments[j] = cc
+				}
+				rc["comments"] = cleanComments
+			}
+			cleanRuns[i] = rc
+		}
+		out["runs"] = cleanRuns
+	}
+	for _, stage := range []string{"verify", "gate", "rewrite"} {
+		if sm, ok := out[stage].(map[string]any); ok {
+			sc := copyJSONMap(sm)
+			delete(sc, "finding_decisions")
+			if stage == "verify" {
+				delete(sc, "missing_lineage")
+				delete(sc, "invalid_lineage")
+			}
+			out[stage] = sc
+		}
+	}
+	return out
+}
+
+func copyJSONMap(src map[string]any) map[string]any {
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
 }
 
 type approvalSidecarRead struct {

@@ -70,7 +70,23 @@ type Payload struct {
 	// sidecars written before it existed.
 	Scope *ReviewScope `json:"scope,omitempty"`
 
-	Spans []Span `json:"spans,omitempty"`
+	Spans          []Span          `json:"spans,omitempty"`
+	KilledFindings []KilledFinding `json:"killed_findings,omitempty"`
+}
+
+type KilledFinding struct {
+	ID            string               `json:"id,omitempty"`
+	LineageID     string               `json:"lineage_id,omitempty"`
+	Parents       []string             `json:"parents,omitempty"`
+	File          string               `json:"file"`
+	Line          int                  `json:"line"`
+	Severity      string               `json:"severity"`
+	Provenance    string               `json:"provenance,omitempty"`
+	Comment       string               `json:"comment"`
+	Stage         string               `json:"stage"`
+	Action        string               `json:"action"`
+	Reason        string               `json:"reason,omitempty"`
+	LineageEvents []types.LineageEvent `json:"lineage_events,omitempty"`
 }
 
 // Span records one stage, provider call, or agent turn/tool sub-span.
@@ -310,10 +326,23 @@ type Finding struct {
 	// Display is the rewrite the inline comment shows, when one ran.
 	Display *types.Display `json:"display,omitempty"`
 	// Summary is the structured SUMMARY the agent emitted (SUMMARY entries only).
-	Summary      *types.SummaryBlock `json:"summary,omitempty"`
-	DiffHunk     string              `json:"diff_hunk,omitempty"`
-	SourceBefore []string            `json:"source_before,omitempty"`
-	SourceAfter  []string            `json:"source_after,omitempty"`
+	Summary       *types.SummaryBlock  `json:"summary,omitempty"`
+	DiffHunk      string               `json:"diff_hunk,omitempty"`
+	SourceBefore  []string             `json:"source_before,omitempty"`
+	SourceAfter   []string             `json:"source_after,omitempty"`
+	LineageID     string               `json:"lineage_id,omitempty"`
+	Parents       []string             `json:"parents,omitempty"`
+	LineageEvents []types.LineageEvent `json:"lineage_events,omitempty"`
+}
+
+func (f *Finding) AppendLineageEvent(stage, action, reason string) {
+	if f == nil || f.LineageID == "" {
+		return
+	}
+	out := make([]types.LineageEvent, len(f.LineageEvents)+1)
+	copy(out, f.LineageEvents)
+	out[len(f.LineageEvents)] = types.LineageEvent{Stage: stage, Action: action, Reason: reason}
+	f.LineageEvents = out
 }
 
 // Decode reads a sidecar of a known schema version. A v1 (or pre-schema)
@@ -545,7 +574,17 @@ func (p Payload) ToLineComments() []types.LineComment {
 type BuildOption func(*buildOptions)
 
 type buildOptions struct {
-	gateAlerts []types.LineComment
+	gateAlerts     []types.LineComment
+	includeLineage bool
+	killedFindings []types.LineComment
+}
+
+func WithLineage(enabled bool) BuildOption {
+	return func(o *buildOptions) { o.includeLineage = enabled }
+}
+
+func WithKilledFindings(killed []types.LineComment) BuildOption {
+	return func(o *buildOptions) { o.killedFindings = killed }
 }
 
 // WithGateAlerts supplies the deterministic alerts (mechanical gate firings
@@ -678,6 +717,13 @@ func Build(
 				f.SourceBefore, f.SourceAfter = SourceWindow(src, c.LineNumber, SourceContextLines)
 			}
 		}
+		if o.includeLineage {
+			f.LineageID = c.LineageID
+			if len(c.Parents) > 0 {
+				f.Parents = append([]string(nil), c.Parents...)
+			}
+			f.LineageEvents = types.CloneLineageEvents(c.LineageEvents)
+		}
 		findings = append(findings, f)
 	}
 
@@ -691,6 +737,11 @@ func Build(
 		return findings[i].Line < findings[j].Line
 	})
 
+	var killedFindings []KilledFinding
+	if o.includeLineage {
+		killedFindings = buildKilledFindings(findings, o.killedFindings)
+	}
+
 	// No-swallow guarantee: every fired deterministic alert the caller
 	// supplied must be represented in the findings. A miss means something
 	// upstream (typically duplicate-collapse in the merge) replaced the
@@ -701,14 +752,148 @@ func Build(
 	}
 
 	return Payload{
-		SchemaVersion: CurrentSchemaVersion,
-		Owner:         owner,
-		Repo:          repo,
-		PRNumber:      prNumber,
-		CommitSHA:     commitSHA,
-		Counts:        counts,
-		Findings:      findings,
+		SchemaVersion:  CurrentSchemaVersion,
+		Owner:          owner,
+		Repo:           repo,
+		PRNumber:       prNumber,
+		CommitSHA:      commitSHA,
+		Counts:         counts,
+		Findings:       findings,
+		KilledFindings: killedFindings,
 	}
+}
+
+func buildKilledFindings(findings []Finding, dropped []types.LineComment) []KilledFinding {
+	idxByKey := map[string]int{}
+	var out []KilledFinding
+	add := func(k KilledFinding) {
+		key := k.LineageID
+		if key == "" {
+			key = k.ID
+		}
+		if key != "" {
+			if idx, exists := idxByKey[key]; exists {
+				out[idx].LineageEvents = appendNewLineageEvents(out[idx].LineageEvents, k.LineageEvents)
+				return
+			}
+			idxByKey[key] = len(out)
+		}
+		out = append(out, k)
+	}
+	for _, c := range dropped {
+		if c.FilePath == "SUMMARY" || c.FilePath == "CHECK" {
+			continue
+		}
+		stage, action, reason := killCauseFromEvents(c.LineageEvents)
+		if action == "" {
+			stage, action, reason = "pipeline", types.LineageActionDropped, "no_event"
+		}
+		add(KilledFinding{
+			ID:            Fingerprint(c.FilePath, c.LineNumber, c.CommentBody),
+			LineageID:     c.LineageID,
+			Parents:       append([]string(nil), c.Parents...),
+			File:          c.FilePath,
+			Line:          c.LineNumber,
+			Severity:      normalizeSeverity(c.Importance),
+			Provenance:    DeriveProvenance(c),
+			Comment:       c.CommentBody,
+			Stage:         stage,
+			Action:        action,
+			Reason:        reason,
+			LineageEvents: types.CloneLineageEvents(c.LineageEvents),
+		})
+	}
+	for _, f := range findings {
+		if f.File == "SUMMARY" || f.File == "CHECK" {
+			continue
+		}
+		stage, action, reason := killCause(f)
+		if action == "" {
+			continue
+		}
+		add(KilledFinding{
+			ID:            f.ID,
+			LineageID:     f.LineageID,
+			Parents:       append([]string(nil), f.Parents...),
+			File:          f.File,
+			Line:          f.Line,
+			Severity:      f.Severity,
+			Provenance:    f.Provenance,
+			Comment:       f.Comment,
+			Stage:         stage,
+			Action:        action,
+			Reason:        reason,
+			LineageEvents: types.CloneLineageEvents(f.LineageEvents),
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Severity != out[j].Severity {
+			return severityRank(out[i].Severity) < severityRank(out[j].Severity)
+		}
+		if out[i].File != out[j].File {
+			return out[i].File < out[j].File
+		}
+		if out[i].Line != out[j].Line {
+			return out[i].Line < out[j].Line
+		}
+		return out[i].LineageID < out[j].LineageID
+	})
+	return out
+}
+
+func appendNewLineageEvents(dst, extra []types.LineageEvent) []types.LineageEvent {
+	for _, ev := range extra {
+		found := false
+		for _, cur := range dst {
+			if cur == ev {
+				found = true
+				break
+			}
+		}
+		if !found {
+			dst = append(dst, ev)
+		}
+	}
+	return dst
+}
+
+func killCauseFromEvents(events []types.LineageEvent) (stage, action, reason string) {
+	for _, ev := range events {
+		if ev.Action == types.LineageActionDropped || ev.Action == types.LineageActionHeld {
+			return ev.Stage, ev.Action, ev.Reason
+		}
+	}
+	return "", "", ""
+}
+
+func killCause(f Finding) (stage, action, reason string) {
+	if s, a, r := killCauseFromEvents(f.LineageEvents); a != "" {
+		return s, a, r
+	}
+	if v := f.Verification; v != nil {
+		if v.GateDrops() {
+			return "quality_gate", types.LineageActionDropped, v.GateCategory
+		}
+		if v.Refutes() {
+			return "verify", types.LineageActionDropped, "verifier_drop"
+		}
+		if v.Suppresses() {
+			r := "verifier_hold"
+			if v.LowValue && v.ValueKind != "" {
+				r = v.ValueKind
+			} else if v.LowValue {
+				r = "low_value"
+			}
+			return "verify", types.LineageActionHeld, r
+		}
+	}
+	if !f.Active && f.State != "merged" {
+		if f.State == "rejected" {
+			return "dispositions", types.LineageActionDropped, "agent_rejected"
+		}
+		return "pipeline", types.LineageActionDropped, "no_event"
+	}
+	return "", "", ""
 }
 
 // CompactMeta carries the request-time envelope fields that live outside the

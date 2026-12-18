@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"pr-review-server/pkg/grader"
+	"pr-review-server/pkg/publisher"
 	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/pkg/reviewer/types"
@@ -25,29 +26,31 @@ const (
 
 // GateReport is what the quality gate did on one review.
 type GateReport struct {
-	Mode       string         `json:"mode"`
-	Status     string         `json:"status"`
-	Skip       string         `json:"skip,omitempty"`
-	Graded     int            `json:"graded"`
-	Grades     map[string]int `json:"grades"`
-	Dropped    int            `json:"dropped"`
-	Demoted    int            `json:"demoted"`
-	Lowered    int            `json:"lowered,omitempty"`
-	Retried    bool           `json:"retried,omitempty"`
-	CostUSD    float64        `json:"cost_usd"`
-	DurationMS int64          `json:"duration_ms"`
-	Error      string         `json:"error,omitempty"`
+	Mode             string            `json:"mode"`
+	Status           string            `json:"status"`
+	Skip             string            `json:"skip,omitempty"`
+	Graded           int               `json:"graded"`
+	Grades           map[string]int    `json:"grades"`
+	FindingDecisions map[string]string `json:"finding_decisions,omitempty"`
+	Dropped          int               `json:"dropped"`
+	Demoted          int               `json:"demoted"`
+	Lowered          int               `json:"lowered,omitempty"`
+	Retried          bool              `json:"retried,omitempty"`
+	CostUSD          float64           `json:"cost_usd"`
+	DurationMS       int64             `json:"duration_ms"`
+	Error            string            `json:"error,omitempty"`
 }
 
 // gateItem is one decision as logged for review in shadow mode.
 type gateItem struct {
-	File     string `json:"file"`
-	Line     int    `json:"line"`
-	Severity string `json:"severity"`
-	Grade    string `json:"grade"`
-	Category string `json:"category"`
-	Reason   string `json:"reason"`
-	Headline string `json:"headline"`
+	LineageID string `json:"lineage_id,omitempty"`
+	File      string `json:"file"`
+	Line      int    `json:"line"`
+	Severity  string `json:"severity"`
+	Grade     string `json:"grade"`
+	Category  string `json:"category"`
+	Reason    string `json:"reason"`
+	Headline  string `json:"headline"`
 }
 
 var (
@@ -228,15 +231,24 @@ func (p *Poller) runGate(ctx context.Context, exec *reviewExecution, run func(co
 		byID[g.ID] = g
 	}
 	var logged []gateItem
+	recordLineage := p.spansEnabled()
 	for k, it := range in.Items {
 		g, ok := byID[it.ID]
+		c := comments[index[k]]
 		if !ok {
+			if apply && recordLineage && c.LineageID != "" {
+				c.AppendLineageEvent("quality_gate", types.LineageActionKept, "ungraded")
+				comments[index[k]] = c
+			}
 			continue
 		}
 		rep.Graded++
 		rep.Grades[g.Grade]++
-		c := comments[index[k]]
-		logged = append(logged, gateItem{File: c.FilePath, Line: c.LineNumber, Severity: c.Importance, Grade: g.Grade, Category: g.Category, Reason: g.Reason, Headline: gateHeadline(c.CommentBody)})
+		item := gateItem{File: c.FilePath, Line: c.LineNumber, Severity: c.Importance, Grade: g.Grade, Category: g.Category, Reason: g.Reason, Headline: gateHeadline(c.CommentBody)}
+		if recordLineage {
+			item.LineageID = c.LineageID
+		}
+		logged = append(logged, item)
 		if !apply {
 			continue
 		}
@@ -244,21 +256,42 @@ func (p *Poller) runGate(ctx context.Context, exec *reviewExecution, run func(co
 		if v == nil {
 			v = &types.Verification{Status: types.VerifySkipped}
 		}
+		prevImp := c.Importance
 		v.Gate, v.GateCategory, v.GateReason, v.GateApplied = g.Grade, g.Category, gateReason(g.Reason, in.Items), true
+		var action, reason string
 		if g.Grade == grader.GradeBad {
 			if strings.EqualFold(strings.TrimSpace(c.Importance), "CRITICAL") {
 				v.GateDemoted = true
 				c.Importance = "LOW"
 				rep.Demoted++
+				action = types.LineageActionDemoted
 			} else {
 				rep.Dropped++
+				action = types.LineageActionDropped
+			}
+			if recordLineage && c.LineageID != "" {
+				reason = gateBadReason(g)
 			}
 		} else if lower := gateLoweredSeverity(g, c.Importance); lower != "" {
 			v.GateLoweredFrom = strings.ToUpper(strings.TrimSpace(c.Importance))
 			c.Importance = lower
 			rep.Lowered++
+			action, reason = types.LineageActionDemoted, g.Category
+		} else if recordLineage && c.LineageID != "" {
+			if strings.EqualFold(strings.TrimSpace(prevImp), "LOW") && publisher.GateEndorsesInline(v) {
+				action, reason = types.LineageActionPromoted, "grade_good"
+			} else {
+				action, reason = types.LineageActionKept, gateKeepReason(g)
+			}
 		}
 		c.Verification = v
+		if recordLineage && c.LineageID != "" {
+			c.AppendLineageEvent("quality_gate", action, reason)
+			if rep.FindingDecisions == nil {
+				rep.FindingDecisions = map[string]string{}
+			}
+			rep.FindingDecisions[c.LineageID] = action
+		}
 		comments[index[k]] = c
 	}
 	rep.Status = "applied"
@@ -299,6 +332,20 @@ func gateHeadline(body string) string {
 		return string(r[:140])
 	}
 	return line
+}
+
+func gateBadReason(g grader.Grade) string {
+	if g.Category != "" && g.Category != "-" {
+		return g.Category
+	}
+	return "grade_bad"
+}
+
+func gateKeepReason(g grader.Grade) string {
+	if g.Category != "" && g.Category != "-" {
+		return g.Category
+	}
+	return strings.ToLower(g.Grade)
 }
 
 func logGate(in service.GradeAgentInput, rep GateReport, items []gateItem) {

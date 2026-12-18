@@ -855,10 +855,12 @@ func (p *Poller) runAgentStage(ctx context.Context, execution *reviewExecution, 
 		},
 		// Copied (not aliased) so the no-swallow check reads the pre-merge
 		// alert set even if a later stage mutates the agent output.
-		GateAlerts:    append(append([]types.LineComment{}, agentOut.Gates...), agentOut.CheckFindings...),
-		Carried:       carriedInfo,
-		Scope:         agentOut.Scope,
-		LinkedTickets: ticketCtx.keys(),
+		GateAlerts:     append(append([]types.LineComment{}, agentOut.Gates...), agentOut.CheckFindings...),
+		Carried:        carriedInfo,
+		Scope:          agentOut.Scope,
+		LinkedTickets:  ticketCtx.keys(),
+		IncludeLineage: p.spansEnabled(),
+		KilledFindings: agentOut.DroppedFindings,
 	}, nil
 }
 
@@ -1016,6 +1018,11 @@ func (p *Poller) carryForwardSet(ctx context.Context, pr github.PullRequest, git
 	}
 
 	carried, dropped := service.CarryForwardFindings(candidates, touched)
+	if p.spansEnabled() {
+		for i := range carried {
+			carried[i].LineageID = types.FormatLineageID("carry_forward", 1, 1, i+1)
+		}
+	}
 	info := &payload.CarryForwardInfo{
 		FromSHA:        fromSHA,
 		CarriedIn:      len(carried),
@@ -2415,8 +2422,11 @@ func buildReviewSidecar(owner, repo string, prNumber int, commitSHA string, rr *
 	// GateAlerts arms Build's no-swallow assertion: a fired deterministic
 	// alert that is no longer traceable in the merged findings logs an ERROR
 	// naming the alert (nil/empty when no deterministic signal fired).
-	pl := payload.Build(owner, repo, prNumber, commitSHA, rr.Comments, rr.Diff, rr.FileContents,
-		payload.WithGateAlerts(rr.GateAlerts))
+	opts := []payload.BuildOption{payload.WithGateAlerts(rr.GateAlerts)}
+	if rr.IncludeLineage {
+		opts = append(opts, payload.WithLineage(true), payload.WithKilledFindings(rr.KilledFindings))
+	}
+	pl := payload.Build(owner, repo, prNumber, commitSHA, rr.Comments, rr.Diff, rr.FileContents, opts...)
 	if len(rr.BugMemory.Matched) > 0 || len(rr.BugMemory.Excluded) > 0 {
 		pl.BugMemory = &payload.BugMemoryInfo{
 			Version:         rr.BugMemory.Version,
@@ -4148,6 +4158,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 			AttemptObserver: p.providerAttemptObserver(execution),
 			FirstPassClient: firstPassClient,
 			FirstPass:       &firstPassInfo,
+			RecordSpans:     p.spansEnabled(),
 		}
 
 		result, svcErr := reviewSvc.PerformReviewWithContext(prCtx, reviewCfg)
@@ -4293,6 +4304,7 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 	reviewResult.ReviewRun = runInfo
 	if p.spansEnabled() {
 		reviewResult.Spans = execution.buildSpans(completedAt)
+		reviewResult.IncludeLineage = true
 	}
 
 	sidecarBody, sidecarErr := p.writeImmutableReviewSidecar(prCtx, pr.Owner, pr.Repo, pr.Number, pr.CommitSHA, reviewResult)

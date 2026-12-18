@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -303,6 +304,16 @@ func (s *Service) runSinglePrompt(
 
 		comments, err := parse(reviewContent)
 		if err == nil {
+			if cfg.RecordSpans {
+				idx := 0
+				for i := range comments {
+					if comments[i].FilePath == "SUMMARY" || strings.TrimSpace(comments[i].FilePath) == "" {
+						continue
+					}
+					idx++
+					comments[i].LineageID = types.FormatLineageID("first_pass", requestNum, attempt, idx)
+				}
+			}
 			_ = observeProviderAttempt(cfg.AttemptObserver, attemptEvent)
 			color.Green("%s Successfully parsed AI review for request %d (%s).", prefix, requestNum, prompt.Name)
 			atomic.AddInt64(&result.SuccessCount, 1)

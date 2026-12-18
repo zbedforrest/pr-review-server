@@ -185,6 +185,7 @@ func Merge(ctx context.Context, runs [][]types.LineComment, author *LLMAuthor, o
 			draft, out.Method = d, "author"
 		}
 	}
+	opts.MergeMethod = out.Method
 	out.Result = Guard(draft, members, opts)
 	return out
 }

@@ -395,8 +395,10 @@ type PublishedFindingModel struct {
 	MergeBase string `gorm:"size:64;not null;default:''"`
 	// SettledPRNumber and SettledCommentID, on a settled row, name the
 	// earlier pull request and thread the point was settled in.
-	SettledPRNumber  int   `gorm:"not null;default:0"`
-	SettledCommentID int64 `gorm:"not null;default:0"`
+	SettledPRNumber  int    `gorm:"not null;default:0"`
+	SettledCommentID int64  `gorm:"not null;default:0"`
+	RunID            string `gorm:"size:64;not null;default:''"`
+	LineageID        string `gorm:"size:128;not null;default:''"`
 }
 
 // TableName specifies the table name for PublishedFindingModel

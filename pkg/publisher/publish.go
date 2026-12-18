@@ -142,6 +142,14 @@ type Report struct {
 	Decisions *Decisions
 }
 
+type LineageDecision struct {
+	FindingID string `json:"finding_id"`
+	LineageID string `json:"lineage_id,omitempty"`
+	Action    string `json:"action"`
+	Reason    string `json:"reason,omitempty"`
+	CommentID int64  `json:"comment_id,omitempty"`
+}
+
 // Decisions splits a round's findings by outcome for the HTML report.
 // Dropped holds the findings that reached no surface this round (settled,
 // deduped against a terminal row or another reviewer's thread, covered by
@@ -150,7 +158,8 @@ type Decisions struct {
 	Dropped map[string]bool
 	Inline  map[string]bool
 	// Unbacked are held or refuted findings whose earlier thread is still open.
-	Unbacked map[string]bool
+	Unbacked  map[string]bool
+	ByLineage map[string]LineageDecision
 }
 
 const summaryFingerprint = "summary"
@@ -300,12 +309,19 @@ func (p *Publisher) publishLegacy(ctx context.Context, r Round) (Report, error) 
 			SourceTag: r.sourceTag(f.ID), Severity: f.Severity,
 			ReviewedSHA: r.HeadSHA, LastSeenSHA: r.HeadSHA,
 			State: db.PublishedStateOpen, PublishedAt: now, Line: f.Line,
+			RunID: r.RunID, LineageID: f.LineageID,
 		}
 		if prev, ok := published[f.ID]; ok {
 			// A finding already posted inline keeps its comment; an annotation
 			// row just advances its last-seen sha.
 			row.Kind, row.ReviewedSHA, row.PublishedAt = prev.Kind, prev.ReviewedSHA, prev.PublishedAt
 			row.CommentID, row.ReviewID, row.ThreadNodeID = prev.CommentID, prev.ReviewID, prev.ThreadNodeID
+			if prev.RunID != "" {
+				row.RunID = prev.RunID
+			}
+			if prev.LineageID != "" {
+				row.LineageID = prev.LineageID
+			}
 		}
 		if err := p.Ledger.UpsertPublishedFinding(row); err != nil {
 			return rep, fmt.Errorf("record annotation %s: %w", f.ID, err)
@@ -395,6 +411,7 @@ func (p *Publisher) postInline(ctx context.Context, r Round, sel Selection, prio
 			CommentID: commentID, ReviewID: reviewID, ThreadNodeID: threads.nodeIDOf(ctx, commentID),
 			State: db.PublishedStateOpen, PublishedAt: now, Line: f.Line,
 			CommentText: f.Comment, FindingKind: findingKindOf(f), Subjects: subjectsColumn(f),
+			RunID: r.RunID, LineageID: f.LineageID,
 		}); err != nil {
 			return postedThisRound, fmt.Errorf("record finding %s: %w", f.ID, err)
 		}

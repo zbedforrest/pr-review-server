@@ -186,20 +186,27 @@ func withoutInherited(files []diffFile, scope *payload.ReviewScope) []diffFile {
 
 // CommentsInScope drops comments on the scope's inherited paths.
 func CommentsInScope(comments []types.LineComment, scope *payload.ReviewScope) []types.LineComment {
+	kept, _ := SplitCommentsInScope(comments, scope)
+	return kept
+}
+
+func SplitCommentsInScope(comments []types.LineComment, scope *payload.ReviewScope) (kept, dropped []types.LineComment) {
 	if scope == nil || len(scope.InheritedPaths) == 0 {
-		return comments
+		return comments, nil
 	}
 	inherited := make(map[string]bool, len(scope.InheritedPaths))
 	for _, p := range scope.InheritedPaths {
 		inherited[p] = true
 	}
-	kept := make([]types.LineComment, 0, len(comments))
+	kept = make([]types.LineComment, 0, len(comments))
 	for _, c := range comments {
 		if !inherited[normalizeScopePath(c.FilePath)] {
 			kept = append(kept, c)
+		} else {
+			dropped = append(dropped, c)
 		}
 	}
-	return kept
+	return kept, dropped
 }
 
 func normalizeScopePath(p string) string {

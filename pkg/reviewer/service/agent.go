@@ -60,6 +60,7 @@ type AgentConfig struct {
 	// Invocation numbers this agent run within its review (1-based); an
 	// ensemble runs several, and each needs its own attempt record.
 	Invocation   int
+	Attempt      int
 	CloneRootDir string        // parent dir for per-invocation clones
 	LogsDir      string        // parent dir for raw stream-json logs
 	WallClock    time.Duration // hard wall-clock timeout for the agent subprocess, measured from spawn
@@ -194,6 +195,7 @@ type AgentReview struct {
 	ReasoningOutputTokens int64
 	ToolCalls             int
 	Spans                 []payload.Span
+	DroppedFindings       []types.LineComment
 	// DiffSource is "git" or "api" for prompts that inline the diff, "" otherwise.
 	DiffSource string
 	// Scope is the base the diff was taken against and the paths left out as
@@ -362,6 +364,11 @@ func RunAgentReview(
 		gatesStartedAt = time.Now().UTC()
 		gates = RunMechanicalGates(prepCtx, cloneDir, diffFiles)
 		gatesDurationMS = time.Since(gatesStartedAt).Milliseconds()
+		if agentCfg.RecordSpans {
+			for i := range gates {
+				gates[i].LineageID = types.FormatLineageID("gates", agentCfg.invocation(), agentCfg.attempt(), i+1)
+			}
+		}
 	}
 	if len(gates) > 0 {
 		log.Printf("%s mechanical gates fired: %d", logPrefix, len(gates))
@@ -432,7 +439,7 @@ func RunAgentReview(
 	agentStartedAt := time.Now().UTC()
 	turnBudgetUnit, turnBudgetVersion := runconfig.TurnBudgetSemantics(runtime.backend)
 	startedEvent := ProviderAttemptEvent{
-		Stage: "agent", InvocationNumber: agentCfg.invocation(), AttemptNumber: 1,
+		Stage: "agent", InvocationNumber: agentCfg.invocation(), AttemptNumber: agentCfg.attempt(),
 		Provider: agentProviderName(runtime.backend), Backend: runtime.backend,
 		RequestedModel: runtime.model, ResolvedModel: runtime.model, Effort: runtime.effort,
 		TurnBudgetUnit: turnBudgetUnit, TurnBudgetVersion: turnBudgetVersion,
@@ -477,7 +484,7 @@ func RunAgentReview(
 			completedAt = time.Now().UTC()
 		}
 		event := ProviderAttemptEvent{
-			Stage: "agent", InvocationNumber: agentCfg.invocation(), AttemptNumber: 1,
+			Stage: "agent", InvocationNumber: agentCfg.invocation(), AttemptNumber: agentCfg.attempt(),
 			Provider: agentProviderName(runtime.backend), Backend: runtime.backend,
 			RequestedModel: runtime.model, ResolvedModel: runtime.model, Effort: runtime.effort,
 			TurnBudgetUnit: turnBudgetUnit, TurnBudgetVersion: turnBudgetVersion,
@@ -616,6 +623,15 @@ func RunAgentReview(
 			LineNumber:  0,
 			CommentBody: parseResult.finalOutput,
 		}}
+	} else if agentCfg.RecordSpans {
+		idx := 0
+		for i := range comments {
+			if comments[i].FilePath == "SUMMARY" || comments[i].FilePath == checkFilePath || comments[i].Disposition != nil {
+				continue
+			}
+			idx++
+			comments[i].LineageID = types.FormatLineageID("agent", agentCfg.invocation(), agentCfg.attempt(), idx)
+		}
 	}
 
 	// Required-check enforcement must run here, while the worktree still
@@ -632,6 +648,11 @@ func RunAgentReview(
 			diffPaths[i] = f.Path
 		}
 		comments, gates, checkFindings, checkTel = EnforceRequiredChecks(checks, answers, comments, gates, diffPaths, cloneDir)
+		if agentCfg.RecordSpans {
+			for i := range checkFindings {
+				checkFindings[i].LineageID = types.FormatLineageID("required_checks", agentCfg.invocation(), agentCfg.attempt(), i+1)
+			}
+		}
 		log.Printf("%s required checks: issued=%d answered=%d violated=%d evidence_ok=%d escalated=%d",
 			logPrefix, checkTel.ChecksIssued, checkTel.ChecksAnswered, checkTel.ChecksViolated,
 			checkTel.ChecksEvidenceOK, len(checkFindings))
@@ -690,12 +711,30 @@ func RunAgentReview(
 	log.Printf("%s complete in %s agent + %s prep (%s, comments=%d, model=%s, cost_usd=%.4f)",
 		logPrefix, agentDuration, prepDuration, usage, len(comments), servedModel, parseResult.costUSD)
 
+	var inScopeComments, inScopeRecords, droppedFindings []types.LineComment
+	if agentCfg.RecordSpans {
+		var droppedComments, droppedRecords []types.LineComment
+		inScopeComments, droppedComments = SplitCommentsInScope(comments, scope)
+		inScopeRecords, droppedRecords = SplitCommentsInScope(records, scope)
+		for _, d := range append(droppedComments, droppedRecords...) {
+			if d.FilePath == "SUMMARY" || d.FilePath == checkFilePath {
+				continue
+			}
+			d.AppendLineageEvent("scope_filter", types.LineageActionDropped, "inherited_path")
+			droppedFindings = append(droppedFindings, d)
+		}
+	} else {
+		inScopeComments = CommentsInScope(comments, scope)
+		inScopeRecords = CommentsInScope(records, scope)
+	}
+
 	logOutcome = "completed"
 	return &AgentReview{
 		ParseFallback:         parseErr != nil,
-		Comments:              CommentsInScope(comments, scope),
+		Comments:              inScopeComments,
 		FirstPassActive:       firstPassActive,
-		Records:               CommentsInScope(records, scope),
+		Records:               inScopeRecords,
+		DroppedFindings:       droppedFindings,
 		Gates:                 gates,
 		BugMemory:             memMatch,
 		PriorShown:            priorShown,
@@ -1928,6 +1967,13 @@ func finishAgentLog(cfg AgentConfig, logPath, stage string, invocation int, outc
 func (c AgentConfig) invocation() int {
 	if c.Invocation > 0 {
 		return c.Invocation
+	}
+	return 1
+}
+
+func (c AgentConfig) attempt() int {
+	if c.Attempt > 0 {
+		return c.Attempt
 	}
 	return 1
 }

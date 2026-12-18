@@ -58,10 +58,11 @@ type EnsembleRun struct {
 }
 
 type ensembleComment struct {
-	File     string `json:"file"`
-	Line     int    `json:"line"`
-	Severity string `json:"severity"`
-	Comment  string `json:"comment"`
+	File      string `json:"file"`
+	Line      int    `json:"line"`
+	Severity  string `json:"severity"`
+	Comment   string `json:"comment"`
+	LineageID string `json:"lineage_id,omitempty"`
 }
 
 // EnsembleReport is the review-level account of an ensemble run.
@@ -192,6 +193,7 @@ func capLoneRunCriticals(comments []types.LineComment) int {
 	for i := range comments {
 		if comments[i].FilePath != "SUMMARY" && comments[i].FilePath != "CHECK" && strings.EqualFold(strings.TrimSpace(comments[i].Importance), "CRITICAL") {
 			comments[i].Importance = "MEDIUM"
+			comments[i].AppendLineageEvent("ensemble_merge", types.LineageActionDemoted, "lone_run_critical")
 			downgraded++
 		}
 	}
@@ -362,7 +364,10 @@ wait:
 // then deterministically; it returns the result, the model that wrote it, and
 // the combined cost of all author calls attempted.
 func (p *Poller) mergeEnsemble(ctx context.Context, execution *reviewExecution, ens *runconfig.Ensemble, runs [][]types.LineComment) (ensemble.MergeResult, string, float64) {
-	opts := ensemble.Options{}
+	opts := ensemble.Options{
+		RecordLineage: p.spansEnabled(),
+		MergeAttempt:  1,
+	}
 	if runconfig.LiteHygieneEnabled() {
 		opts.MinSupportCritical = ens.MinSupportCritical
 	}
@@ -377,6 +382,7 @@ func (p *Poller) mergeEnsemble(ctx context.Context, execution *reviewExecution, 
 			continue
 		}
 		attempt++
+		opts.MergeAttempt = attempt
 		started := time.Now().UTC()
 		client := llm.NewOpenRouterClient(p.cfg.OpenRouterAPIKey, p.cfg.OpenRouterBaseURL, m, false)
 		last = ensemble.Merge(ctx, runs, &ensemble.LLMAuthor{Client: client, Model: m}, opts)
@@ -436,8 +442,30 @@ func ensembleMergeAttemptEvent(model string, attemptNumber int, res ensemble.Mer
 // (diff source, cited files, clone) come from the merged runs.
 func ensembleReview(valid []ensembleOutcome, merge ensemble.MergeResult, report EnsembleReport, elapsed time.Duration) *service.AgentReview {
 	first := valid[0].review
+	var inScope, droppedFindings []types.LineComment
+	hasLineage := false
+	for _, f := range merge.Findings {
+		if f.LineageID != "" {
+			hasLineage = true
+			break
+		}
+	}
+	if hasLineage {
+		var droppedScope []types.LineComment
+		inScope, droppedScope = service.SplitCommentsInScope(merge.Findings, first.Scope)
+		for _, d := range droppedScope {
+			if d.LineageID == "" || d.FilePath == "SUMMARY" || d.FilePath == "CHECK" {
+				continue
+			}
+			d.AppendLineageEvent("scope_filter", types.LineageActionDropped, "inherited_path")
+			droppedFindings = append(droppedFindings, d)
+		}
+	} else {
+		inScope = service.CommentsInScope(merge.Findings, first.Scope)
+	}
 	out := &service.AgentReview{
-		Comments:          append(append([]types.LineComment(nil), service.CommentsInScope(merge.Findings, first.Scope)...), types.LineComment{FilePath: "SUMMARY", Summary: merge.Summary}),
+		Comments:          append(append([]types.LineComment(nil), inScope...), types.LineComment{FilePath: "SUMMARY", Summary: merge.Summary}),
+		DroppedFindings:   droppedFindings,
 		DiffSource:        first.DiffSource,
 		Scope:             first.Scope,
 		CloneDir:          first.CloneDir,
@@ -457,6 +485,7 @@ func ensembleReview(valid []ensembleOutcome, merge ensemble.MergeResult, report 
 		out.AssistantTurns += r.AssistantTurns
 		out.BudgetUnitsUsed += r.BudgetUnitsUsed
 		out.PrepDurationMS = max(out.PrepDurationMS, r.PrepDurationMS)
+		out.DroppedFindings = append(out.DroppedFindings, r.DroppedFindings...)
 		for k, v := range r.CitedFileContents {
 			out.CitedFileContents[k] = v
 		}
@@ -509,7 +538,7 @@ func ensembleRuns(all, merged []ensembleOutcome, cancelled map[int]bool, parentD
 			r.BudgetUnits, r.ServedModel, r.RequestedFrom = o.review.BudgetUnitsUsed, o.review.ServedModel, o.review.RequestedModel
 			total += o.review.CostUSD
 			for _, c := range o.review.Comments {
-				r.Comments = append(r.Comments, ensembleComment{File: c.FilePath, Line: c.LineNumber, Severity: c.Importance, Comment: c.CommentBody})
+				r.Comments = append(r.Comments, ensembleComment{File: c.FilePath, Line: c.LineNumber, Severity: c.Importance, Comment: c.CommentBody, LineageID: c.LineageID})
 			}
 		}
 		runs = append(runs, r)

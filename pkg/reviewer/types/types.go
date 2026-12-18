@@ -1,5 +1,69 @@
 package types
 
+import "fmt"
+
+const (
+	LineageActionClustered = "clustered"
+	LineageActionKept      = "kept"
+	LineageActionRevised   = "revised"
+	LineageActionHeld      = "held"
+	LineageActionDropped   = "dropped"
+	LineageActionDemoted   = "demoted"
+	LineageActionPromoted  = "promoted"
+	LineageActionPosted    = "posted"
+	LineageActionNotPosted = "not_posted"
+)
+
+type LineageEvent struct {
+	Stage  string `json:"stage"`
+	Action string `json:"action"`
+	Reason string `json:"reason,omitempty"`
+}
+
+func FormatLineageID(stage string, invocation, attempt, index int) string {
+	if invocation <= 0 {
+		invocation = 1
+	}
+	if attempt <= 0 {
+		attempt = 1
+	}
+	return fmt.Sprintf("%s:i%d:a%d.%d", stage, invocation, attempt, index)
+}
+
+func CloneLineageEvents(events []LineageEvent) []LineageEvent {
+	if len(events) == 0 {
+		return nil
+	}
+	out := make([]LineageEvent, len(events))
+	copy(out, events)
+	return out
+}
+
+func (c *LineComment) AppendLineageEvent(stage, action, reason string) {
+	if c == nil || c.LineageID == "" {
+		return
+	}
+	out := make([]LineageEvent, len(c.LineageEvents)+1)
+	copy(out, c.LineageEvents)
+	out[len(c.LineageEvents)] = LineageEvent{Stage: stage, Action: action, Reason: reason}
+	c.LineageEvents = out
+}
+
+func (c *LineComment) AddLineageParent(parentID string) {
+	if c == nil || parentID == "" || parentID == c.LineageID {
+		return
+	}
+	for _, existing := range c.Parents {
+		if existing == parentID {
+			return
+		}
+	}
+	out := make([]string, len(c.Parents)+1)
+	copy(out, c.Parents)
+	out[len(c.Parents)] = parentID
+	c.Parents = out
+}
+
 // LineComment defines the structure for a single line-specific review comment.
 type LineComment struct {
 	FilePath        string           `json:"file_path"`
@@ -53,6 +117,11 @@ type LineComment struct {
 	// place of the headline and impact; CommentBody, and so the finding's
 	// identity, is unchanged. Nil when no rewrite ran.
 	Display *Display `json:"display,omitempty"`
+
+	// Excluded from JSON so lineage never leaks into model prompts or cache keys.
+	LineageID     string         `json:"-"`
+	Parents       []string       `json:"-"`
+	LineageEvents []LineageEvent `json:"-"`
 }
 
 // Display is a finding rewritten for posting.

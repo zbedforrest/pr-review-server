@@ -18,24 +18,26 @@ import (
 
 // RewriteReport is what the publish rewrite did on one review.
 type RewriteReport struct {
-	Mode       string  `json:"mode"`
-	Status     string  `json:"status"`
-	Skip       string  `json:"skip,omitempty"`
-	Items      int     `json:"items"`
-	Rewritten  int     `json:"rewritten"`
-	CostUSD    float64 `json:"cost_usd"`
-	DurationMS int64   `json:"duration_ms"`
-	Error      string  `json:"error,omitempty"`
+	Mode             string            `json:"mode"`
+	Status           string            `json:"status"`
+	Skip             string            `json:"skip,omitempty"`
+	Items            int               `json:"items"`
+	Rewritten        int               `json:"rewritten"`
+	FindingDecisions map[string]string `json:"finding_decisions,omitempty"`
+	CostUSD          float64           `json:"cost_usd"`
+	DurationMS       int64             `json:"duration_ms"`
+	Error            string            `json:"error,omitempty"`
 }
 
 // rewriteItem is one rewrite as logged, with the title it replaces.
 type rewriteItem struct {
-	File     string `json:"file"`
-	Line     int    `json:"line"`
-	Severity string `json:"severity"`
-	Before   string `json:"before"`
-	Title    string `json:"title"`
-	Body     string `json:"body"`
+	LineageID string `json:"lineage_id,omitempty"`
+	File      string `json:"file"`
+	Line      int    `json:"line"`
+	Severity  string `json:"severity"`
+	Before    string `json:"before"`
+	Title     string `json:"title"`
+	Body      string `json:"body"`
 }
 
 var (
@@ -166,16 +168,37 @@ func (p *Poller) runRewrite(ctx context.Context, exec *reviewExecution, run func
 		byID[r.ID] = r
 	}
 	var logged []rewriteItem
+	recordLineage := p.spansEnabled()
 	for k, it := range in.Items {
 		r, ok := byID[it.ID]
+		c := comments[index[k]]
 		if !ok {
+			if apply && recordLineage && c.LineageID != "" {
+				c.AppendLineageEvent("rewrite", types.LineageActionKept, "rewrite_skipped")
+				comments[index[k]] = c
+				if rep.FindingDecisions == nil {
+					rep.FindingDecisions = map[string]string{}
+				}
+				rep.FindingDecisions[c.LineageID] = types.LineageActionKept
+			}
 			continue
 		}
 		rep.Rewritten++
-		c := comments[index[k]]
-		logged = append(logged, rewriteItem{File: c.FilePath, Line: c.LineNumber, Severity: c.Importance, Before: gateHeadline(it.Headline + "\n" + c.CommentBody), Title: r.Title, Body: r.Body})
+		item := rewriteItem{File: c.FilePath, Line: c.LineNumber, Severity: c.Importance, Before: gateHeadline(it.Headline + "\n" + c.CommentBody), Title: r.Title, Body: r.Body}
+		if recordLineage {
+			item.LineageID = c.LineageID
+		}
+		logged = append(logged, item)
 		if apply {
-			comments[index[k]].Display = &types.Display{Title: r.Title, Body: r.Body}
+			c.Display = &types.Display{Title: r.Title, Body: r.Body}
+			if recordLineage && c.LineageID != "" {
+				c.AppendLineageEvent("rewrite", types.LineageActionRevised, "display_rewritten")
+				if rep.FindingDecisions == nil {
+					rep.FindingDecisions = map[string]string{}
+				}
+				rep.FindingDecisions[c.LineageID] = types.LineageActionRevised
+			}
+			comments[index[k]] = c
 		}
 	}
 	rep.Status = "applied"

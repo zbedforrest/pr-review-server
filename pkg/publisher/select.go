@@ -271,8 +271,16 @@ func InlineRootsOpen(previous []db.PublishedFinding, present map[string]bool) in
 }
 
 type Selection struct {
-	Inline      []payload.Finding
-	Annotations []payload.Finding
+	Inline            []payload.Finding
+	Annotations       []payload.Finding
+	annotationReasons map[string]string
+}
+
+func (s Selection) AnnotationReason(id string) string {
+	if reason := s.annotationReasons[id]; reason != "" {
+		return reason
+	}
+	return "summary_annotation"
 }
 
 // severityRank orders critical > medium > low > unknown; higher is worse.
@@ -349,6 +357,16 @@ func Select(findings []payload.Finding, alreadyPublished map[string]bool, commen
 	minRank := severityRank(p.InlineMinSeverity)
 
 	var candidates, rest []payload.Finding
+	var reasons map[string]string
+	setReason := func(f payload.Finding, reason string) {
+		if f.LineageID == "" {
+			return
+		}
+		if reasons == nil {
+			reasons = map[string]string{}
+		}
+		reasons[f.ID] = reason
+	}
 	for _, f := range findings {
 		if !Shown(f) || alreadyPublished[f.ID] {
 			continue
@@ -356,6 +374,11 @@ func Select(findings []payload.Finding, alreadyPublished map[string]bool, commen
 		if f.Line > 0 && commentable[f.File][f.Line] && (gateEndorsed(f) || severityRank(eligibleSeverity(f)) >= minRank && worthInline(f)) {
 			candidates = append(candidates, f)
 		} else {
+			if f.Line <= 0 || !commentable[f.File][f.Line] {
+				setReason(f, "line_not_in_diff")
+			} else {
+				setReason(f, "below_inline_bar")
+			}
 			rest = append(rest, f)
 		}
 	}
@@ -363,12 +386,18 @@ func Select(findings []payload.Finding, alreadyPublished map[string]bool, commen
 
 	var sel Selection
 	if len(candidates) > p.InlineCap {
+		for _, bumped := range candidates[p.InlineCap:] {
+			setReason(bumped, "over_inline_cap")
+		}
 		rest = append(rest, candidates[p.InlineCap:]...)
 		candidates = candidates[:p.InlineCap]
 	}
 	sel.Inline = candidates
 	sortBySeverity(rest)
 	sel.Annotations = rest
+	if len(reasons) > 0 {
+		sel.annotationReasons = reasons
+	}
 	return sel
 }
 

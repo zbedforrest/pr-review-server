@@ -57,6 +57,7 @@ type Round struct {
 	Number      int
 	HeadSHA     string
 	RoundNumber int
+	RunID       string
 	// Author is the pull request author's login; the cross-PR settled
 	// memory is kept per repo and author.
 	Author string
