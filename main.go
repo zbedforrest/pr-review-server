@@ -23,6 +23,7 @@ import (
 )
 
 func main() {
+	disableProcessDumping()
 	// Load configuration
 	if os.Getenv(github.ReadOnlyEnv) == "true" {
 		github.EnableReadOnly()
