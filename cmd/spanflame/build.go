@@ -508,6 +508,9 @@ func matchReportValues(groups []loadedGroup, entries []ValueEntry, warn io.Write
 			matches = lookupSidecarMatches(allMatches, rawKey, normKey)
 		}
 		if len(matches) == 0 {
+			if warn != nil {
+				fmt.Fprintf(warn, "spanflame: warning: values entry for sidecar %q span %q matches no loaded sidecar\n", rawKey, e.SpanID)
+			}
 			continue
 		}
 		if len(matches) > 1 {
@@ -521,6 +524,12 @@ func matchReportValues(groups []loadedGroup, entries []ValueEntry, warn io.Write
 			continue
 		}
 		ref := matches[0]
+		if !sidecarHasSpan(groups[ref.groupIdx].Sidecars[ref.sidecarIdx], e.SpanID) {
+			if warn != nil {
+				fmt.Fprintf(warn, "spanflame: warning: values entry for sidecar %q names unknown span %q\n", rawKey, e.SpanID)
+			}
+			continue
+		}
 		m := matched[ref.groupIdx][ref.sidecarIdx]
 		if m == nil {
 			m = make(map[string]valTotals)
@@ -1588,4 +1597,13 @@ func round6(v float64) float64 {
 
 func ptrFloat(v float64) *float64 {
 	return &v
+}
+
+func sidecarHasSpan(sc loadedSidecar, id string) bool {
+	for _, sp := range sc.Doc.Spans {
+		if sp.ID == id {
+			return true
+		}
+	}
+	return false
 }

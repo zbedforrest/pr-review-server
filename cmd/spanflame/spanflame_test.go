@@ -864,3 +864,16 @@ func TestAggregateNodeMetadataAgreementAndRetries(t *testing.T) {
 	require.NotNil(t, retrySameAgg.ExitCode)
 	assert.Equal(t, 0, *retrySameAgg.ExitCode)
 }
+
+func TestValuesEntriesThatMatchNothingAreReported(t *testing.T) {
+	groups := []GroupInput{{Label: "baseline", Paths: []string{filepath.Join("testdata", "baseline", "pr1.json")}}}
+	var warnBuf bytes.Buffer
+	rep, err := buildReport(groups, []ValueEntry{
+		{Sidecar: "nope.json", SpanID: "agent:i1:a1", Found: 4},
+		{Sidecar: "pr1.json", SpanID: "agent:i9:a9", Found: 3},
+	}, "", &warnBuf)
+	require.NoError(t, err)
+	assert.Equal(t, 0.0, rep.Groups[0].Headline.TotalFound)
+	assert.Contains(t, warnBuf.String(), "matches no loaded sidecar")
+	assert.Contains(t, warnBuf.String(), `unknown span "agent:i9:a9"`)
+}
