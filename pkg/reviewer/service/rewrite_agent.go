@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/rewrite"
 )
 
@@ -21,13 +22,17 @@ type RewriteInput struct {
 
 // RewriteResult is one rewrite run's output and cost.
 type RewriteResult struct {
-	Rewrites       []rewrite.Result
-	Model          string
-	AssistantTurns int
-	InputTokens    int64
-	OutputTokens   int64
-	CostUSD        float64
-	DurationMS     int64
+	Rewrites              []rewrite.Result
+	Model                 string
+	AssistantTurns        int
+	InputTokens           int64
+	CachedInputTokens     int64
+	OutputTokens          int64
+	ReasoningOutputTokens int64
+	CostUSD               float64
+	ToolCalls             int
+	Spans                 []payload.Span
+	DurationMS            int64
 }
 
 // rewriteTools is the narrowest allowlist the CLI takes; the run starts in an
@@ -73,21 +78,38 @@ func RunRewrite(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rewrit
 		return nil, fmt.Errorf("rewrite: spawn %s: %w", runtime.command, err)
 	}
 	stderrOutput := collectStderr(proc)
-	logFile, err := os.Create(filepath.Join(dir, "stream.jsonl"))
+	logPath := filepath.Join(dir, "stream.jsonl")
+	logFile, err := os.Create(logPath)
 	if err != nil {
 		_ = proc.Kill()
 		_ = proc.Wait()
 		return nil, fmt.Errorf("rewrite: create log: %w", err)
 	}
-	defer logFile.Close()
+	logOutcome := "failed"
+	defer func() {
+		if cfg.LogSink == nil {
+			return
+		}
+		if logOutcome != "completed" && errors.Is(ctx.Err(), context.Canceled) {
+			logOutcome = "cancelled"
+		}
+		cfg.LogSink(logPath, "rewrite", cfg.invocation(), logOutcome)
+	}()
+	defer func() {
+		_ = logFile.Sync()
+		_ = logFile.Close()
+	}()
 
 	parsed, parseErr := runtime.parseStream(proc, logFile, cfg.MaxTurns)
 	waitErr := proc.Wait()
 	redact := func(s string) string { return truncate(redactToken(s, cfg.AnthropicAPIKey), 600) }
 	spent := &RewriteResult{
 		Model: runtime.model, AssistantTurns: parsed.assistantTurns,
-		InputTokens: parsed.inputTokens, OutputTokens: parsed.outputTokens,
-		CostUSD: parsed.costUSD, DurationMS: time.Since(started).Milliseconds(),
+		InputTokens: parsed.inputTokens, CachedInputTokens: parsed.cachedInputTokens,
+		OutputTokens: parsed.outputTokens, ReasoningOutputTokens: parsed.reasoningOutputTokens,
+		CostUSD: parsed.costUSD, ToolCalls: parsed.toolCalls,
+		Spans:      append([]payload.Span(nil), parsed.spans...),
+		DurationMS: time.Since(started).Milliseconds(),
 	}
 	switch {
 	case runCtx.Err() == context.DeadlineExceeded:
@@ -102,5 +124,8 @@ func RunRewrite(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rewrit
 		return spent, errors.New("rewrite: no final result emitted")
 	}
 	spent.Rewrites, err = rewrite.ParseReply(parsed.finalOutput, in.Items)
+	if err == nil {
+		logOutcome = "completed"
+	}
 	return spent, err
 }

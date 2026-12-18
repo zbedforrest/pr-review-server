@@ -10,6 +10,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"pr-review-server/pkg/reviewer/runconfig"
 )
@@ -61,12 +62,19 @@ func resolveAgentRuntime(cfg AgentConfig) (agentRuntime, error) {
 		if model == "" {
 			model = DefaultAgentModel
 		}
+		parseFn := parseAgentStream
+		if cfg.RecordSpans {
+			secret := cfg.AnthropicAPIKey
+			parseFn = func(proc SpawnedProcess, logFile io.Writer, maxTurns int) (*agentParseResult, error) {
+				return parseAgentStreamWithRecorder(proc, logFile, maxTurns, newTurnRecorder(time.Now(), secret))
+			}
+		}
 		return agentRuntime{
 			backend:             backend,
 			command:             "claude",
 			model:               model,
 			effort:              effort,
-			parseStream:         parseAgentStream,
+			parseStream:         parseFn,
 			reportsServingModel: true,
 		}, nil
 
@@ -89,7 +97,11 @@ func resolveAgentRuntime(cfg AgentConfig) (agentRuntime, error) {
 			effort:            effort,
 			openRouterBaseURL: baseURL,
 			parseStream: func(proc SpawnedProcess, logFile io.Writer, maxTurns int) (*agentParseResult, error) {
-				return parseCodexStreamModel(proc, logFile, maxTurns, baseURL, model)
+				var rec *turnRecorder
+				if cfg.RecordSpans {
+					rec = newTurnRecorder(time.Now(), cfg.OpenRouterAPIKey)
+				}
+				return parseCodexStreamModelWithRecorder(proc, logFile, maxTurns, baseURL, model, rec)
 			},
 			reportsServingModel: false,
 		}, nil
@@ -174,7 +186,16 @@ func parseCodexStream(proc SpawnedProcess, logFile io.Writer, maxTurns int) (*ag
 }
 
 func parseCodexStreamModel(proc SpawnedProcess, logFile io.Writer, maxTurns int, baseURL, modelSlug string) (*agentParseResult, error) {
+	return parseCodexStreamModelWithRecorder(proc, logFile, maxTurns, baseURL, modelSlug, nil)
+}
+
+func parseCodexStreamModelWithRecorder(proc SpawnedProcess, logFile io.Writer, maxTurns int, baseURL, modelSlug string, rec *turnRecorder) (*agentParseResult, error) {
 	result := &agentParseResult{}
+	defer func() {
+		if rec != nil {
+			result.spans = rec.Finish(time.Now())
+		}
+	}()
 	turnCompleted := false
 	consecutiveExemptItems := 0
 	exemptItemCeiling := 2*maxTurns + 16
@@ -192,6 +213,9 @@ func parseCodexStreamModel(proc SpawnedProcess, logFile io.Writer, maxTurns int,
 		var ev map[string]any
 		if err := json.Unmarshal(line, &ev); err != nil {
 			continue
+		}
+		if rec != nil {
+			rec.ObserveCodex(ev, time.Now())
 		}
 
 		eventType, _ := ev["type"].(string)
@@ -306,12 +330,15 @@ func noteCodexUsage(r *agentParseResult, ev map[string]any, baseURL, modelSlug s
 		return v
 	}
 	input, cached, output := count("input_tokens"), count("cached_input_tokens"), count("output_tokens")
+	reasoning := count("reasoning_output_tokens")
 	r.inputTokens += int64(input)
+	r.cachedInputTokens += int64(cached)
 	r.outputTokens += int64(output)
+	r.reasoningOutputTokens += int64(reasoning)
 	if modelSlug != "" {
 		if price, ok := openRouterPrices.price(baseURL, modelSlug); ok {
 			r.costUSD += ((input-cached)*price[0] + cached*price[1] + output*price[2]) / 1e6
 		}
 	}
-	log.Printf("[AGENT] codex usage input=%d cached=%d output=%d reasoning=%d", int64(input), int64(cached), int64(output), int64(count("reasoning_output_tokens")))
+	log.Printf("[AGENT] codex usage input=%d cached=%d output=%d reasoning=%d", int64(input), int64(cached), int64(output), int64(reasoning))
 }

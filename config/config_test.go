@@ -617,3 +617,51 @@ func TestLoadEnsembleFinderAlertConfig(t *testing.T) {
 		t.Fatalf("out-of-range floor=%g, want default 0.5", got)
 	}
 }
+
+func TestLoadReviewSpansAndTranscripts(t *testing.T) {
+	spanCases := []struct {
+		env  string
+		want bool
+	}{
+		{"", false},
+		{"off", false},
+		{"OFF", false},
+		{"on", true},
+		{" ON ", true},
+		{"true", false},
+		{"invalid", false},
+	}
+	for _, tc := range spanCases {
+		t.Run("spans_"+tc.env, func(t *testing.T) {
+			t.Setenv("REVIEW_SPANS", tc.env)
+			if got := Load().ReviewSpans; got != tc.want {
+				t.Errorf("REVIEW_SPANS=%q: got %v want %v", tc.env, got, tc.want)
+			}
+		})
+	}
+
+	transcriptCases := []struct {
+		env  string
+		want string
+	}{
+		{"", "failed"},
+		{"failed", "failed"},
+		{"FAILED", "failed"},
+		{"all", "all"},
+		{" ALL ", "all"},
+		{"sample:10", "sample:10"},
+		{"sample:1", "sample:1"},
+		{"sample:0", "failed"},
+		{"sample:-3", "failed"},
+		{"sample:abc", "failed"},
+		{"bogus", "failed"},
+	}
+	for _, tc := range transcriptCases {
+		t.Run("transcripts_"+tc.env, func(t *testing.T) {
+			t.Setenv("REVIEW_TRANSCRIPTS", tc.env)
+			if got := Load().ReviewTranscripts; got != tc.want {
+				t.Errorf("REVIEW_TRANSCRIPTS=%q: got %q want %q", tc.env, got, tc.want)
+			}
+		})
+	}
+}

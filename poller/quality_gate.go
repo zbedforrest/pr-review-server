@@ -129,7 +129,7 @@ func (p *Poller) qualityGateReview(ctx context.Context, execution *reviewExecuti
 	if review.Scope != nil {
 		in.BaseSHA = review.Scope.MergeBase
 	}
-	cfg := p.verifyAgentConfig(ctx, base.CloneRootDir)
+	cfg := p.verifyAgentConfigForRun(ctx, base.CloneRootDir, job.RunID, execution.ExecutionAttempt)
 	cfg.Backend, cfg.Model = service.AgentBackendClaude, p.cfg.GraderModel
 	cfg.WallClock = time.Duration(p.cfg.GraderWallClockSec) * time.Second
 	cfg.MaxTurns = p.cfg.GraderMaxTurns
@@ -200,8 +200,16 @@ func (p *Poller) runGate(ctx context.Context, exec *reviewExecution, run func(co
 	// worth it while the review's deadline still allows.
 	if err != nil && ctx.Err() == nil {
 		rep.Retried = true
+		retryCfg := cfg
+		if p.transcriptSinkEnabled() {
+			runID, execAttempt := "", 0
+			if exec != nil {
+				runID, execAttempt = exec.Job.RunID, exec.ExecutionAttempt
+			}
+			retryCfg.LogSink = p.agentLogSink(runID, execAttempt, 2)
+		}
 		retryStart := time.Now().UTC()
-		res, err = run(ctx, cfg, p.agentSpawner, in)
+		res, err = run(ctx, retryCfg, p.agentSpawner, in)
 		retryEnd := time.Now().UTC()
 		if res != nil {
 			rep.CostUSD += res.CostUSD
@@ -338,9 +346,13 @@ func qualityGateAttemptEvent(cfg service.AgentConfig, attemptNumber int, res *se
 		event.PrimaryServedModel = res.Model
 		event.AssistantTurns = res.AssistantTurns
 		event.InputTokens = res.InputTokens
+		event.CachedInputTokens = res.CachedInputTokens
 		event.OutputTokens = res.OutputTokens
+		event.ReasoningOutputTokens = res.ReasoningOutputTokens
 		event.TotalTokens = res.InputTokens + res.OutputTokens
 		event.CostUSD = res.CostUSD
+		event.ToolCalls = res.ToolCalls
+		event.SubSpans = append([]payload.Span(nil), res.Spans...)
 		if res.DurationMS > 0 {
 			event.DurationMS = res.DurationMS
 		}

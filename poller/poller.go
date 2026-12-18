@@ -2447,6 +2447,7 @@ func buildReviewSidecar(owner, repo string, prNumber int, commitSHA string, rr *
 	pl.CarriedFindings = rr.Carried
 	pl.Scope = rr.Scope
 	pl.ReviewRun = rr.ReviewRun
+	pl.Spans = rr.Spans
 	body, err := json.Marshal(pl)
 	if err != nil {
 		return nil, fmt.Errorf("marshal findings sidecar for %s/%s#%d: %w", owner, repo, prNumber, err)
@@ -4290,6 +4291,9 @@ func (p *Poller) runReviewJob(job ReviewJob, queuedCtx context.Context, reviewSv
 	runInfo.LinkedTickets = reviewResult.LinkedTickets
 	runInfo.StageTimings = execution.stageTimings(artifactSaveStartedAt, completedAt)
 	reviewResult.ReviewRun = runInfo
+	if p.spansEnabled() {
+		reviewResult.Spans = execution.buildSpans(completedAt)
+	}
 
 	sidecarBody, sidecarErr := p.writeImmutableReviewSidecar(prCtx, pr.Owner, pr.Repo, pr.Number, pr.CommitSHA, reviewResult)
 	if sidecarErr != nil {

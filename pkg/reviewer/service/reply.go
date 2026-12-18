@@ -139,6 +139,12 @@ func RunAgentReply(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rep
 	defer cancel()
 	started := time.Now()
 
+	var finalizeLog func()
+	defer func() {
+		if finalizeLog != nil {
+			finalizeLog()
+		}
+	}()
 	// A reply answers a person on a live PR, so it reads the live base; the
 	// pin is for reviews of historical PRs.
 	cleanupClone, err := cloneForAgent(runCtx, cfg.CloneRootDir, cloneDir, in.Owner, in.Repo, in.DefaultBranch, in.PRNumber, in.HeadSHA, cfg.GitHubToken, nil)
@@ -172,21 +178,17 @@ func RunAgentReply(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rep
 		_ = proc.Wait()
 		return nil, fmt.Errorf("reply: create log: %w", err)
 	}
-	defer logFile.Close()
-	// Keep the stream log on failure unless a sink captures it, like the
-	// review agent does; a successful run leaves nothing on /tmp.
-	succeeded := false
 	defer func() {
-		if succeeded {
-			_ = os.Remove(logPath)
-			return
-		}
-		if cfg.FailureLogSink != nil {
-			_ = logFile.Sync()
-			cfg.FailureLogSink(logPath)
-			_ = os.Remove(logPath)
-		}
+		_ = logFile.Sync()
+		_ = logFile.Close()
 	}()
+	logOutcome := "failed"
+	finalizeLog = func() {
+		if logOutcome != "completed" && errors.Is(ctx.Err(), context.Canceled) {
+			logOutcome = "cancelled"
+		}
+		finishAgentLog(cfg, logPath, "reply", cfg.invocation(), logOutcome)
+	}
 
 	parsed, parseErr := runtime.parseStream(proc, logFile, cfg.MaxTurns)
 	waitErr := proc.Wait()
@@ -212,7 +214,7 @@ func RunAgentReply(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rep
 		return nil, fmt.Errorf("reply: no final result emitted (stream: %s)", redact(parsed.diagnostic()))
 	}
 
-	succeeded = true
+	logOutcome = "completed"
 	out := &ReplyResult{
 		Decision: ReplyDecisionAbstain, React: true, RequestedModel: runtime.model,
 		AssistantTurns: parsed.assistantTurns, DurationMS: time.Since(started).Milliseconds(),

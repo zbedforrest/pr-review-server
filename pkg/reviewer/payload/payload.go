@@ -69,6 +69,35 @@ type Payload struct {
 	// it left out because their content came from the base branch. Absent on
 	// sidecars written before it existed.
 	Scope *ReviewScope `json:"scope,omitempty"`
+
+	Spans []Span `json:"spans,omitempty"`
+}
+
+// Span records one stage, provider call, or agent turn/tool sub-span.
+type Span struct {
+	ID                    string    `json:"id"`
+	ParentID              string    `json:"parent_id,omitempty"`
+	Stage                 string    `json:"stage,omitempty"`
+	Invocation            int       `json:"invocation,omitempty"`
+	Attempt               int       `json:"attempt,omitempty"`
+	Kind                  string    `json:"kind,omitempty"`
+	ToolName              string    `json:"tool_name,omitempty"`
+	Command               string    `json:"command,omitempty"`
+	OutputBytes           int       `json:"output_bytes,omitempty"`
+	ExitCode              *int      `json:"exit_code,omitempty"`
+	Start                 time.Time `json:"start,omitzero"`
+	End                   time.Time `json:"end,omitzero"`
+	Status                string    `json:"status,omitempty"`
+	StopReason            string    `json:"stop_reason,omitempty"`
+	RequestModel          string    `json:"gen_ai.request.model,omitempty"`
+	ResponseModel         string    `json:"gen_ai.response.model,omitempty"`
+	InputTokens           int64     `json:"gen_ai.usage.input_tokens,omitempty"`
+	CacheReadInputTokens  int64     `json:"gen_ai.usage.cache_read.input_tokens,omitempty"`
+	OutputTokens          int64     `json:"gen_ai.usage.output_tokens,omitempty"`
+	ReasoningOutputTokens int64     `json:"gen_ai.usage.reasoning.output_tokens,omitempty"`
+	CostUSD               float64   `json:"cost_usd,omitempty"`
+	ToolCalls             int       `json:"tool_calls,omitempty"`
+	GenerationIDs         []string  `json:"generation_ids,omitempty"`
 }
 
 // ReviewScope describes what a review treated as the pull request's own change.

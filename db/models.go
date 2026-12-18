@@ -251,6 +251,7 @@ type ReviewStageAttemptModel struct {
 	StopReason           string          `gorm:"column:stop_reason;size:64"`
 	ErrorCode            string          `gorm:"column:error_code;size:64"`
 	ErrorSummary         string          `gorm:"column:error_summary;type:text"`
+	DetailJSON           string          `gorm:"column:detail_json;type:text"`
 	CreatedAt            time.Time       `gorm:"autoCreateTime"`
 	UpdatedAt            time.Time       `gorm:"autoUpdateTime"`
 	ReviewRun            ReviewRunModel  `gorm:"foreignKey:ReviewRunID;references:RunID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE"`

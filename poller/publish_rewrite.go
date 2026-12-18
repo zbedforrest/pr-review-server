@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"pr-review-server/pkg/publisher"
+	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/pkg/reviewer/types"
 	"pr-review-server/pkg/rewrite"
@@ -104,7 +105,7 @@ func (p *Poller) rewriteReview(ctx context.Context, execution *reviewExecution, 
 	if p.cfg.PublishRewriteBudgetUSD > 0 && rewriteSpent(day, 0) >= p.cfg.PublishRewriteBudgetUSD {
 		return skip("over_budget")
 	}
-	cfg := p.verifyAgentConfig(ctx, base.CloneRootDir)
+	cfg := p.verifyAgentConfigForRun(ctx, base.CloneRootDir, job.RunID, execution.ExecutionAttempt)
 	cfg.Backend, cfg.Model = service.AgentBackendClaude, p.cfg.PublishRewriteModel
 	cfg.WallClock = time.Duration(p.cfg.PublishRewriteWallClockSec) * time.Second
 	cfg.MaxTurns = 3
@@ -204,9 +205,13 @@ func rewriteAttemptEvent(cfg service.AgentConfig, res *service.RewriteResult, st
 		event.PrimaryServedModel = res.Model
 		event.AssistantTurns = res.AssistantTurns
 		event.InputTokens = res.InputTokens
+		event.CachedInputTokens = res.CachedInputTokens
 		event.OutputTokens = res.OutputTokens
+		event.ReasoningOutputTokens = res.ReasoningOutputTokens
 		event.TotalTokens = res.InputTokens + res.OutputTokens
 		event.CostUSD = res.CostUSD
+		event.ToolCalls = res.ToolCalls
+		event.SubSpans = append([]payload.Span(nil), res.Spans...)
 		if res.DurationMS > 0 {
 			event.DurationMS = res.DurationMS
 		}

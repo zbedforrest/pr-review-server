@@ -150,6 +150,30 @@ func (c *Client) UploadImmutableReviewArtifact(ctx context.Context, filename, co
 	return c.uploadReviewArtifact(ctx, filename, contentType, content, false)
 }
 
+// UploadImmutableStream streams a run-scoped artifact to GCS without buffering the full payload in memory.
+func (c *Client) UploadImmutableStream(ctx context.Context, filename, contentType string, writeFn func(io.Writer) error) error {
+	uploadCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	obj := c.bucket.Object(filename)
+	writer := obj.NewWriter(uploadCtx)
+	writer.ContentType = contentType
+	writer.CacheControl = "public, max-age=31536000, immutable"
+
+	if err := writeFn(writer); err != nil {
+		// Cancel before Close so GCS discards the incomplete upload.
+		cancel()
+		_ = writer.Close()
+		return fmt.Errorf("failed to stream review artifact to GCS: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return fmt.Errorf("failed to close GCS review artifact writer: %w", err)
+	}
+
+	log.Printf("[GCS] Uploaded review artifact: gs://%s/%s", c.bucketName, filename)
+	return nil
+}
+
 func (c *Client) uploadReviewArtifact(ctx context.Context, filename, contentType string, content []byte, archive bool) error {
 	if archive {
 		c.archiveExisting(ctx, filename)

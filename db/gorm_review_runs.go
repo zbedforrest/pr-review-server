@@ -850,7 +850,7 @@ var reviewStageAttemptMutableColumns = []string{
 	"effort", "status", "assistant_turns", "budget_units_used", "turn_budget_unit", "turn_budget_version",
 	"input_tokens", "output_tokens",
 	"total_tokens", "cost_usd", "started_at", "completed_at", "duration_ms", "stop_reason",
-	"error_code", "error_summary", "updated_at",
+	"error_code", "error_summary", "detail_json", "updated_at",
 }
 
 // ReviewProfileStats reads every run that reached a terminal state since the
@@ -983,7 +983,8 @@ func reviewStageAttemptToModel(attempt ReviewStageAttempt) ReviewStageAttemptMod
 		CostUSD:   attempt.CostUSD,
 		StartedAt: attempt.StartedAt, CompletedAt: attempt.CompletedAt, DurationMS: attempt.DurationMS,
 		StopReason: attempt.StopReason, ErrorCode: attempt.ErrorCode, ErrorSummary: attempt.ErrorSummary,
-		CreatedAt: attempt.CreatedAt, UpdatedAt: attempt.UpdatedAt,
+		DetailJSON: attempt.DetailJSON,
+		CreatedAt:  attempt.CreatedAt, UpdatedAt: attempt.UpdatedAt,
 	}
 }
 
@@ -1003,7 +1004,8 @@ func reviewStageAttemptFromModel(model ReviewStageAttemptModel) ReviewStageAttem
 		CostUSD:   model.CostUSD,
 		StartedAt: model.StartedAt, CompletedAt: model.CompletedAt, DurationMS: model.DurationMS,
 		StopReason: model.StopReason, ErrorCode: model.ErrorCode, ErrorSummary: model.ErrorSummary,
-		CreatedAt: model.CreatedAt, UpdatedAt: model.UpdatedAt,
+		DetailJSON: model.DetailJSON,
+		CreatedAt:  model.CreatedAt, UpdatedAt: model.UpdatedAt,
 	}
 }
 

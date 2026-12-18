@@ -406,12 +406,18 @@ func ensembleMergeAttemptEvent(model string, attemptNumber int, res ensemble.Mer
 		Stage: "ensemble_merge", InvocationNumber: 1, AttemptNumber: attemptNumber,
 		Provider: "openrouter", Backend: "openrouter_api",
 		RequestedModel: requested, ResolvedModel: requested,
-		PrimaryServedModel: res.Call.ServedModel,
-		InputTokens:        int64(res.Call.PromptTokens), OutputTokens: int64(res.Call.CompletionTokens),
-		TotalTokens: int64(res.Call.PromptTokens + res.Call.CompletionTokens),
-		CostUSD:     res.Call.CostUSD,
-		StartedAt:   &started, CompletedAt: &completed, DurationMS: durationMS,
+		PrimaryServedModel:    res.Call.ServedModel,
+		InputTokens:           int64(res.Call.PromptTokens),
+		CachedInputTokens:     int64(res.Call.CachedTokens),
+		OutputTokens:          int64(res.Call.CompletionTokens),
+		ReasoningOutputTokens: int64(res.Call.ReasoningTokens),
+		TotalTokens:           int64(res.Call.PromptTokens + res.Call.CompletionTokens),
+		CostUSD:               res.Call.CostUSD,
+		StartedAt:             &started, CompletedAt: &completed, DurationMS: durationMS,
 		Status: "completed", StopReason: "completed", MatcherVersion: "v1",
+	}
+	if res.Call.GenerationID != "" {
+		event.GenerationIDs = []string{res.Call.GenerationID}
 	}
 	if res.AuthorErr != "" {
 		event.Status = "failed"
