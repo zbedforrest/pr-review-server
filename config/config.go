@@ -196,6 +196,15 @@ type Config struct {
 	// MentionPublishDrafts lets a mention on a draft PR post its review;
 	// automatic and poller reviews of drafts stay dashboard-only.
 	MentionPublishDrafts bool
+	// MentionDailyCap bounds the mention-triggered reviews of one PR per UTC
+	// day (MENTION_DAILY_CAP, default 6, 0 for no bound).
+	MentionDailyCap int
+	// ReviewExtraTargets are owners or owner/repo entries (lowercased)
+	// reviewable on request besides the GITHUB_ORG_NAME organization.
+	ReviewExtraTargets []string
+	// UserReviewDailyCap bounds the reviews one non-admin user may request
+	// per UTC day (USER_REVIEW_DAILY_CAP, default 60, 0 for no bound).
+	UserReviewDailyCap int
 	// DisableSettleFooter drops the settle and opt-out footer from posted
 	// comments (PUBLISH_SETTLE_FOOTER=false).
 	DisableSettleFooter bool
@@ -315,6 +324,26 @@ func (c *Config) IsMultiUserMode() bool {
 // IsDevMode returns true if the application is running in development mode.
 // Dev mode: DEV_MODE=true OR no OAuth client ID configured.
 // In dev mode, the user is auto-logged-in based on GITHUB_USERNAME.
+// ReviewTargetAllowed reports whether a requested review may target the
+// repository: one owned by GITHUB_ORG_NAME or listed in REVIEW_EXTRA_TARGETS.
+// With neither set there is nothing to compare against and every target is
+// allowed, as org membership is not checked either.
+func (c *Config) ReviewTargetAllowed(owner, repo string) bool {
+	if c.GitHubOrgName == "" && len(c.ReviewExtraTargets) == 0 {
+		return true
+	}
+	if c.GitHubOrgName != "" && strings.EqualFold(owner, c.GitHubOrgName) {
+		return true
+	}
+	full := owner + "/" + repo
+	for _, entry := range c.ReviewExtraTargets {
+		if strings.EqualFold(entry, owner) || strings.EqualFold(entry, full) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Config) IsDevMode() bool {
 	// Explicit dev mode flag
 	if os.Getenv("DEV_MODE") == "true" {
@@ -545,6 +574,9 @@ func Load() *Config {
 		PublishJevDuplicateShadow:   strings.EqualFold(strings.TrimSpace(os.Getenv("PUBLISH_JEV_DUPLICATE_SHADOW")), "true"),
 		MentionHandle:               strings.TrimSpace(getEnvOrDefaultAllowEmpty("MENTION_HANDLE", "prism-pr-review-server")),
 		MentionPublishDrafts:        strings.EqualFold(strings.TrimSpace(os.Getenv("MENTION_PUBLISH_DRAFTS")), "true"),
+		MentionDailyCap:             getNonNegativeEnvIntOrDefault("MENTION_DAILY_CAP", 6),
+		ReviewExtraTargets:          getEnvListOrDefault("REVIEW_EXTRA_TARGETS", nil, normalizeLogin),
+		UserReviewDailyCap:          getNonNegativeEnvIntOrDefault("USER_REVIEW_DAILY_CAP", 60),
 		DisableSettleFooter:         strings.EqualFold(strings.TrimSpace(os.Getenv("PUBLISH_SETTLE_FOOTER")), "false"),
 		HealthJobToken:              os.Getenv("HEALTH_JOB_TOKEN"),
 		FeedbackDigest:              strings.EqualFold(strings.TrimSpace(os.Getenv("FEEDBACK_DIGEST")), "true"),
