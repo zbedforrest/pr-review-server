@@ -2277,6 +2277,10 @@ func (s *Server) handleReviewFromGCS(w http.ResponseWriter, r *http.Request) {
 	}
 	filename = cleaned
 	requestedFilename := filename
+	if !isServableReviewObject(filepath.ToSlash(filename)) {
+		http.Error(w, "Review not found", http.StatusNotFound)
+		return
+	}
 
 	// Serve the JSON sidecar with the correct content type; everything else is
 	// the rendered HTML review.
@@ -2293,8 +2297,7 @@ func (s *Server) handleReviewFromGCS(w http.ResponseWriter, r *http.Request) {
 		ctx := context.Background()
 		content, err = s.gcsClient.GetReviewContent(ctx, filename)
 		if err == nil {
-			// Successfully fetched from GCS
-			w.Header().Set("Content-Type", contentType)
+			setReviewObjectHeaders(w, contentType)
 			// Reviews used to be immutable per commit, but the manual trigger now
 			// force-overwrites the same filename. Make the browser revalidate so
 			// the new content shows up after a regen.
@@ -2353,7 +2356,7 @@ func (s *Server) handleReviewFromGCS(w http.ResponseWriter, r *http.Request) {
 	// Set headers. Match the GCS branch above: reviews used to be immutable
 	// per commit, but the manual trigger now force-overwrites the same
 	// filename, so browsers must revalidate to pick up the new content.
-	w.Header().Set("Content-Type", contentType)
+	setReviewObjectHeaders(w, contentType)
 	if strings.HasPrefix(requestedFilename, "runs/") {
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	} else {
