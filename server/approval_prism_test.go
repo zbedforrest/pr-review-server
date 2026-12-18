@@ -260,10 +260,11 @@ func TestApprovalPRismStripsLineageFromEvidenceAndPreload(t *testing.T) {
 		"merged":   2,
 		"runs": []any{
 			map[string]any{
-				"invocation": 1,
-				"status":     "valid",
+				"invocation":      1,
+				"status":          "valid",
+				"assistant_turns": 7,
 				"comments": []any{
-					map[string]any{"file": "file.go", "line": 12, "severity": "MEDIUM", "comment": "missing validation", "lineage_id": "agent:i1:a1.1"},
+					map[string]any{"file": "file.go", "line": 12, "severity": "MEDIUM", "comment": "missing validation", "lineage_id": "agent:i1:a1.1", "id": "file.go:12:abc"},
 				},
 			},
 		},

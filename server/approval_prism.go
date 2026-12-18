@@ -205,6 +205,7 @@ func stripApprovalEnsembleLineage(raw any) any {
 				continue
 			}
 			rc := copyJSONMap(rm)
+			delete(rc, "assistant_turns")
 			if comments, ok := rc["comments"].([]any); ok {
 				cleanComments := make([]any, len(comments))
 				for j, c := range comments {
@@ -215,6 +216,7 @@ func stripApprovalEnsembleLineage(raw any) any {
 					}
 					cc := copyJSONMap(cm)
 					delete(cc, "lineage_id")
+					delete(cc, "id")
 					cleanComments[j] = cc
 				}
 				rc["comments"] = cleanComments
