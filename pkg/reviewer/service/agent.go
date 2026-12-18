@@ -1708,7 +1708,7 @@ func authedGitCommand(ctx context.Context, cwd, token string, args ...string) (c
 	if strings.ContainsAny(token, "\r\n\x00") {
 		return nil, nil, errors.New("invalid GitHub token")
 	}
-	cmd, err = gitCommand(ctx, cwd, append([]string{"-c", "protocol.file.allow=never", "-c", gitCredentialHelper}, args...)...)
+	cmd, err = gitCommand(ctx, cwd, append([]string{"-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "core.askPass=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", gitCredentialHelper}, args...)...)
 	if err != nil {
 		return nil, nil, err
 	}
