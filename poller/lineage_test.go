@@ -421,6 +421,53 @@ func TestVerifyReportRecordsMissingLineageKeysWithoutMutatingMissing(t *testing.
 	assert.Nil(t, repOff.MissingLineage)
 }
 
+func TestVerifyBackgroundRecordsMissingAndInvalidLineageKeys(t *testing.T) {
+	reply := `{"decisions":[{"key":"F2","decision":"drop","cites":["P999"],"reason":"bad cite","refuting_quote":null,"revised":null}]}`
+	addSecond := func(f *verifyFixture) {
+		f.review.Comments = []types.LineComment{
+			{FilePath: "a.go", LineNumber: 3, Importance: "MEDIUM", CommentBody: "Handle drops the error"},
+			{FilePath: "a.go", LineNumber: 4, Importance: "MEDIUM", CommentBody: "Handle leaks descriptor"},
+			{FilePath: "SUMMARY", Summary: &types.SummaryBlock{Verdict: "approve"}},
+		}
+	}
+
+	fOn := newVerifyFixture(t, verifyModeShadow, "alice", reply)
+	addSecond(fOn)
+	fOn.p.cfg.ReviewSpans = true
+	fOn.review.Comments[0].LineageID = "ensemble_merge:i1:a1.1"
+	fOn.review.Comments[1].LineageID = "ensemble_merge:i1:a1.2"
+	repOn := fOn.run()
+	require.Equal(t, "pending", repOn.Status)
+	artOn := waitForArtifact(t, fOn.storage)
+	require.Equal(t, "incomplete", artOn.Report.Status)
+	assert.Equal(t, []string{"F1"}, artOn.Report.Missing)
+	assert.Equal(t, []string{"F2"}, artOn.Report.Invalid)
+	assert.Equal(t, []string{"ensemble_merge:i1:a1.1"}, artOn.Report.MissingLineage)
+	assert.Equal(t, []string{"ensemble_merge:i1:a1.2"}, artOn.Report.InvalidLineage)
+
+	fNoIDs := newVerifyFixture(t, verifyModeShadow, "alice", reply)
+	addSecond(fNoIDs)
+	fNoIDs.p.cfg.ReviewSpans = true
+	repNoIDs := fNoIDs.run()
+	require.Equal(t, "pending", repNoIDs.Status)
+	artNoIDs := waitForArtifact(t, fNoIDs.storage)
+	require.Equal(t, "incomplete", artNoIDs.Report.Status)
+	assert.Equal(t, []string{"F1"}, artNoIDs.Report.Missing)
+	assert.Equal(t, []string{"F2"}, artNoIDs.Report.Invalid)
+	assert.Nil(t, artNoIDs.Report.MissingLineage)
+	assert.Nil(t, artNoIDs.Report.InvalidLineage)
+
+	fOff := newVerifyFixture(t, verifyModeShadow, "alice", reply)
+	addSecond(fOff)
+	fOff.p.cfg.ReviewSpans = false
+	repOff := fOff.run()
+	require.Equal(t, "pending", repOff.Status)
+	artOff := waitForArtifact(t, fOff.storage)
+	require.Equal(t, "incomplete", artOff.Report.Status)
+	assert.Nil(t, artOff.Report.MissingLineage)
+	assert.Nil(t, artOff.Report.InvalidLineage)
+}
+
 func TestPriorFindingsFromLedgerExcludesLineage(t *testing.T) {
 	plain := []db.PublishedFinding{{
 		Kind:        db.PublishedKindFinding,

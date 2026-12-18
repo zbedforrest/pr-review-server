@@ -440,6 +440,9 @@ func (p *Poller) recordVerification(job ReviewJob, t verifyTarget, in verify.Inp
 	ctx, cancel := context.WithTimeout(context.Background(), wall)
 	defer cancel()
 	verified := p.runVerify(ctx, t, in, &rep)
+	if p.spansEnabled() {
+		populateVerifyLineageKeys(&rep, in.Findings)
+	}
 	if rep.Status == "ok" {
 		rep.Status = "recorded"
 	}

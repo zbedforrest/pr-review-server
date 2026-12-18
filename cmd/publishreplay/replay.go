@@ -806,6 +806,9 @@ func replayPR(ctx context.Context, d *prDump, bots map[string]bool, s *store, le
 		rec.external = externalThreadsBefore(d, bots, rd.At)
 		ghPR := github.PullRequest{Owner: d.Owner, Repo: d.Repo, Number: d.Number, CommitSHA: rd.SHA, Author: d.Author.Login}
 		round := poller.BuildPublishRoundWith(ghPR, pl, comments, patchesFromHunks(pl), previous, "", policy)
+		if pl.ReviewRun != nil && hasLineage(round.Findings) {
+			round.RunID = pl.ReviewRun.RunID
+		}
 		round.PRBody = d.Body
 		round.Changes = changeLookup(d, s, rd.SHA, logf)
 		at := rd.At
@@ -1510,3 +1513,12 @@ func writeCSV(w io.Writer, rows []PRResult) error {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+func hasLineage(findings []payload.Finding) bool {
+	for _, f := range findings {
+		if f.LineageID != "" {
+			return true
+		}
+	}
+	return false
+}

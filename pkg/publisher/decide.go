@@ -240,8 +240,15 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 		outcomes = map[string]LineageDecision{}
 	}
 	originalIDs := p.aliasToLedger(&r, rows)
+	var lineageOriginalIDs map[string]string
+	if trackLineage {
+		lineageOriginalIDs = make(map[string]string, len(originalIDs))
+		for k, v := range originalIDs {
+			lineageOriginalIDs[k] = v
+		}
+	}
 	origOf := func(id string) string {
-		if from := originalIDs[id]; from != "" {
+		if from := lineageOriginalIDs[id]; from != "" {
 			return from
 		}
 		return id
@@ -264,10 +271,10 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 		}
 		kept := make(map[string]bool, len(after))
 		for _, f := range after {
-			kept[f.ID] = true
+			kept[origOf(f.ID)] = true
 		}
 		for _, f := range before {
-			if !kept[f.ID] {
+			if !kept[origOf(f.ID)] {
 				recordOutcome(f, action, reasonFn(f), 0)
 			}
 		}
@@ -297,7 +304,7 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 	settledRows, crossPRSettled := p.withoutSettledElsewhere(&r, rows, now)
 	recordRemoved(beforeCrossPR, r.Findings, types.LineageActionDropped, func(payload.Finding) string { return "cross_pr_settled" })
 	beforeTerminal := r.Findings
-	r.Findings = p.withoutTerminal(r, rows, originalIDs)
+	r.Findings = p.withoutTerminal(r, rows, originalIDs, lineageOriginalIDs)
 	recordRemoved(beforeTerminal, r.Findings, types.LineageActionDropped, func(f payload.Finding) string {
 		if row := rows[f.ID]; row != nil && row.State != "" {
 			return "terminal_" + row.State
@@ -970,10 +977,22 @@ func aliasByPriorID(r *Round, rows map[string]*db.PublishedFinding, original map
 // names the change. Once that root exists, a later wording that aliases back
 // to the terminal row is handed to the fresh row instead, so the point keeps
 // one live thread and never a third root.
-func (p *Publisher) withoutTerminal(r Round, rows map[string]*db.PublishedFinding, originalIDs map[string]string) []payload.Finding {
+func (p *Publisher) withoutTerminal(r Round, rows map[string]*db.PublishedFinding, originalIDs, lineageOriginalIDs map[string]string) []payload.Finding {
 	carried := make(map[string]bool, len(r.Findings))
 	for _, f := range r.Findings {
 		carried[f.ID] = true
+	}
+	carryLineageID := func(fromID, toID string) {
+		if lineageOriginalIDs == nil || fromID == toID {
+			return
+		}
+		orig := fromID
+		if from := lineageOriginalIDs[fromID]; from != "" {
+			orig = from
+		}
+		if toID != orig {
+			lineageOriginalIDs[toID] = orig
+		}
 	}
 	kept := make([]payload.Finding, 0, len(r.Findings))
 	for _, f := range r.Findings {
@@ -993,6 +1012,7 @@ func (p *Publisher) withoutTerminal(r Round, rows map[string]*db.PublishedFindin
 		if len(others) > 0 && !settledCritical {
 			if successor := liveSuccessor(others); successor != nil && !carried[successor.Fingerprint] {
 				carried[successor.Fingerprint] = true
+				carryLineageID(f.ID, successor.Fingerprint)
 				f.ID = successor.Fingerprint
 				kept = append(kept, f)
 			}
@@ -1012,6 +1032,7 @@ func (p *Publisher) withoutTerminal(r Round, rows map[string]*db.PublishedFindin
 			// the text that names the change.
 			fresh = payload.Fingerprint(f.File, f.Line, f.Comment)
 		}
+		carryLineageID(f.ID, fresh)
 		f.ID = fresh
 		if row.Subjects != "" && f.FindingContract != nil {
 			// The fresh root is keyed to the settled row so rowsOnPoint finds
