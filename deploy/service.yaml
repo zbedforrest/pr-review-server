@@ -103,6 +103,12 @@ spec:
               name: prism-health-job-token
         - name: ADMIN_LOGINS
           value: ${PRISM_ADMIN_LOGINS}
+        - name: REVIEW_EXTRA_TARGETS
+          value: ${PRISM_REVIEW_EXTRA_TARGETS}
+        - name: USER_REVIEW_DAILY_CAP
+          value: '60'
+        - name: MENTION_DAILY_CAP
+          value: '6'
         - name: GITHUB_WEBHOOK_SECRET
           valueFrom:
             secretKeyRef:

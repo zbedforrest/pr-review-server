@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -115,5 +116,66 @@ func TestRerollStartsAFreshRevisionWithAllTraffic(t *testing.T) {
 	}
 	if imageOf(got) != "img:1" {
 		t.Fatal("image changed")
+	}
+}
+
+const optionalTmpl = tmpl + `        - name: EXTRA
+          value: ${PRISM_REVIEW_EXTRA_TARGETS}
+`
+
+func TestRenderOptionalPlaceholderWithAValue(t *testing.T) {
+	svc, err := Render([]byte(optionalTmpl), map[string]string{"PRISM_IMAGE": "i", "PRISM_ORG": "o", "PRISM_REVIEW_EXTRA_TARGETS": "acme/example"}, Traffic{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := envMap(svc)["EXTRA"]; got != "acme/example" {
+		t.Fatalf("EXTRA = %q", got)
+	}
+}
+
+func TestRenderDropsAnUnsetOrEmptyOptionalPlaceholder(t *testing.T) {
+	for _, vals := range []map[string]string{
+		{"PRISM_IMAGE": "i", "PRISM_ORG": "o"},
+		{"PRISM_IMAGE": "i", "PRISM_ORG": "o", "PRISM_REVIEW_EXTRA_TARGETS": ""},
+	} {
+		svc, err := Render([]byte(optionalTmpl), vals, Traffic{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := envMap(svc)
+		if _, ok := env["EXTRA"]; ok {
+			t.Fatalf("EXTRA rendered: %v", env)
+		}
+		if env["ORG"] != "o" || env["PLAIN"] != "on" {
+			t.Fatalf("other env changed: %v", env)
+		}
+	}
+}
+
+func TestRenderTheServiceTemplateWithAndWithoutExtraTargets(t *testing.T) {
+	raw, err := os.ReadFile("../../deploy/service.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vals := map[string]string{}
+	for _, name := range placeholder.FindAllStringSubmatch(string(raw), -1) {
+		vals[name[1]] = "x"
+	}
+	svc, err := Render(raw, vals, Traffic{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := envMap(svc)
+	if env["REVIEW_EXTRA_TARGETS"] != "x" || env["USER_REVIEW_DAILY_CAP"] != "60" || env["MENTION_DAILY_CAP"] != "6" {
+		t.Fatalf("env = %v", env)
+	}
+
+	delete(vals, "PRISM_REVIEW_EXTRA_TARGETS")
+	svc, err = Render(raw, vals, Traffic{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := envMap(svc)["REVIEW_EXTRA_TARGETS"]; ok {
+		t.Fatal("REVIEW_EXTRA_TARGETS rendered without a value")
 	}
 }
