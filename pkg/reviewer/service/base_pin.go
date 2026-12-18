@@ -160,9 +160,7 @@ func ensurePinnedCache(ctx context.Context, cache pinnedCache, owner, repo, defa
 	}
 
 	fetch := func(depth string) error {
-		args := authHeaderArgs(token)
-		args = append(args, "fetch", "--quiet", depth, "origin", headSpec, anchorSpec)
-		out, err := runGit(ctx, cache.dir, args...)
+		out, err := runGitWithToken(ctx, cache.dir, token, "fetch", "--quiet", depth, "origin", headSpec, anchorSpec)
 		if err != nil && depth == "--unshallow" && strings.Contains(out, "does not make sense") {
 			return nil
 		}
