@@ -1,0 +1,1586 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__SPANFLAME_TITLE__</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f7f8fa;
+  --surface: #ffffff;
+  --surface-alt: #f0f2f6;
+  --border: #d8dee6;
+  --border-subtle: #e7ebf0;
+  --text: #161b22;
+  --text-muted: #57606a;
+  --accent: #0969da;
+  --accent-bg: #ddf4ff;
+  --good: #1a7f37;
+  --good-bg: rgba(26, 127, 55, 0.14);
+  --bad: #cf222e;
+  --bad-bg: rgba(207, 34, 46, 0.14);
+  --shadow: 0 4px 16px rgba(15, 23, 42, 0.12);
+  --bar-border: rgba(255, 255, 255, 0.65);
+  --bar-text: #0f172a;
+  --bar-text-light: #ffffff;
+  --axis-line: rgba(15, 23, 42, 0.08);
+  --row-hover: rgba(9, 105, 218, 0.07);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0d1117;
+    --surface: #161b22;
+    --surface-alt: #1f2630;
+    --border: #30363d;
+    --border-subtle: #21262d;
+    --text: #e6edf3;
+    --text-muted: #8b949e;
+    --accent: #58a6ff;
+    --accent-bg: rgba(88, 166, 255, 0.16);
+    --good: #3fb950;
+    --good-bg: rgba(63, 185, 80, 0.18);
+    --bad: #f85149;
+    --bad-bg: rgba(248, 81, 73, 0.18);
+    --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    --bar-border: rgba(13, 17, 23, 0.72);
+    --bar-text: #0b1016;
+    --bar-text-light: #f8fafc;
+    --axis-line: rgba(240, 246, 252, 0.08);
+    --row-hover: rgba(88, 166, 255, 0.11);
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface-alt: #1f2630;
+  --border: #30363d;
+  --border-subtle: #21262d;
+  --text: #e6edf3;
+  --text-muted: #8b949e;
+  --accent: #58a6ff;
+  --accent-bg: rgba(88, 166, 255, 0.16);
+  --good: #3fb950;
+  --good-bg: rgba(63, 185, 80, 0.18);
+  --bad: #f85149;
+  --bad-bg: rgba(248, 81, 73, 0.18);
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --bar-border: rgba(13, 17, 23, 0.72);
+  --bar-text: #0b1016;
+  --bar-text-light: #f8fafc;
+  --axis-line: rgba(240, 246, 252, 0.08);
+  --row-hover: rgba(88, 166, 255, 0.11);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+  background: var(--bg);
+}
+
+.app {
+  max-width: 1600px;
+  margin: 0 auto;
+  padding: 16px 20px 48px;
+}
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.title-block h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.title-sub {
+  color: var(--text-muted);
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+}
+
+.control-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.control-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--surface-alt);
+}
+
+.segmented button {
+  appearance: none;
+  border: 0;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.segmented button:last-child {
+  border-right: 0;
+}
+
+.segmented button:hover {
+  background: var(--row-hover);
+}
+
+.segmented button.active {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.btn:hover {
+  background: var(--surface-alt);
+}
+
+.checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 14px;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.swatch {
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  display: inline-block;
+}
+
+.gradient-bar {
+  width: 72px;
+  height: 10px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  display: inline-block;
+}
+
+.groups-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+
+.groups-grid.two-col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 1080px) {
+  .groups-grid.two-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px;
+  min-width: 0;
+}
+
+.panel-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.panel-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.panel-title h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.select-input, .search-input {
+  background: var(--surface-alt);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 12px;
+  max-width: 100%;
+}
+
+.headlines {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.stat-card {
+  background: var(--surface-alt);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 7px 9px;
+}
+
+.stat-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.stat-value {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 650;
+  margin-top: 2px;
+}
+
+.stat-sub {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.delta-good {
+  color: var(--good);
+}
+
+.delta-bad {
+  color: var(--bad);
+}
+
+.delta-flat {
+  color: var(--text-muted);
+}
+
+.breadcrumb-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.crumb {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.crumb:hover {
+  border-color: var(--accent);
+}
+
+.chart-wrap {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  overflow-x: auto;
+  padding: 8px 8px 10px;
+}
+
+.axis {
+  position: relative;
+  height: 18px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.axis-tick {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.axis-tick.first {
+  transform: none;
+}
+
+.axis-tick.last {
+  transform: translateX(-100%);
+}
+
+.flame-canvas {
+  position: relative;
+  width: 100%;
+  min-width: 320px;
+}
+
+.grid-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--axis-line);
+  pointer-events: none;
+}
+
+.span-bar {
+  position: absolute;
+  height: 24px;
+  border-radius: 3px;
+  border: 1px solid var(--bar-border);
+  padding: 0 5px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  user-select: none;
+  transition: filter 0.08s ease;
+}
+
+.span-bar:hover, .span-bar.highlighted {
+  filter: brightness(1.08);
+  outline: 2px solid var(--accent);
+  z-index: 4;
+}
+
+.span-bar-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chart-note {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.table-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 14px 0 8px;
+}
+
+.table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+th, td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: right;
+  white-space: nowrap;
+}
+
+th:first-child, td:first-child {
+  text-align: left;
+}
+
+th {
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+
+th:hover {
+  color: var(--text);
+}
+
+tbody tr {
+  cursor: pointer;
+}
+
+tbody tr:hover {
+  background: var(--row-hover);
+}
+
+tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+tfoot td {
+  font-weight: 650;
+  background: var(--surface-alt);
+  border-top: 1px solid var(--border);
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.span-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+}
+
+.span-cell-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kind-pill {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.diff-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 16px;
+}
+
+.diff-row {
+  display: grid;
+  grid-template-columns: 150px 1fr 120px;
+  align-items: center;
+  gap: 10px;
+}
+
+.diff-stage-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-track {
+  position: relative;
+  height: 20px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.diff-center {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--border);
+}
+
+.diff-bar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 2px;
+}
+
+.diff-bar.pos {
+  left: 50%;
+  background: var(--bad);
+}
+
+.diff-bar.neg {
+  background: var(--good);
+}
+
+.tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  display: none;
+  max-width: 420px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  box-shadow: var(--shadow);
+  font-size: 12px;
+}
+
+.tt-head {
+  font-weight: 650;
+  margin-bottom: 4px;
+  word-break: break-word;
+}
+
+.tt-meta {
+  color: var(--text-muted);
+  font-size: 11px;
+  margin-bottom: 6px;
+}
+
+.tt-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.tt-key {
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+}
+
+.tt-cmd {
+  margin-top: 6px;
+  padding: 5px 7px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+
+.empty-state {
+  padding: 20px;
+  text-align: center;
+  color: var(--text-muted);
+}
+</style>
+</head>
+<body>
+<div class="app" id="app"></div>
+<div class="tooltip" id="tooltip"></div>
+<script id="spanflame-data" type="application/json">__SPANFLAME_DATA__</script>
+<script>
+(function () {
+  "use strict";
+
+  const DATA = JSON.parse(document.getElementById("spanflame-data").textContent);
+
+  const METRICS = [
+    { id: "seconds", label: "Wall-clock (s)", unit: "s" },
+    { id: "dollars", label: "Dollars ($)", unit: "$" },
+    { id: "input_tokens", label: "Input tokens", unit: "tok" },
+    { id: "output_tokens", label: "Output tokens", unit: "tok" },
+    { id: "reasoning_tokens", label: "Reasoning tokens", unit: "tok" }
+  ];
+
+  const STAGE_COLORS = {
+    review_run: "#64748b",
+    first_pass: "#3b82f6",
+    classification: "#06b6d4",
+    classification_summary: "#0891b2",
+    summary: "#14b8a6",
+    agent: "#f59e0b",
+    ensemble_merge: "#8b5cf6",
+    verify: "#10b981",
+    verify_agent: "#059669",
+    quality_gate: "#ec4899",
+    rewrite: "#6366f1",
+    turn: "#fb923c",
+    tool: "#38bdf8",
+    subagent_turn: "#a78bfa",
+    subagent_tool: "#c084fc"
+  };
+
+  const state = {
+    metric: "seconds",
+    colorMode: DATA.has_values ? "yield" : "stage",
+    viewMode: DATA.groups.length === 2 ? "side_by_side" : "single",
+    sharedScale: true,
+    theme: "auto",
+    selectedReview: DATA.groups.map(function () { return "aggregate"; }),
+    zoomNodeId: DATA.groups.map(function () { return ""; }),
+    tableSort: DATA.groups.map(function () { return { col: "tree", dir: 1 }; }),
+    tableFilter: DATA.groups.map(function () { return ""; })
+  };
+
+  const appEl = document.getElementById("app");
+  const tooltipEl = document.getElementById("tooltip");
+
+  function fmtSec(v) {
+    if (v === null || v === undefined || Number.isNaN(v)) return "n/a";
+    if (Math.abs(v) < 0.01 && v !== 0) return (v * 1000).toFixed(1) + "ms";
+    return v.toFixed(2) + "s";
+  }
+
+  function fmtUSD(v) {
+    if (v === null || v === undefined || Number.isNaN(v)) return "n/a";
+    const abs = Math.abs(v);
+    const sign = v < 0 ? "-" : "";
+    if (abs === 0) return "$0.00";
+    if (abs < 0.01) return sign + "$" + abs.toFixed(4);
+    if (abs < 1) return sign + "$" + abs.toFixed(3);
+    return sign + "$" + abs.toFixed(2);
+  }
+
+  function fmtTok(v) {
+    if (v === null || v === undefined || Number.isNaN(v)) return "n/a";
+    const abs = Math.abs(v);
+    const sign = v < 0 ? "-" : "";
+    if (abs >= 1e6) return sign + (abs / 1e6).toFixed(2) + "M";
+    if (abs >= 1e4) return sign + (abs / 1e3).toFixed(1) + "k";
+    if (Math.abs(v - Math.round(v)) < 0.01) return Math.round(v).toLocaleString();
+    return v.toFixed(1);
+  }
+
+  function fmtNum(v) {
+    if (v === null || v === undefined || Number.isNaN(v)) return "n/a";
+    if (Math.abs(v - Math.round(v)) < 0.005) return String(Math.round(v));
+    return v.toFixed(2);
+  }
+
+  function fmtSigned(v, fn) {
+    if (v === null || v === undefined || Number.isNaN(v)) return "n/a";
+    if (Math.abs(v) < 1e-9) return fn(0);
+    return (v > 0 ? "+" : "") + fn(v);
+  }
+
+  function fmtMetricValue(metric, v) {
+    if (metric === "seconds") return fmtSec(v);
+    if (metric === "dollars") return fmtUSD(v);
+    return fmtTok(v);
+  }
+
+  function nodeMetric(node, metric) {
+    switch (metric) {
+      case "seconds": return node.duration_sec || 0;
+      case "dollars": return node.dollars || 0;
+      case "input_tokens": return node.input_tokens || 0;
+      case "output_tokens": return node.output_tokens || 0;
+      case "reasoning_tokens": return node.reasoning_tokens || 0;
+      default: return 0;
+    }
+  }
+
+  function treeTotal(tree, metric) {
+    if (!tree) return 0;
+    switch (metric) {
+      case "seconds": return tree.span_end_sec || tree.total_seconds || 0;
+      case "dollars": return tree.total_dollars || 0;
+      case "input_tokens": return tree.total_input_tokens || 0;
+      case "output_tokens": return tree.total_output_tokens || 0;
+      case "reasoning_tokens": return tree.total_reasoning_tokens || 0;
+      default: return 0;
+    }
+  }
+
+  function activeTreeAndHeadline(gi) {
+    const g = DATA.groups[gi];
+    const sel = state.selectedReview[gi];
+    if (sel === "aggregate") {
+      return { tree: g.aggregate, headline: g.headline, isAggregate: true, label: g.label };
+    }
+    const rv = g.reviews.find(function (r) { return r.id === sel; });
+    if (rv) {
+      return { tree: rv.tree, headline: rv.headline, isAggregate: false, label: rv.name };
+    }
+    return { tree: g.aggregate, headline: g.headline, isAggregate: true, label: g.label };
+  }
+
+  function hashColor(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const hue = (h >>> 0) % 360;
+    return "hsl(" + hue + ", 58%, 54%)";
+  }
+
+  function stageKindColor(node) {
+    if (node.kind && STAGE_COLORS[node.kind]) {
+      return STAGE_COLORS[node.kind];
+    }
+    if (node.stage && STAGE_COLORS[node.stage]) {
+      return STAGE_COLORS[node.stage];
+    }
+    return hashColor(node.stage || node.kind || node.label || "span");
+  }
+
+  function lerpColor(rgb1, rgb2, t) {
+    const c = Math.max(0, Math.min(1, t));
+    const r = Math.round(rgb1[0] + (rgb2[0] - rgb1[0]) * c);
+    const g = Math.round(rgb1[1] + (rgb2[1] - rgb1[1]) * c);
+    const b = Math.round(rgb1[2] + (rgb2[2] - rgb1[2]) * c);
+    return "rgb(" + r + "," + g + "," + b + ")";
+  }
+
+  function nodeYieldScore(node, metric) {
+    if (metric === "seconds") {
+      if (node.found_per_second !== undefined && node.found_per_second !== null) return node.found_per_second;
+      if (node.found_per_dollar !== undefined && node.found_per_dollar !== null) return node.found_per_dollar;
+      return null;
+    }
+    if (node.found_per_dollar !== undefined && node.found_per_dollar !== null) return node.found_per_dollar;
+    if (node.found_per_second !== undefined && node.found_per_second !== null) return node.found_per_second;
+    return null;
+  }
+
+  function nodeColor(node, maxYield) {
+    if (state.colorMode === "yield" && DATA.has_values) {
+      if (node.is_downstream && node.share_lost !== undefined && node.share_lost !== null && node.lost > 0) {
+        return lerpColor([245, 158, 11], [220, 38, 38], node.share_lost);
+      }
+      const y = nodeYieldScore(node, state.metric);
+      if (y !== null && y > 0) {
+        const ratio = maxYield > 0 ? Math.min(1, y / maxYield) : 1;
+        return lerpColor([234, 179, 8], [22, 163, 74], Math.sqrt(ratio));
+      }
+      return "#94a3b8";
+    }
+    return stageKindColor(node);
+  }
+
+  function textContrastColor(bg) {
+    const m = bg.match(/^rgb\((\d+),(\d+),(\d+)\)$/);
+    let r = 100, g = 120, b = 140;
+    if (m) {
+      r = Number(m[1]); g = Number(m[2]); b = Number(m[3]);
+    } else if (bg.startsWith("#") && bg.length === 7) {
+      r = parseInt(bg.slice(1, 3), 16);
+      g = parseInt(bg.slice(3, 5), 16);
+      b = parseInt(bg.slice(5, 7), 16);
+    } else {
+      return "#ffffff";
+    }
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    return lum > 0.62 ? "#0f172a" : "#ffffff";
+  }
+
+  function buildTreeIndex(tree) {
+    const byId = new Map();
+    const children = new Map();
+    let root = null;
+    for (const n of tree.nodes) {
+      byId.set(n.id, n);
+      if (!n.parent_id) root = n;
+      if (!children.has(n.id)) children.set(n.id, []);
+    }
+    for (const n of tree.nodes) {
+      if (n.parent_id && byId.has(n.parent_id)) {
+        children.get(n.parent_id).push(n);
+      }
+    }
+    return { byId: byId, children: children, root: root || tree.nodes[0] };
+  }
+
+  function subtreeNodes(index, rootId) {
+    const out = [];
+    const seen = new Set();
+    function walk(id) {
+      if (seen.has(id)) return;
+      seen.add(id);
+      const n = index.byId.get(id);
+      if (!n) return;
+      out.push(n);
+      for (const c of (index.children.get(id) || [])) {
+        walk(c.id);
+      }
+    }
+    walk(rootId);
+    return out;
+  }
+
+  function ancestorsOf(index, nodeId) {
+    const chain = [];
+    const seen = new Set();
+    let cur = index.byId.get(nodeId);
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      chain.unshift(cur);
+      cur = cur.parent_id ? index.byId.get(cur.parent_id) : null;
+    }
+    return chain;
+  }
+
+  function layoutBoxes(tree, zoomId, metric, sharedMax) {
+    const index = buildTreeIndex(tree);
+    const zoomNode = (zoomId && index.byId.has(zoomId)) ? index.byId.get(zoomId) : index.root;
+    if (!zoomNode) return { boxes: [], rows: 1, axisMax: 1, zoomNode: null, hiddenZero: 0 };
+
+    const sub = subtreeNodes(index, zoomNode.id);
+    if (metric === "seconds") {
+      const startBase = zoomNode.id === index.root.id ? 0 : zoomNode.start_sec;
+      let maxSubEnd = zoomNode.end_sec || 0;
+      for (const n of sub) {
+        if ((n.end_sec || 0) > maxSubEnd) maxSubEnd = n.end_sec;
+      }
+      let spanWidth = zoomNode.id === index.root.id
+        ? Math.max(tree.span_end_sec || 0, zoomNode.duration_sec || 0, maxSubEnd)
+        : Math.max(zoomNode.duration_sec || 0, maxSubEnd - startBase);
+      if (zoomNode.id === index.root.id && sharedMax && sharedMax > spanWidth) {
+        spanWidth = sharedMax;
+      }
+      if (spanWidth <= 0) spanWidth = 1;
+      const minRow = zoomNode.seconds_row;
+      let maxRelRow = 0;
+      const boxes = [];
+      for (const n of sub) {
+        const relRow = n.seconds_row - minRow;
+        if (relRow > maxRelRow) maxRelRow = relRow;
+        const leftPct = ((n.start_sec - startBase) / spanWidth) * 100;
+        const widthPct = (n.duration_sec / spanWidth) * 100;
+        boxes.push({
+          node: n,
+          row: relRow,
+          leftPct: Math.max(0, leftPct),
+          widthPct: Math.max(0, Math.min(100 - Math.max(0, leftPct), widthPct))
+        });
+      }
+      return { boxes: boxes, rows: maxRelRow + 1, axisMax: spanWidth, zoomNode: zoomNode, hiddenZero: 0 };
+    }
+
+    // Non-seconds metrics place siblings side by side inside their parent's width.
+    const rootVal = nodeMetric(zoomNode, metric);
+    let axisMax = rootVal;
+    if (zoomNode.id === index.root.id && sharedMax && sharedMax > axisMax) {
+      axisMax = sharedMax;
+    }
+    if (axisMax <= 0) {
+      return { boxes: [], rows: 1, axisMax: 0, zoomNode: zoomNode, hiddenZero: sub.length };
+    }
+
+    const boxes = [];
+    let maxRow = 0;
+    let hiddenZero = 0;
+    function place(node, depthOffset, leftPct, availPct) {
+      const val = nodeMetric(node, metric);
+      if (val <= 0) {
+        hiddenZero++;
+        return;
+      }
+      if (depthOffset > maxRow) maxRow = depthOffset;
+      boxes.push({
+        node: node,
+        row: depthOffset,
+        leftPct: leftPct,
+        widthPct: availPct
+      });
+      const kids = index.children.get(node.id) || [];
+      let cursor = leftPct;
+      for (const c of kids) {
+        const cv = nodeMetric(c, metric);
+        if (cv <= 0) {
+          hiddenZero++;
+          continue;
+        }
+        const cw = (cv / val) * availPct;
+        place(c, depthOffset + 1, cursor, cw);
+        cursor += cw;
+      }
+    }
+    place(zoomNode, 0, 0, (rootVal / axisMax) * 100);
+    return { boxes: boxes, rows: maxRow + 1, axisMax: axisMax, zoomNode: zoomNode, hiddenZero: hiddenZero };
+  }
+
+  function esc(str) {
+    return String(str === null || str === undefined ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function showTooltip(node, ev) {
+    const rows = [];
+    rows.push(["Wall-clock", fmtSec(node.duration_sec) + " (" + fmtSec(node.start_sec) + " .. " + fmtSec(node.end_sec) + ")"]);
+    rows.push(["Dollars", fmtUSD(node.dollars) + (Math.abs(node.self_dollars - node.dollars) > 1e-6 ? " (self " + fmtUSD(node.self_dollars) + ")" : "")]);
+    rows.push(["Input tokens", fmtTok(node.input_tokens) + (node.cache_read_tokens > 0 ? " (cached " + fmtTok(node.cache_read_tokens) + ")" : "")]);
+    rows.push(["Output tokens", fmtTok(node.output_tokens)]);
+    rows.push(["Reasoning tok", fmtTok(node.reasoning_tokens)]);
+    if (node.tool_name) rows.push(["Tool", node.tool_name]);
+    if (node.tool_calls > 0) rows.push(["Tool calls", fmtNum(node.tool_calls)]);
+    if (node.output_bytes > 0) rows.push(["Output bytes", node.output_bytes.toLocaleString()]);
+    if (node.exit_code !== undefined && node.exit_code !== null) rows.push(["Exit code", String(node.exit_code)]);
+    if (node.model) rows.push(["Model", node.model]);
+    if (node.lane > 0) rows.push(["Parallel lane", String(node.lane + 1)]);
+    if (node.group_size > 1) rows.push(["Coverage", node.count + " / " + node.group_size + " reviews"]);
+    if (DATA.has_values) {
+      rows.push(["Found / Posted", fmtNum(node.found || 0) + " / " + fmtNum(node.posted || 0)]);
+      if ((node.lost || 0) > 0) {
+        const pct = (node.share_lost !== undefined && node.share_lost !== null) ? " (" + (node.share_lost * 100).toFixed(1) + "% share)" : "";
+        rows.push(["Lost", fmtNum(node.lost) + pct]);
+      }
+      if (node.found_per_dollar !== undefined && node.found_per_dollar !== null) {
+        rows.push(["Yield ($)", fmtNum(node.found_per_dollar) + " found/$"]);
+      }
+      if (node.found_per_second !== undefined && node.found_per_second !== null) {
+        rows.push(["Yield (s)", fmtNum(node.found_per_second) + " found/s"]);
+      }
+    }
+
+    const metaParts = [];
+    if (node.stage) metaParts.push("stage: " + node.stage);
+    if (node.kind) metaParts.push("kind: " + node.kind);
+    if (node.invocation) metaParts.push("inv #" + node.invocation);
+    if (node.attempt > 1) metaParts.push("attempt " + node.attempt);
+    if (node.status) metaParts.push(node.status);
+
+    let html = '<div class="tt-head">' + esc(node.label || node.id) + "</div>";
+    if (metaParts.length > 0) {
+      html += '<div class="tt-meta">' + esc(metaParts.join(" | ")) + "</div>";
+    }
+    html += '<div class="tt-grid">';
+    for (const r of rows) {
+      html += '<div class="tt-key">' + esc(r[0]) + '</div><div>' + esc(r[1]) + "</div>";
+    }
+    html += "</div>";
+    if (node.command) {
+      html += '<div class="tt-cmd">' + esc(node.command) + "</div>";
+    }
+    tooltipEl.innerHTML = html;
+    tooltipEl.style.display = "block";
+    positionTooltip(ev);
+  }
+
+  function positionTooltip(ev) {
+    const pad = 14;
+    const rect = tooltipEl.getBoundingClientRect();
+    let x = ev.clientX + pad;
+    let y = ev.clientY + pad;
+    if (x + rect.width > window.innerWidth - 8) {
+      x = Math.max(8, ev.clientX - rect.width - pad);
+    }
+    if (y + rect.height > window.innerHeight - 8) {
+      y = Math.max(8, ev.clientY - rect.height - pad);
+    }
+    tooltipEl.style.left = x + "px";
+    tooltipEl.style.top = y + "px";
+  }
+
+  function hideTooltip() {
+    tooltipEl.style.display = "none";
+  }
+
+  function renderLegend() {
+    if (state.colorMode === "yield" && DATA.has_values) {
+      const unit = state.metric === "seconds" ? "found/s" : "found/$";
+      return (
+        '<div class="legend">' +
+        '<span class="legend-item"><span class="gradient-bar" style="background:linear-gradient(90deg,rgb(234,179,8),rgb(22,163,74))"></span>Yield (' + unit + ", low to high)</span>" +
+        '<span class="legend-item"><span class="gradient-bar" style="background:linear-gradient(90deg,rgb(245,158,11),rgb(220,38,38))"></span>Downstream share lost (low to high)</span>' +
+        '<span class="legend-item"><span class="swatch" style="background:#94a3b8"></span>No attributed values</span>' +
+        "</div>"
+      );
+    }
+    const items = [
+      ["review_run", "review"],
+      ["first_pass", "first_pass"],
+      ["agent", "agent"],
+      ["ensemble_merge", "merge"],
+      ["verify", "verify"],
+      ["quality_gate", "quality_gate"],
+      ["rewrite", "rewrite"],
+      ["turn", "turn"],
+      ["tool", "tool"],
+      ["subagent_turn", "subagent"]
+    ];
+    return (
+      '<div class="legend">' +
+      items.map(function (it) {
+        return '<span class="legend-item"><span class="swatch" style="background:' + STAGE_COLORS[it[0]] + '"></span>' + esc(it[1]) + "</span>";
+      }).join("") +
+      "</div>"
+    );
+  }
+
+  function renderHeadlineCards(hl, isAggregate, baseHl) {
+    function deltaSub(curr, base, fmt, invertGood) {
+      if (!baseHl) return "";
+      const d = curr - base;
+      if (Math.abs(d) < 1e-9) return '<div class="stat-sub delta-flat">0 vs ' + esc(DATA.groups[0].label) + "</div>";
+      const cls = (invertGood ? d > 0 : d < 0) ? "delta-good" : "delta-bad";
+      return '<div class="stat-sub ' + cls + '">' + esc(fmtSigned(d, fmt)) + "</div>";
+    }
+    const secLabel = isAggregate ? "Mean seconds" : "Seconds";
+    const dolLabel = isAggregate ? "Mean dollars" : "Dollars";
+    const tokLabel = isAggregate ? "Mean tokens (in/out/reas)" : "Tokens (in/out/reas)";
+    const foundLabel = isAggregate ? "Mean found" : "Found";
+    const postedLabel = isAggregate ? "Mean posted" : "Posted";
+    const cards = [
+      { label: secLabel, value: fmtSec(hl.mean_seconds), sub: deltaSub(hl.mean_seconds, baseHl ? baseHl.mean_seconds : 0, fmtSec, false) },
+      { label: dolLabel, value: fmtUSD(hl.mean_dollars), sub: deltaSub(hl.mean_dollars, baseHl ? baseHl.mean_dollars : 0, fmtUSD, false) },
+      { label: tokLabel, value: fmtTok(hl.mean_input_tokens), sub: '<div class="stat-sub">out ' + esc(fmtTok(hl.mean_output_tokens)) + " / reas " + esc(fmtTok(hl.mean_reasoning_tokens)) + "</div>" }
+    ];
+    if (DATA.has_values) {
+      const foundTotalSub = isAggregate && hl.reviews > 1 ? '<div class="stat-sub">total ' + esc(fmtNum(hl.total_found || 0)) + "</div>" : "";
+      const postedTotalSub = isAggregate && hl.reviews > 1 ? '<div class="stat-sub">total ' + esc(fmtNum(hl.total_posted || 0)) + "</div>" : "";
+      cards.push({ label: foundLabel, value: fmtNum(hl.mean_found || 0), sub: deltaSub(hl.mean_found || 0, baseHl ? (baseHl.mean_found || 0) : 0, fmtNum, true) + foundTotalSub });
+      cards.push({ label: postedLabel, value: fmtNum(hl.mean_posted || 0), sub: deltaSub(hl.mean_posted || 0, baseHl ? (baseHl.mean_posted || 0) : 0, fmtNum, true) + postedTotalSub });
+      cards.push({ label: "$ / posted", value: hl.dollars_per_posted !== undefined && hl.dollars_per_posted !== null ? fmtUSD(hl.dollars_per_posted) : "n/a", sub: "" });
+      cards.push({ label: "s / posted", value: hl.seconds_per_posted !== undefined && hl.seconds_per_posted !== null ? fmtSec(hl.seconds_per_posted) : "n/a", sub: "" });
+    }
+    return '<div class="headlines">' + cards.map(function (c) {
+      return '<div class="stat-card"><div class="stat-label">' + esc(c.label) + '</div><div class="stat-value">' + esc(c.value) + "</div>" + c.sub + "</div>";
+    }).join("") + "</div>";
+  }
+
+  function renderGroupPanel(gi, sharedMax) {
+    const g = DATA.groups[gi];
+    const active = activeTreeAndHeadline(gi);
+    const tree = active.tree;
+    const index = buildTreeIndex(tree);
+    const zoomId = state.zoomNodeId[gi];
+    const layout = layoutBoxes(tree, zoomId, state.metric, sharedMax);
+
+    let maxYield = 0;
+    for (const n of tree.nodes) {
+      const y = nodeYieldScore(n, state.metric);
+      if (y !== null && y > maxYield) maxYield = y;
+    }
+
+    const baseHl = (gi === 1 && DATA.groups.length === 2 && state.selectedReview[0] === "aggregate" && state.selectedReview[1] === "aggregate")
+      ? DATA.groups[0].headline
+      : null;
+
+    let optionsHtml = '<option value="aggregate"' + (state.selectedReview[gi] === "aggregate" ? " selected" : "") + ">Aggregate (mean of " + g.sidecar_count + ")</option>";
+    for (const rv of g.reviews) {
+      optionsHtml += '<option value="' + esc(rv.id) + '"' + (state.selectedReview[gi] === rv.id ? " selected" : "") + ">" + esc(rv.name) + "</option>";
+    }
+
+    const crumbs = layout.zoomNode ? ancestorsOf(index, layout.zoomNode.id) : [];
+    let crumbsHtml = "";
+    if (crumbs.length > 1) {
+      crumbsHtml += '<button class="crumb" data-zoom-group="' + gi + '" data-zoom-id="">Reset zoom</button>';
+      for (let i = 0; i < crumbs.length; i++) {
+        crumbsHtml += '<button class="crumb" data-zoom-group="' + gi + '" data-zoom-id="' + esc(crumbs[i].id) + '">' + esc(crumbs[i].label) + "</button>";
+        if (i < crumbs.length - 1) crumbsHtml += "<span>&gt;</span>";
+      }
+    } else {
+      crumbsHtml = "<span>Click any bar or table row to zoom. Hover for details.</span>";
+    }
+
+    const rowHeight = 27;
+    const canvasHeight = Math.max(1, layout.rows) * rowHeight + 4;
+    let axisHtml = "";
+    let gridHtml = "";
+    const ticks = [0, 0.25, 0.5, 0.75, 1];
+    for (let ti = 0; ti < ticks.length; ti++) {
+      const f = ticks[ti];
+      const cls = ti === 0 ? " first" : (ti === ticks.length - 1 ? " last" : "");
+      axisHtml += '<span class="axis-tick' + cls + '" style="left:' + (f * 100) + '%">' + esc(fmtMetricValue(state.metric, layout.axisMax * f)) + "</span>";
+      if (ti > 0 && ti < ticks.length - 1) {
+        gridHtml += '<div class="grid-line" style="left:' + (f * 100) + '%"></div>';
+      }
+    }
+
+    let barsHtml = "";
+    if (layout.boxes.length === 0) {
+      barsHtml = '<div class="empty-state">No non-zero spans for ' + esc(state.metric) + " in this selection.</div>";
+    } else {
+      for (const b of layout.boxes) {
+        const bg = nodeColor(b.node, maxYield);
+        const fg = textContrastColor(bg);
+        const top = b.row * rowHeight + 2;
+        const valText = fmtMetricValue(state.metric, nodeMetric(b.node, state.metric));
+        const barLabel = b.node.label + " (" + valText + ")";
+        const minWidthStyle = b.widthPct < 0.25 ? "min-width:2px;" : "";
+        barsHtml += '<div class="span-bar" data-group="' + gi + '" data-node-id="' + esc(b.node.id) + '" style="left:' + b.leftPct.toFixed(4) + "%;width:" + b.widthPct.toFixed(4) + "%;" + minWidthStyle + "top:" + top + "px;background:" + bg + ";color:" + fg + '"><span class="span-bar-text">' + esc(barLabel) + "</span></div>";
+      }
+    }
+
+    let chartNote = "";
+    if (state.metric === "seconds") {
+      chartNote = "Parallel spans with overlapping time are drawn as stacked lanes.";
+    } else if (layout.hiddenZero > 0) {
+      chartNote = "Parallel spans are drawn side by side. " + layout.hiddenZero + " span(s) with 0 " + state.metric + " are omitted from bars and remain in the table below.";
+    } else {
+      chartNote = "Parallel spans are drawn side by side proportionally to " + state.metric + ".";
+    }
+
+    const tableRows = buildTableRows(gi, tree, index, layout.zoomNode ? layout.zoomNode.id : (index.root ? index.root.id : ""));
+    const sortState = state.tableSort[gi];
+    const sortArrow = function (col) {
+      if (sortState.col !== col) return "";
+      return sortState.dir > 0 ? " ▲" : " ▼";
+    };
+
+    return (
+      '<section class="panel" data-panel-group="' + gi + '">' +
+      '<div class="panel-header">' +
+      '<div class="panel-title"><h2>' + esc(g.label) + '</h2><span class="badge">' + g.sidecar_count + " review" + (g.sidecar_count === 1 ? "" : "s") + "</span></div>" +
+      '<select class="select-input" data-review-select="' + gi + '" aria-label="Select review for ' + esc(g.label) + '">' + optionsHtml + "</select>" +
+      "</div>" +
+      renderHeadlineCards(active.headline, active.isAggregate, baseHl) +
+      '<div class="breadcrumb-bar">' + crumbsHtml + "</div>" +
+      '<div class="chart-wrap">' +
+      '<div class="axis">' + axisHtml + "</div>" +
+      '<div class="flame-canvas" style="height:' + canvasHeight + 'px">' + gridHtml + barsHtml + "</div>" +
+      "</div>" +
+      '<div class="chart-note">' + esc(chartNote) + "</div>" +
+      '<div class="table-toolbar">' +
+      '<span class="control-label">Spans (' + tableRows.length + (active.isAggregate ? ", per-review mean" : "") + ")</span>" +
+      '<input class="search-input" type="search" placeholder="Filter stage, tool, command..." value="' + esc(state.tableFilter[gi]) + '" data-table-filter="' + gi + '">' +
+      "</div>" +
+      '<div class="table-wrap"><table><thead><tr>' +
+      '<th data-sort-group="' + gi + '" data-sort-col="tree">Span' + sortArrow("tree") + "</th>" +
+      '<th data-sort-group="' + gi + '" data-sort-col="seconds">Seconds' + sortArrow("seconds") + "</th>" +
+      '<th data-sort-group="' + gi + '" data-sort-col="dollars">Dollars' + sortArrow("dollars") + "</th>" +
+      '<th data-sort-group="' + gi + '" data-sort-col="input_tokens">Input tok' + sortArrow("input_tokens") + "</th>" +
+      '<th data-sort-group="' + gi + '" data-sort-col="output_tokens">Output tok' + sortArrow("output_tokens") + "</th>" +
+      '<th data-sort-group="' + gi + '" data-sort-col="reasoning_tokens">Reas tok' + sortArrow("reasoning_tokens") + "</th>" +
+      (DATA.has_values
+        ? '<th data-sort-group="' + gi + '" data-sort-col="found">Found' + sortArrow("found") + "</th>" +
+          '<th data-sort-group="' + gi + '" data-sort-col="posted">Posted' + sortArrow("posted") + "</th>" +
+          '<th data-sort-group="' + gi + '" data-sort-col="lost">Lost' + sortArrow("lost") + "</th>"
+        : "") +
+      "</tr></thead><tbody>" +
+      tableRows.map(function (n) {
+        const indent = Math.max(0, n.depth - (layout.zoomNode ? layout.zoomNode.depth : 0)) * 12;
+        const badgeText = n.kind || (n.depth === 0 ? (active.isAggregate ? "run (mean)" : "run") : "stage");
+        return (
+          '<tr data-row-group="' + gi + '" data-row-node-id="' + esc(n.id) + '">' +
+          '<td><span class="span-cell" style="padding-left:' + indent + 'px"><span class="span-cell-name">' + esc(n.label) + '</span><span class="kind-pill">' + esc(badgeText) + "</span></span></td>" +
+          '<td class="mono">' + esc(fmtSec(n.duration_sec)) + "</td>" +
+          '<td class="mono">' + esc(fmtUSD(n.dollars)) + "</td>" +
+          '<td class="mono">' + esc(fmtTok(n.input_tokens)) + "</td>" +
+          '<td class="mono">' + esc(fmtTok(n.output_tokens)) + "</td>" +
+          '<td class="mono">' + esc(fmtTok(n.reasoning_tokens)) + "</td>" +
+          (DATA.has_values
+            ? '<td class="mono">' + esc(fmtNum(n.found || 0)) + "</td>" +
+              '<td class="mono">' + esc(fmtNum(n.posted || 0)) + "</td>" +
+              '<td class="mono">' + esc(fmtNum(n.lost || 0)) + "</td>"
+            : "") +
+          "</tr>"
+        );
+      }).join("") +
+      "</tbody></table></div>" +
+      "</section>"
+    );
+  }
+
+  function buildTableRows(gi, tree, index, zoomId) {
+    let rows = subtreeNodes(index, zoomId);
+    const q = (state.tableFilter[gi] || "").trim().toLowerCase();
+    if (q) {
+      rows = rows.filter(function (n) {
+        return (n.label || "").toLowerCase().includes(q) ||
+          (n.stage || "").toLowerCase().includes(q) ||
+          (n.kind || "").toLowerCase().includes(q) ||
+          (n.tool_name || "").toLowerCase().includes(q) ||
+          (n.command || "").toLowerCase().includes(q);
+      });
+    }
+    const sortState = state.tableSort[gi];
+    if (sortState.col !== "tree") {
+      rows = rows.slice().sort(function (a, b) {
+        let av = 0, bv = 0;
+        switch (sortState.col) {
+          case "seconds": av = a.duration_sec; bv = b.duration_sec; break;
+          case "dollars": av = a.dollars; bv = b.dollars; break;
+          case "input_tokens": av = a.input_tokens; bv = b.input_tokens; break;
+          case "output_tokens": av = a.output_tokens; bv = b.output_tokens; break;
+          case "reasoning_tokens": av = a.reasoning_tokens; bv = b.reasoning_tokens; break;
+          case "found": av = a.found || 0; bv = b.found || 0; break;
+          case "posted": av = a.posted || 0; bv = b.posted || 0; break;
+          case "lost": av = a.lost || 0; bv = b.lost || 0; break;
+        }
+        return (av - bv) * sortState.dir;
+      });
+    }
+    return rows;
+  }
+
+  function diffMetricDelta(st, metric) {
+    switch (metric) {
+      case "seconds": return st.delta_seconds;
+      case "dollars": return st.delta_dollars;
+      case "input_tokens": return st.delta_input_tokens;
+      case "output_tokens": return st.delta_output_tokens;
+      case "reasoning_tokens": return st.delta_reasoning_tokens;
+      default: return 0;
+    }
+  }
+
+  function renderDiffView() {
+    const diff = DATA.diff;
+    if (!diff) return "";
+    let maxAbs = 0;
+    for (const st of diff.stages) {
+      const a = Math.abs(diffMetricDelta(st, state.metric));
+      if (a > maxAbs) maxAbs = a;
+    }
+    if (maxAbs <= 0) maxAbs = 1;
+
+    const barsHtml = diff.stages.map(function (st) {
+      const d = diffMetricDelta(st, state.metric);
+      const pct = Math.min(50, (Math.abs(d) / maxAbs) * 50);
+      const cls = d > 1e-9 ? "delta-bad" : (d < -1e-9 ? "delta-good" : "delta-flat");
+      const bar = d >= 0
+        ? '<div class="diff-bar pos" style="width:' + pct.toFixed(2) + '%"></div>'
+        : '<div class="diff-bar neg" style="left:' + (50 - pct).toFixed(2) + "%;width:" + pct.toFixed(2) + '%"></div>';
+      return (
+        '<div class="diff-row">' +
+        '<div class="diff-stage-name">' + esc(st.stage) + "</div>" +
+        '<div class="diff-track"><div class="diff-center"></div>' + bar + "</div>" +
+        '<div class="mono ' + cls + '" style="text-align:right">' + esc(fmtSigned(d, function (v) { return fmtMetricValue(state.metric, v); })) + "</div>" +
+        "</div>"
+      );
+    }).join("");
+
+    const fmtDeltaCell = function (d, fmt, invertGood) {
+      const cls = Math.abs(d) < 1e-9 ? "delta-flat" : ((invertGood ? d > 0 : d < 0) ? "delta-good" : "delta-bad");
+      return '<td class="mono ' + cls + '">' + esc(fmtSigned(d, fmt)) + "</td>";
+    };
+
+    const rowHtml = function (st) {
+      const pctSec = (st.pct_seconds !== undefined && st.pct_seconds !== null) ? fmtSigned(st.pct_seconds, function (v) { return v.toFixed(1) + "%"; }) : "n/a";
+      const pctDol = (st.pct_dollars !== undefined && st.pct_dollars !== null) ? fmtSigned(st.pct_dollars, function (v) { return v.toFixed(1) + "%"; }) : "n/a";
+      return (
+        "<tr>" +
+        "<td><strong>" + esc(st.stage) + "</strong></td>" +
+        '<td class="mono">' + esc(fmtSec(st.base_seconds)) + "</td>" +
+        '<td class="mono">' + esc(fmtSec(st.compare_seconds)) + "</td>" +
+        fmtDeltaCell(st.delta_seconds, fmtSec, false) +
+        '<td class="mono">' + esc(pctSec) + "</td>" +
+        '<td class="mono">' + esc(fmtUSD(st.base_dollars)) + "</td>" +
+        '<td class="mono">' + esc(fmtUSD(st.compare_dollars)) + "</td>" +
+        fmtDeltaCell(st.delta_dollars, fmtUSD, false) +
+        '<td class="mono">' + esc(pctDol) + "</td>" +
+        fmtDeltaCell(st.delta_input_tokens, fmtTok, false) +
+        fmtDeltaCell(st.delta_output_tokens, fmtTok, false) +
+        fmtDeltaCell(st.delta_reasoning_tokens, fmtTok, false) +
+        (DATA.has_values
+          ? fmtDeltaCell(st.delta_found || 0, fmtNum, true) +
+            fmtDeltaCell(st.delta_posted || 0, fmtNum, true) +
+            fmtDeltaCell(st.delta_lost || 0, fmtNum, false)
+          : "") +
+        "</tr>"
+      );
+    };
+
+    return (
+      '<section class="panel">' +
+      '<div class="panel-header">' +
+      '<div class="panel-title"><h2>Differential: ' + esc(diff.compare_label) + " minus " + esc(diff.base_label) + '</h2><span class="badge">per-review mean delta</span></div>' +
+      "</div>" +
+      '<div class="chart-note">Green bars indicate a decrease in ' + esc(diff.compare_label) + " relative to " + esc(diff.base_label) + "; red bars indicate an increase.</div>" +
+      '<div class="diff-bars">' + barsHtml + "</div>" +
+      '<div class="table-wrap"><table><thead><tr>' +
+      "<th>Stage</th>" +
+      "<th>" + esc(diff.base_label) + " (s)</th>" +
+      "<th>" + esc(diff.compare_label) + " (s)</th>" +
+      "<th>Delta (s)</th>" +
+      "<th>% (s)</th>" +
+      "<th>" + esc(diff.base_label) + " ($)</th>" +
+      "<th>" + esc(diff.compare_label) + " ($)</th>" +
+      "<th>Delta ($)</th>" +
+      "<th>% ($)</th>" +
+      "<th>Delta In tok</th>" +
+      "<th>Delta Out tok</th>" +
+      "<th>Delta Reas tok</th>" +
+      (DATA.has_values ? "<th>Delta Found</th><th>Delta Posted</th><th>Delta Lost</th>" : "") +
+      "</tr></thead><tbody>" +
+      diff.stages.map(rowHtml).join("") +
+      "</tbody><tfoot>" + rowHtml(diff.total) + "</tfoot></table></div>" +
+      "</section>"
+    );
+  }
+
+  function applyTheme() {
+    if (state.theme === "auto") {
+      document.documentElement.removeAttribute("data-theme");
+    } else {
+      document.documentElement.setAttribute("data-theme", state.theme);
+    }
+  }
+
+  function render() {
+    applyTheme();
+    const isTwo = DATA.groups.length === 2;
+    let sharedMax = null;
+    if (isTwo && state.sharedScale && state.viewMode === "side_by_side") {
+      const t0 = treeTotal(activeTreeAndHeadline(0).tree, state.metric);
+      const t1 = treeTotal(activeTreeAndHeadline(1).tree, state.metric);
+      sharedMax = Math.max(t0, t1);
+    }
+
+    const metricButtons = METRICS.map(function (m) {
+      return '<button data-metric="' + m.id + '" class="' + (state.metric === m.id ? "active" : "") + '">' + esc(m.label) + "</button>";
+    }).join("");
+
+    const modeControl = isTwo
+      ? '<div class="control-group"><span class="control-label">Compare</span><div class="segmented">' +
+        '<button data-view-mode="side_by_side" class="' + (state.viewMode === "side_by_side" ? "active" : "") + '">Side by side</button>' +
+        '<button data-view-mode="diff" class="' + (state.viewMode === "diff" ? "active" : "") + '">Differential</button>' +
+        "</div></div>"
+      : "";
+
+    const sharedScaleControl = (isTwo && state.viewMode === "side_by_side")
+      ? '<label class="checkbox-label"><input type="checkbox" id="shared-scale"' + (state.sharedScale ? " checked" : "") + ">Shared scale</label>"
+      : "";
+
+    const colorControl = DATA.has_values
+      ? '<div class="control-group"><span class="control-label">Color</span><div class="segmented">' +
+        '<button data-color-mode="yield" class="' + (state.colorMode === "yield" ? "active" : "") + '">Yield</button>' +
+        '<button data-color-mode="stage" class="' + (state.colorMode === "stage" ? "active" : "") + '">Stage kind</button>' +
+        "</div></div>"
+      : "";
+
+    const themeLabel = state.theme === "auto" ? "Theme: Auto" : (state.theme === "dark" ? "Theme: Dark" : "Theme: Light");
+
+    let mainHtml = "";
+    if (isTwo && state.viewMode === "diff") {
+      mainHtml = renderDiffView();
+    } else {
+      const gridClass = isTwo ? "groups-grid two-col" : "groups-grid";
+      mainHtml = '<div class="' + gridClass + '">' +
+        DATA.groups.map(function (_, gi) { return renderGroupPanel(gi, sharedMax); }).join("") +
+        "</div>";
+    }
+
+    appEl.innerHTML =
+      '<header class="topbar">' +
+      '<div class="title-block"><h1>' + esc(DATA.title) + '</h1><div class="title-sub">review &gt; stage &gt; turn &gt; tool</div></div>' +
+      '<button class="btn" id="theme-toggle">' + esc(themeLabel) + "</button>" +
+      "</header>" +
+      '<div class="controls">' +
+      '<div class="control-group"><span class="control-label">Width</span><div class="segmented">' + metricButtons + "</div></div>" +
+      modeControl +
+      colorControl +
+      sharedScaleControl +
+      "</div>" +
+      (state.viewMode === "diff" ? "" : renderLegend()) +
+      mainHtml;
+
+    bindEvents();
+  }
+
+  function bindEvents() {
+    const themeBtn = document.getElementById("theme-toggle");
+    if (themeBtn) {
+      themeBtn.addEventListener("click", function () {
+        state.theme = state.theme === "auto" ? "dark" : (state.theme === "dark" ? "light" : "auto");
+        render();
+      });
+    }
+
+    const sharedBox = document.getElementById("shared-scale");
+    if (sharedBox) {
+      sharedBox.addEventListener("change", function (ev) {
+        state.sharedScale = ev.target.checked;
+        render();
+      });
+    }
+
+    appEl.querySelectorAll("[data-metric]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        state.metric = btn.getAttribute("data-metric");
+        render();
+      });
+    });
+
+    appEl.querySelectorAll("[data-view-mode]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        state.viewMode = btn.getAttribute("data-view-mode");
+        render();
+      });
+    });
+
+    appEl.querySelectorAll("[data-color-mode]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        state.colorMode = btn.getAttribute("data-color-mode");
+        render();
+      });
+    });
+
+    appEl.querySelectorAll("[data-review-select]").forEach(function (sel) {
+      sel.addEventListener("change", function () {
+        const gi = Number(sel.getAttribute("data-review-select"));
+        state.selectedReview[gi] = sel.value;
+        state.zoomNodeId[gi] = "";
+        render();
+      });
+    });
+
+    appEl.querySelectorAll("[data-zoom-group]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        const gi = Number(btn.getAttribute("data-zoom-group"));
+        state.zoomNodeId[gi] = btn.getAttribute("data-zoom-id") || "";
+        render();
+      });
+    });
+
+    appEl.querySelectorAll("[data-sort-group]").forEach(function (th) {
+      th.addEventListener("click", function () {
+        const gi = Number(th.getAttribute("data-sort-group"));
+        const col = th.getAttribute("data-sort-col");
+        if (state.tableSort[gi].col === col) {
+          state.tableSort[gi].dir = -state.tableSort[gi].dir;
+        } else {
+          state.tableSort[gi] = { col: col, dir: col === "tree" ? 1 : -1 };
+        }
+        render();
+      });
+    });
+
+    appEl.querySelectorAll("[data-table-filter]").forEach(function (inp) {
+      inp.addEventListener("input", function () {
+        const gi = Number(inp.getAttribute("data-table-filter"));
+        const pos = inp.selectionStart;
+        state.tableFilter[gi] = inp.value;
+        render();
+        const next = appEl.querySelector('[data-table-filter="' + gi + '"]');
+        if (next) {
+          next.focus();
+          if (pos !== null) next.setSelectionRange(pos, pos);
+        }
+      });
+    });
+
+    const nodeMaps = DATA.groups.map(function (_, gi) {
+      const idx = buildTreeIndex(activeTreeAndHeadline(gi).tree);
+      return idx.byId;
+    });
+
+    appEl.querySelectorAll(".span-bar").forEach(function (bar) {
+      const gi = Number(bar.getAttribute("data-group"));
+      const nid = bar.getAttribute("data-node-id");
+      const node = nodeMaps[gi].get(nid);
+      if (!node) return;
+      bar.addEventListener("mouseenter", function (ev) { showTooltip(node, ev); });
+      bar.addEventListener("mousemove", function (ev) { positionTooltip(ev); });
+      bar.addEventListener("mouseleave", hideTooltip);
+      bar.addEventListener("click", function () {
+        hideTooltip();
+        state.zoomNodeId[gi] = nid;
+        render();
+      });
+    });
+
+    appEl.querySelectorAll("[data-row-node-id]").forEach(function (tr) {
+      const gi = Number(tr.getAttribute("data-row-group"));
+      const nid = tr.getAttribute("data-row-node-id");
+      tr.addEventListener("mouseenter", function () {
+        const bar = appEl.querySelector('.span-bar[data-group="' + gi + '"][data-node-id="' + CSS.escape(nid) + '"]');
+        if (bar) bar.classList.add("highlighted");
+      });
+      tr.addEventListener("mouseleave", function () {
+        const bar = appEl.querySelector('.span-bar[data-group="' + gi + '"][data-node-id="' + CSS.escape(nid) + '"]');
+        if (bar) bar.classList.remove("highlighted");
+      });
+      tr.addEventListener("click", function () {
+        state.zoomNodeId[gi] = nid;
+        render();
+      });
+    });
+  }
+
+  render();
+})();
+</script>
+</body>
+</html>

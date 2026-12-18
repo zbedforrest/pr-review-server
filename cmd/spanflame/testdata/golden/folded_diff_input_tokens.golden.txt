@@ -1,0 +1,12 @@
+baseline;review_run;agent 300
+baseline;review_run;agent;turn-1 1700
+baseline;review_run;agent;turn-2 2300
+baseline;review_run;first_pass#1 1200
+baseline;review_run;first_pass#2 1200
+baseline;review_run;quality_gate 700
+candidate;review_run;agent 200
+candidate;review_run;agent;turn-1 2800
+candidate;review_run;first_pass#1 1000
+candidate;review_run;first_pass#2 1000
+candidate;review_run;quality_gate 500
+candidate;review_run;verify 600
