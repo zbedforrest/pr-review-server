@@ -456,6 +456,7 @@ func TestVerifyBackgroundRecordsMissingAndInvalidLineageKeys(t *testing.T) {
 	assert.Equal(t, []string{"F2"}, artNoIDs.Report.Invalid)
 	assert.Nil(t, artNoIDs.Report.MissingLineage)
 	assert.Nil(t, artNoIDs.Report.InvalidLineage)
+	assert.Nil(t, artNoIDs.Report.FindingDecisions)
 
 	fOff := newVerifyFixture(t, verifyModeShadow, "alice", reply)
 	addSecond(fOff)
@@ -466,6 +467,7 @@ func TestVerifyBackgroundRecordsMissingAndInvalidLineageKeys(t *testing.T) {
 	require.Equal(t, "incomplete", artOff.Report.Status)
 	assert.Nil(t, artOff.Report.MissingLineage)
 	assert.Nil(t, artOff.Report.InvalidLineage)
+	assert.Nil(t, artOff.Report.FindingDecisions)
 }
 
 func TestPriorFindingsFromLedgerExcludesLineage(t *testing.T) {
@@ -488,4 +490,18 @@ func TestPriorFindingsFromLedgerExcludesLineage(t *testing.T) {
 		LineageID:   "ensemble_merge:i1:a1.1",
 	}}
 	assert.Equal(t, PriorFindingsFromLedger(plain, nil), PriorFindingsFromLedger(withLineage, nil))
+}
+
+func TestVerifyBackgroundRecordsFindingDecisions(t *testing.T) {
+	f := newVerifyFixture(t, verifyModeShadow, "alice", dropF1)
+	f.p.cfg.ReviewSpans = true
+	f.review.Comments[0].LineageID = "ensemble_merge:i1:a1.1"
+	require.Equal(t, "pending", f.run().Status)
+	art := waitForArtifact(t, f.storage)
+	assert.Equal(t, map[string]string{"ensemble_merge:i1:a1.1": "drop"}, art.Report.FindingDecisions)
+
+	off := newVerifyFixture(t, verifyModeShadow, "alice", dropF1)
+	off.review.Comments[0].LineageID = "ensemble_merge:i1:a1.1"
+	require.Equal(t, "pending", off.run().Status)
+	assert.Nil(t, waitForArtifact(t, off.storage).Report.FindingDecisions)
 }

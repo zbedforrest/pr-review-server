@@ -298,6 +298,14 @@ func (p *PRReplay) PublishRound(ctx context.Context, in RoundInput) (RoundResult
 	ghPR := github.PullRequest{Owner: p.Owner, Repo: p.Repo, Number: p.Number, CommitSHA: in.SHA, Author: p.Author}
 	round := poller.BuildPublishRound(ghPR, in.Payload, comments, PatchesFromHunks(in.Payload), previous, "")
 	round.PRBody = in.Body
+	if in.Payload.ReviewRun != nil {
+		for _, f := range round.Findings {
+			if f.LineageID != "" {
+				round.RunID = in.Payload.ReviewRun.RunID
+				break
+			}
+		}
+	}
 	SetChanges(&round, in.ChangedFiles, in.ChangedHunks, in.ChangedKnown)
 	at := in.At
 	p.Pub.Now = func() time.Time { return at }

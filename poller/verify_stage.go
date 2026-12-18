@@ -442,6 +442,15 @@ func (p *Poller) recordVerification(job ReviewJob, t verifyTarget, in verify.Inp
 	verified := p.runVerify(ctx, t, in, &rep)
 	if p.spansEnabled() {
 		populateVerifyLineageKeys(&rep, in.Findings)
+		for _, c := range verified {
+			if c.LineageID == "" {
+				continue
+			}
+			if rep.FindingDecisions == nil {
+				rep.FindingDecisions = map[string]string{}
+			}
+			rep.FindingDecisions[c.LineageID] = verifyDecisionLabel(c.Verification)
+		}
 	}
 	if rep.Status == "ok" {
 		rep.Status = "recorded"
