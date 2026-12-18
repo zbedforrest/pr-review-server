@@ -60,6 +60,14 @@ type Auth struct {
 	// never stores the raw PAT.
 	bearerCacheMux sync.RWMutex
 	bearerCache    map[string]bearerCacheEntry
+	bearerRejected map[string]time.Time
+
+	// membershipToken returns a credential that can list the org's members,
+	// normally the App installation token. Nil falls back to the caller's token.
+	membershipToken func(context.Context) (string, error)
+
+	memberCheckMux  sync.Mutex
+	memberRecheckAt map[int]time.Time
 
 	// sessionLocks holds one mutex per session ID for token refreshes.
 	sessionLocks sync.Map
@@ -82,6 +90,19 @@ type gitHubIdentity struct {
 // trusted before we re-validate against api.github.com/user.
 const bearerCacheTTL = 5 * time.Minute
 
+const (
+	bearerRejectTTL           = time.Minute
+	bearerCacheMax            = 1024
+	membershipRecheckInterval = 15 * time.Minute
+	membershipRetryAfterError = time.Minute
+	memberRecheckMax          = 4096
+)
+
+var (
+	errNotOrgMember  = errors.New("not a member of the organization")
+	errTokenRejected = errors.New("github rejected the token")
+)
+
 // GitHubUser represents the user info returned from GitHub
 type GitHubUser struct {
 	ID        int64  `json:"id"`
@@ -100,12 +121,20 @@ func NewAuth(cfg *config.Config, database db.Database) *Auth {
 	}
 
 	return &Auth{
-		cfg:         cfg,
-		db:          database,
-		oauthConfig: oauthConfig,
-		httpClient:  &http.Client{Timeout: 10 * time.Second},
-		bearerCache: make(map[string]bearerCacheEntry),
+		cfg:             cfg,
+		db:              database,
+		oauthConfig:     oauthConfig,
+		httpClient:      &http.Client{Timeout: 10 * time.Second},
+		bearerCache:     make(map[string]bearerCacheEntry),
+		bearerRejected:  make(map[string]time.Time),
+		memberRecheckAt: make(map[int]time.Time),
 	}
+}
+
+// SetMembershipTokenSource makes org membership re-checks use the App's own
+// credential, so a bearer token without read:org can still be verified.
+func (a *Auth) SetMembershipTokenSource(token func(context.Context) (string, error)) {
+	a.membershipToken = token
 }
 
 // generateState creates a random state string for CSRF protection
@@ -414,6 +443,108 @@ func (a *Auth) verifyOrgMembership(ctx context.Context, accessToken, username st
 	return fmt.Errorf("user is not a member (status: %d)", resp.StatusCode)
 }
 
+// checkOrgMembership asks GitHub whether login belongs to the configured org.
+// It returns nil for a member, an error wrapping errNotOrgMember only for a
+// definite 404, and any other error when the answer is unknown.
+func (a *Auth) checkOrgMembership(ctx context.Context, callerToken, login string) error {
+	if a.cfg.GitHubOrgName == "" {
+		return nil
+	}
+	token := callerToken
+	if a.membershipToken != nil {
+		t, err := a.membershipToken(ctx)
+		if err != nil {
+			return fmt.Errorf("membership credential: %w", err)
+		}
+		token = t
+	}
+	if token == "" {
+		return errors.New("no credential for the membership check")
+	}
+	url := fmt.Sprintf("%s/orgs/%s/members/%s", a.apiBase(), neturl.PathEscape(a.cfg.GitHubOrgName), neturl.PathEscape(login))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+
+	client := *a.httpClient
+	// A 302 means the credential cannot see private members, not that login left.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusNoContent:
+		return nil
+	case http.StatusNotFound:
+		return fmt.Errorf("%w: %s", errNotOrgMember, login)
+	}
+	return fmt.Errorf("org membership check for %s returned %d", login, resp.StatusCode)
+}
+
+// sessionMemberOK re-checks a signed-in user's org membership at most once per
+// membershipRecheckInterval. Only a definite non-member answer fails it, and
+// then every session of that user is deleted. Unknown answers fail open so a
+// GitHub outage does not sign everyone out.
+func (a *Auth) sessionMemberOK(ctx context.Context, user *db.User) bool {
+	if a.membershipToken == nil || a.cfg.GitHubOrgName == "" {
+		return true
+	}
+	now := time.Now()
+	a.memberCheckMux.Lock()
+	next, seen := a.memberRecheckAt[user.ID]
+	a.memberCheckMux.Unlock()
+	if seen && now.Before(next) {
+		return true
+	}
+
+	err := a.checkOrgMembership(ctx, "", user.GitHubUsername)
+	if errors.Is(err, errNotOrgMember) {
+		a.memberCheckMux.Lock()
+		delete(a.memberRecheckAt, user.ID)
+		a.memberCheckMux.Unlock()
+		log.Printf("[AUTH] %s is no longer in %s, deleting their sessions", user.GitHubUsername, a.cfg.GitHubOrgName)
+		if err := a.db.DeleteUserSessions(user.ID); err != nil {
+			log.Printf("[AUTH] failed to delete sessions for user %d: %v", user.ID, err)
+		}
+		return false
+	}
+	retry := membershipRecheckInterval
+	if err != nil {
+		log.Printf("[AUTH] membership re-check for %s failed, keeping the session: %v", user.GitHubUsername, err)
+		retry = membershipRetryAfterError
+	}
+	a.memberCheckMux.Lock()
+	makeRoom(a.memberRecheckAt, memberRecheckMax, func(t time.Time) bool { return now.After(t) })
+	a.memberRecheckAt[user.ID] = now.Add(retry)
+	a.memberCheckMux.Unlock()
+	return true
+}
+
+// makeRoom keeps m under max entries before an insert: expired entries go
+// first, then arbitrary ones.
+func makeRoom[K comparable, V any](m map[K]V, max int, expired func(V) bool) {
+	if len(m) < max {
+		return
+	}
+	for k, v := range m {
+		if expired(v) {
+			delete(m, k)
+		}
+	}
+	for k := range m {
+		if len(m) < max {
+			return
+		}
+		delete(m, k)
+	}
+}
+
 // GetCurrentUser gets the current user from the request context
 func GetCurrentUser(r *http.Request) *db.User {
 	user, ok := r.Context().Value(UserContextKey).(*db.User)
@@ -467,8 +598,7 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		if session == nil || session.ExpiresAt.Before(time.Now()) {
-			// Session expired or invalid
+		endSession := func() {
 			http.SetCookie(w, &http.Cookie{
 				Name:   SessionCookieName,
 				Value:  "",
@@ -480,6 +610,10 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 				return
 			}
 			http.Redirect(w, r, "/login", http.StatusTemporaryRedirect)
+		}
+
+		if session == nil || session.ExpiresAt.Before(time.Now()) {
+			endSession()
 			return
 		}
 
@@ -488,6 +622,10 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 		if err != nil || user == nil {
 			log.Printf("[AUTH] Error fetching user for session: %v", err)
 			http.Error(w, "Internal server error", http.StatusInternalServerError)
+			return
+		}
+		if !a.sessionMemberOK(r.Context(), user) {
+			endSession()
 			return
 		}
 
@@ -513,7 +651,7 @@ func (a *Auth) SessionUser(r *http.Request) *db.User {
 		return nil
 	}
 	user, err := a.db.GetUserByID(session.UserID)
-	if err != nil {
+	if err != nil || user == nil || !a.sessionMemberOK(r.Context(), user) {
 		return nil
 	}
 	return user
@@ -678,30 +816,46 @@ func extractBearerToken(r *http.Request) string {
 	return strings.TrimSpace(parts[1])
 }
 
-// bearerLookup resolves a GitHub PAT to a GitHub identity, using a 5-minute
-// cache to keep CLI traffic from burning api.github.com rate limit. fresh is
-// true when the identity came from GitHub just now rather than the cache: a
-// cached login may be older than a rename recorded through another path.
+// bearerLookup resolves a GitHub PAT to the identity of a current org member,
+// using a 5-minute cache to keep CLI traffic from burning api.github.com rate
+// limit. Tokens GitHub refused and non-members are remembered for a minute.
+// fresh is true when the identity came from GitHub just now rather than the
+// cache: a cached login may be older than a rename recorded through another path.
 func (a *Auth) bearerLookup(ctx context.Context, token string) (identity gitHubIdentity, fresh, ok bool) {
 	key := hashBearerToken(token)
+	now := time.Now()
 
 	a.bearerCacheMux.RLock()
 	entry, cached := a.bearerCache[key]
+	rejectedUntil, rejected := a.bearerRejected[key]
 	a.bearerCacheMux.RUnlock()
-	if cached && time.Now().Before(entry.expiresAt) {
+	if cached && now.Before(entry.expiresAt) {
 		return entry.identity, false, true
+	}
+	if rejected && now.Before(rejectedUntil) {
+		return gitHubIdentity{}, false, false
 	}
 
 	identity, err := a.fetchGitHubIdentity(ctx, token)
+	if err == nil {
+		err = a.checkOrgMembership(ctx, token, identity.Login)
+	}
 	if err != nil {
-		log.Printf("[AUTH-BEARER] github /user lookup failed: %v", err)
+		log.Printf("[AUTH-BEARER] token rejected: %v", err)
+		if errors.Is(err, errTokenRejected) || errors.Is(err, errNotOrgMember) {
+			a.bearerCacheMux.Lock()
+			makeRoom(a.bearerRejected, bearerCacheMax, func(t time.Time) bool { return now.After(t) })
+			a.bearerRejected[key] = now.Add(bearerRejectTTL)
+			a.bearerCacheMux.Unlock()
+		}
 		return gitHubIdentity{}, false, false
 	}
 
 	a.bearerCacheMux.Lock()
+	makeRoom(a.bearerCache, bearerCacheMax, func(e bearerCacheEntry) bool { return now.After(e.expiresAt) })
 	a.bearerCache[key] = bearerCacheEntry{
 		identity:  identity,
-		expiresAt: time.Now().Add(bearerCacheTTL),
+		expiresAt: now.Add(bearerCacheTTL),
 	}
 	a.bearerCacheMux.Unlock()
 
@@ -739,6 +893,9 @@ func (a *Auth) fetchGitHubIdentity(ctx context.Context, token string) (gitHubIde
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusUnauthorized {
+		return gitHubIdentity{}, fmt.Errorf("github /user returned %d: %w", resp.StatusCode, errTokenRejected)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return gitHubIdentity{}, fmt.Errorf("github /user returned %d", resp.StatusCode)
 	}

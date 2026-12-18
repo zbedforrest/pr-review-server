@@ -25,3 +25,23 @@ func TestRefuseImplicitDevMode(t *testing.T) {
 		})
 	}
 }
+
+func TestRefuseOpenOrg(t *testing.T) {
+	tests := []struct {
+		name    string
+		orgName string
+		isDev   bool
+		want    bool
+	}{
+		{name: "production without an org", orgName: "", isDev: false, want: true},
+		{name: "production with an org", orgName: "acme", isDev: false, want: false},
+		{name: "dev mode without an org", orgName: "", isDev: true, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := refuseOpenOrg(tt.orgName, tt.isDev); got != tt.want {
+				t.Errorf("refuseOpenOrg(%q, %v) = %v, want %v", tt.orgName, tt.isDev, got, tt.want)
+			}
+		})
+	}
+}

@@ -6,3 +6,9 @@ package main
 func refuseImplicitDevMode(kService, devMode string, isDev bool) bool {
 	return kService != "" && isDev && devMode != "true"
 }
+
+// refuseOpenOrg reports whether a production instance has no GITHUB_ORG_NAME,
+// which would let every GitHub account sign in.
+func refuseOpenOrg(orgName string, isDev bool) bool {
+	return !isDev && orgName == ""
+}
