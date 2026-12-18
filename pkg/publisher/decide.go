@@ -435,6 +435,21 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 		f, isPresent := present[id]
 		heldFinding, isHeld := held[id]
 		refutedFinding, isRefuted := refuted[id]
+		// A CRITICAL finding the PR author resolved stays open and counted,
+		// marked disputed, as an author verdict on it does.
+		resolvedNow := func() bool {
+			if !resolvedOnGitHub(ctx, threads, row) {
+				return false
+			}
+			if !criticalRow(*row) || !resolvedByAuthor(ctx, threads, row, r.Author) {
+				return true
+			}
+			if r.authorDisputed == nil {
+				r.authorDisputed = map[string]bool{}
+			}
+			r.authorDisputed[id] = true
+			return false
+		}
 		settle := func() {
 			// Someone resolved PRism's thread: the PR settled the point, so
 			// the summary stops listing it and it is not raised again.
@@ -496,7 +511,7 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 			next.LastSeenSHA = r.HeadSHA
 			backfill(&next, heldFinding, r.PriorComments[id])
 			writes = append(writes, pending{row: &next})
-		case row.State == db.PublishedStateOpen && isPresent && resolvedOnGitHub(ctx, threads, row):
+		case row.State == db.PublishedStateOpen && isPresent && resolvedNow():
 			settle()
 		case row.State == db.PublishedStateOpen && isPresent:
 			if shown[id] && !isRetryNew(row) {
@@ -521,7 +536,7 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 		case row.State == db.PublishedStateOpen:
 			file, _ := payload.FingerprintParts(id)
 			if guard.blocksFix(file) {
-				if resolvedOnGitHub(ctx, threads, row) {
+				if resolvedNow() {
 					settle()
 				}
 				// The round cannot tell whether the point is fixed, so it is
@@ -560,7 +575,7 @@ func (p *Publisher) publishLedger(ctx context.Context, r Round) (Report, error) 
 				}
 				continue
 			}
-			if resolvedOnGitHub(ctx, threads, row) {
+			if resolvedNow() {
 				settle()
 				continue
 			}
@@ -1442,6 +1457,13 @@ func resolvedOnGitHub(ctx context.Context, threads *threadIndex, row *db.Publish
 	}
 	t, listed := threads.lookup(ctx, row.CommentID)
 	return listed && t.Resolved && t.ResolvedByUser
+}
+
+// resolvedByAuthor reports whether the PR author resolved the row's thread.
+// A resolver or author the listing does not name counts as the author.
+func resolvedByAuthor(ctx context.Context, threads *threadIndex, row *db.PublishedFinding, author string) bool {
+	t, _ := threads.lookup(ctx, row.CommentID)
+	return t.ResolvedBy == "" || author == "" || strings.EqualFold(t.ResolvedBy, author)
 }
 
 func withoutID(findings []payload.Finding, id string) []payload.Finding {
