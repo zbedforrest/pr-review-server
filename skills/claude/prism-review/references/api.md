@@ -131,6 +131,6 @@ the server may already have admitted the v1 run.
 
 ## Environment
 
-- `PRISM_BASE_URL` (required): deployment root URL.
+- `PRISM_BASE_URL` (required): deployment root URL. Must be `https://` unless the host is `localhost`, `127.0.0.1` or `[::1]`.
 - `PRISM_TOKEN`: bearer token override; otherwise `gh auth token` is used.
 - `PRISM_SHA`: optional default commit selector for `fetch`.
