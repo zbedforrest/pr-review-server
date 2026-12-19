@@ -308,6 +308,22 @@ func TestReviewCapabilitiesLiteFirstPassDeploymentNoteAndRequestRejection(t *tes
 	assert.Contains(t, capsOn.ProfileNotes["lite"], "request-level first_pass overrides remain rejected")
 	assert.False(t, capsOn.Profiles["lite"].FirstPass.Enabled)
 
+	defaults, _, err := s.poller.ReviewConfigDefaultsAndPolicy()
+	require.NoError(t, err)
+	assert.Contains(t, capsOn.ProfileNotes["lite"], "/"+defaults.FirstPass.Model+")")
+
+	s.cfg.LiteFirstPassModel = "acme/lite-first-pass"
+	recModel := httptest.NewRecorder()
+	s.handleReviewCapabilities(recModel, addReviewAPIUser(httptest.NewRequest(http.MethodGet, reviewCapabilitiesPath, nil), *userID))
+	require.Equal(t, http.StatusOK, recModel.Code)
+	var capsModel struct {
+		ProfileNotes map[string]string `json:"profile_notes"`
+	}
+	require.NoError(t, json.Unmarshal(recModel.Body.Bytes(), &capsModel))
+	assert.Contains(t, capsModel.ProfileNotes["lite"], "(3 samples, "+defaults.FirstPass.Provider+"/acme/lite-first-pass)")
+	assert.NotContains(t, capsModel.ProfileNotes["lite"], "/"+defaults.FirstPass.Model+")")
+	s.cfg.LiteFirstPassModel = ""
+
 	body := `{"target":{"owner":"acme","repo":"example","pull_request":42,"expected_head_sha":"` + headSHA + `"},"publish":false,"config":{"profile":"lite","first_pass":{"samples":2}}}`
 	recReject := httptest.NewRecorder()
 	s.handleReviewRuns(recReject, addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(body)), *userID))

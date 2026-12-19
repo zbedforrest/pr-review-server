@@ -735,8 +735,12 @@ func (s *Server) handleReviewCapabilities(w http.ResponseWriter, r *http.Request
 			if samples <= 0 {
 				samples = 2
 			}
+			model := defaults.FirstPass.Model
+			if s.cfg.LiteFirstPassModel != "" {
+				model = s.cfg.LiteFirstPassModel
+			}
 			fpNote := fmt.Sprintf("deployment runs a parallel first pass (%d samples, %s/%s) and claim checker alongside the ensemble; request-level first_pass overrides remain rejected",
-				samples, defaults.FirstPass.Provider, defaults.FirstPass.Model)
+				samples, defaults.FirstPass.Provider, model)
 			if existing := notes[name]; existing != "" {
 				notes[name] = existing + "; " + fpNote
 			} else {
