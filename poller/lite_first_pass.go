@@ -447,7 +447,29 @@ func (p *Poller) finishLiteFirstPass(
 	twins, added := mergeFirstPassIntoEnsemble(merge, accepted, p.spansEnabled())
 	rep.Twins = twins
 	rep.Added = added
+	if added > 0 {
+		refreshMergeVerdict(merge)
+	}
 	return rep, rejected
+}
+
+// refreshMergeVerdict keeps the merge's summary unless the findings added
+// since it was written call for another verdict.
+func refreshMergeVerdict(merge *ensemble.MergeResult) {
+	verdict := ensemble.VerdictFor(merge.Findings)
+	if merge.Summary != nil && merge.Summary.Verdict == verdict {
+		return
+	}
+	summary := types.SummaryBlock{}
+	if merge.Summary != nil {
+		summary = *merge.Summary
+	}
+	// An approve upshot says nothing was found, which no longer holds.
+	if summary.Verdict == "approve" {
+		summary.Upshot = ""
+	}
+	summary.Verdict = verdict
+	merge.Summary = &summary
 }
 
 func mergeFirstPassIntoEnsemble(merge *ensemble.MergeResult, accepted []types.LineComment, recordLineage bool) (twins, added int) {
