@@ -13,7 +13,19 @@ const findingMarkerPrefix = "<!-- prism:finding:"
 var findingMarkerRe = regexp.MustCompile(`<!-- prism:finding:([^\s>]+) -->`)
 
 func FindingMarker(id string) string {
-	return findingMarkerPrefix + id + " -->"
+	return findingMarkerPrefix + markerID(id) + " -->"
+}
+
+// markerID keeps an id from ending the HTML comment that carries it. An id
+// holding a blank or ">" never matched findingMarkerRe, so no id that was
+// read back before reads back differently.
+func markerID(id string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '>' || r == ' ' || r < 0x20 || r == 0x7f {
+			return '_'
+		}
+		return r
+	}, id)
 }
 
 func FindingIDFromBody(body string) (string, bool) {

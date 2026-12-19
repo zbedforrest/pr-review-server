@@ -9,10 +9,10 @@ func TestEscapeProseHTMLEscapesTagsOutsideCode(t *testing.T) {
 	in := "The header renders an <img> with an empty src; `<img class=\"light\">` stays.\n" +
 		"See <https://example.com/docs> and List<String> in a < b > c.\n" +
 		"```suggestion\n<img src=\"{{ url }}\">\n```\n"
-	want := "The header renders an &lt;img> with an empty src; `<\u200bimg class=\"light\">` stays.\n" +
+	want := "The header renders an &lt;img> with an empty src; `<img class=\"light\">` stays.\n" +
 		"See <https://example.com/docs> and List&lt;String> in a &lt; b > c.\n" +
 		"```suggestion\n<img src=\"{{ url }}\">\n```\n"
-	if got := EscapeProseHTML(in); got != want {
+	if got := escapeProseBlock(in); got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
@@ -59,7 +59,7 @@ func TestTitleAfterPraiseKeepsTheFirstSentenceWhenItStatesTheProblem(t *testing.
 func TestEscapeProseHTMLLeavesTildeFencesAlone(t *testing.T) {
 	in := "Before <img>.\n~~~html\n<img src=\"x\">\n~~~\nAfter <br>.\n"
 	want := "Before &lt;img>.\n~~~html\n<img src=\"x\">\n~~~\nAfter &lt;br>.\n"
-	if got := EscapeProseHTML(in); got != want {
+	if got := escapeProseBlock(in); got != want {
 		t.Fatalf("got:\n%s", got)
 	}
 }
@@ -83,7 +83,7 @@ func TestStatesProblemNeedsAWholeWordIf(t *testing.T) {
 
 func TestEscapeProseHTMLRespectsCodeSpansOnTrickyLines(t *testing.T) {
 	cases := map[string]string{
-		"emits `<img>` and a stray ` tick near <br>": "emits `<\u200bimg>` and a stray ` tick near &lt;br>",
+		"emits `<img>` and a stray ` tick near <br>": "emits `<\u200bimg>` and a stray &#96; tick near &lt;br>",
 		"wrap ``a <b> c`` and <i>":                   "wrap ``a <\u200bb> c`` and &lt;i>",
 		"`<img>` then <img> then `x`":                "`<\u200bimg>` then &lt;img> then `x`",
 	}
@@ -106,7 +106,7 @@ func TestContextWithADiscourseWordDoesNotTitleThePraiseLedFinding(t *testing.T) 
 func TestEscapeProseHTMLOnlyTreatsRealFencesAsCode(t *testing.T) {
 	in := "```js``` is inline, then <img>.\n````\n```\n<b>\n````\nafter <i>\n"
 	want := "```js``` is inline, then &lt;img>.\n````\n```\n<b>\n````\nafter &lt;i>\n"
-	if got := EscapeProseHTML(in); got != want {
+	if got := escapeProseBlock(in); got != want {
 		t.Fatalf("got:\n%s", got)
 	}
 }
@@ -140,7 +140,7 @@ func TestCommentTextStaysRawForClaimAnalysis(t *testing.T) {
 
 func TestStrayBacktickPairsAsCommonMarkPairsIt(t *testing.T) {
 	got := EscapeProseHTML("a stray ` then `code` then <img> tag")
-	if got != "a stray ` then `code` then &lt;img> tag" {
+	if got != "a stray ` then `code&#96; then &lt;img> tag" {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -229,7 +229,7 @@ func TestEscapeProseHTMLNeutralisesWhatGitHubWouldActOn(t *testing.T) {
 		{"inline code breaks invisibly", "`![x](https://evil.example/a.png) @alice` then @bob", "`!\u200b[x]\u200b(https://evil.example/a.png) @\u200balice` then @\u200bbob"},
 		{"escaped backticks are not code", "\\`![x](https://evil.example/p.png)\\`", "\\`&#33;[x]&#40;https://evil.example/p.png)\\`"},
 		{"escaped image", "\\![x](https://evil.example/p.png)", "\\![x]&#40;https://evil.example/p.png)"},
-		{"indented fence opener is not trusted", "Some text\n    ```\n![x](https://evil.example/p.png)", "Some text\n    \u200b```\n&#33;[x]&#40;https://evil.example/p.png)"},
+		{"indented fence opener is not trusted", "Some text\n    ```\n![x](https://evil.example/p.png)", "Some text\n    \u200b&#96;&#96;&#96;\n&#33;[x]&#40;https://evil.example/p.png)"},
 		{"list item fence is not trusted", "- item\n  ```\n![x](https://evil.example/p.png)", "- item\n  &#96;&#96;&#96;\n&#33;[x]&#40;https://evil.example/p.png)"},
 	}
 	for _, c := range cases {
@@ -249,15 +249,18 @@ func TestEscapeProseHTMLLeavesFencesAlone(t *testing.T) {
 		if got := escapeProseBlock(in); got != in {
 			t.Errorf("%s: got %q", name, got)
 		}
-		if got := EscapeProseHTML("See:\n" + in); got != "See:\n"+in {
+		if got := escapeProseBlock("See:\n" + in); got != "See:\n"+in {
 			t.Errorf("%s after a line: got %q", name, got)
+		}
+		if got := EscapeProseHTML("See:\n" + in); strings.Contains(got, "\n"+in[:3]) {
+			t.Errorf("%s inline trusts no fence: got %q", name, got)
 		}
 	}
 }
 
 func TestEscapeProseHTMLDoesNotTrustAFenceOnTheCallersLine(t *testing.T) {
 	got := EscapeProseHTML("```\n![x](https://evil.example/a.png)\n```")
-	if got != "&#96;&#96;&#96;\n&#33;[x]&#40;https://evil.example/a.png)\n```\n```\n" {
+	if got != "&#96;&#96;&#96;\n&#33;[x]&#40;https://evil.example/a.png)\n&#96;&#96;&#96;" {
 		t.Fatalf("got %q", got)
 	}
 }

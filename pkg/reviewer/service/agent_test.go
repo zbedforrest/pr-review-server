@@ -705,7 +705,7 @@ func TestAuthedGitCommandKeepsTheTokenOffArgvAndEnv(t *testing.T) {
 		}
 	}
 	args := strings.Join(cmd.Args, " ")
-	for _, flag := range []string{"core.hooksPath=/dev/null", "core.fsmonitor=false", "credential.helper= ", "protocol.ext.allow=never", "protocol.file.allow=never"} {
+	for _, flag := range []string{"core.hooksPath=/dev/null", "core.fsmonitor=false", "credential.helper= ", "protocol.ext.allow=never", "protocol.allow=never", "protocol.https.allow=always"} {
 		if !strings.Contains(args, flag) {
 			t.Errorf("argv lacks %q: %s", flag, args)
 		}
@@ -721,6 +721,42 @@ func TestAuthedGitCommandKeepsTheTokenOffArgvAndEnv(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "password="+tok) {
 		t.Fatalf("helper did not answer github.com: %q", out)
+	}
+}
+
+func TestAuthedGitCommandAnswersEveryCredentialRequest(t *testing.T) {
+	const tok = "ghs_secrettoken"
+	ask := `printf 'protocol=https\nhost=github.com\n\n' | git credential fill`
+	cmd, release, err := authedGitCommand(context.Background(), "", tok,
+		"-c", "alias.thrice=!"+ask+" && "+ask+" && "+ask, "thrice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("three credential requests in one command: %v (%s)", err, strings.ReplaceAll(string(out), tok, "***"))
+	}
+	if got := strings.Count(string(out), "password="+tok); got != 3 {
+		t.Fatalf("answered %d of 3 requests", got)
+	}
+}
+
+func TestAuthedGitCommandRefusesNonHTTPSTransports(t *testing.T) {
+	const tok = "ghs_secrettoken"
+	leak := filepath.Join(t.TempDir(), "leak")
+	cmd, release, err := authedGitCommand(context.Background(), "", tok,
+		"-c", "core.sshCommand=head -n 2 <&3 > "+leak+"; false", "ls-remote", "ssh://git@github.com/acme/example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "not allowed") {
+		t.Fatalf("ssh transport ran: %v (%s)", err, out)
+	}
+	if got, _ := os.ReadFile(leak); len(got) > 0 {
+		t.Fatal("ssh command read the credential pipe")
 	}
 }
 

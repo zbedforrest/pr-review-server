@@ -133,3 +133,41 @@ func TestPublishMarksACriticalTheReplyModelConcededAsDisputed(t *testing.T) {
 		t.Errorf("only the conceded critical is marked:\n%s", edited)
 	}
 }
+
+func TestReplyReactor_AConcededFixClaimOrAHoldOnACriticalKeepsItOpenAndUnresolved(t *testing.T) {
+	for _, decision := range []string{DecisionConcede, DecisionHold} {
+		r, gh, ledger := respondFixture(ReplyModeRespond, func(_ context.Context, _ ReplyRequest) (ReplyDecision, error) {
+			return ReplyDecision{Decision: decision, Reply: "Checked a.go:12, handleSetupClose returns early there.", Cited: holdCite}, nil
+		})
+		r.ResolveThreads = true
+		gh.threads["acme/example#7"][1].Body = "fixed in 519f006"
+		ledger.findings = []db.PublishedFinding{{Fingerprint: "a.go:1:abc", Severity: "critical", State: db.PublishedStateOpen}}
+		rep, err := r.Run(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Responded != 1 || len(gh.posted) != 1 {
+			t.Errorf("%s: the reply still goes out: posted=%q rep=%+v", decision, gh.posted, rep)
+		}
+		if ledger.states["a.go:1:abc"] != "" || len(gh.resolved) != 0 {
+			t.Errorf("%s: states=%v resolved=%v", decision, ledger.states, gh.resolved)
+		}
+	}
+}
+
+func TestReplyReactor_AConcededFixClaimOrAHoldOnANonCriticalStillSettles(t *testing.T) {
+	for decision, want := range map[string]string{DecisionConcede: db.PublishedStateFixed, DecisionHold: db.PublishedStateContested} {
+		r, gh, ledger := respondFixture(ReplyModeRespond, func(_ context.Context, _ ReplyRequest) (ReplyDecision, error) {
+			return ReplyDecision{Decision: decision, Reply: "Checked a.go:12, handleSetupClose returns early there.", Cited: holdCite}, nil
+		})
+		r.ResolveThreads = true
+		gh.threads["acme/example#7"][1].Body = "fixed in 519f006"
+		ledger.findings = []db.PublishedFinding{{Fingerprint: "a.go:1:abc", Severity: "medium", State: db.PublishedStateOpen}}
+		if _, err := r.Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if ledger.states["a.go:1:abc"] != want {
+			t.Errorf("%s: states=%v", decision, ledger.states)
+		}
+	}
+}

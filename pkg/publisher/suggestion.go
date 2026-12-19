@@ -192,17 +192,33 @@ func anchorInline(f payload.Finding, commentable map[int]bool) (startLine, line 
 // plain code blocks (diff blocks when written as diff lines): the code still
 // shows where the suggestion would, but cannot be committed onto the wrong
 // lines.
+// Only the info string changes unless the block is a whole empty fence, so
+// the fences of the escaped body still pair the way they did.
 func demoteSuggestions(body string) string {
-	return suggestionFenceRe.ReplaceAllStringFunc(body, func(fence string) string {
-		code := suggestionFenceRe.FindStringSubmatch(fence)[1]
-		if strings.TrimSpace(code) == "" {
-			return "*(suggests deleting the commented line)*"
+	var b strings.Builder
+	last := 0
+	for _, m := range suggestionFenceRe.FindAllStringSubmatchIndex(body, -1) {
+		b.WriteString(body[last:m[0]])
+		last = m[1]
+		code := ""
+		if m[2] >= 0 {
+			code = body[m[2]:m[3]]
 		}
-		if looksLikeDiff(code) {
-			return "```diff\n" + code + "\n```"
+		rest := body[m[0]:m[1]]
+		rest = rest[strings.IndexByte(rest, '\n')+1:]
+		after := strings.TrimLeft(body[m[1]:], " \t")
+		wholeFence := (m[0] == 0 || body[m[0]-1] == '\n') && (after == "" || after[0] == '\n')
+		switch {
+		case strings.TrimSpace(code) == "" && wholeFence:
+			b.WriteString("*(suggests deleting the commented line)*")
+		case strings.TrimSpace(code) != "" && looksLikeDiff(code):
+			b.WriteString("```diff\n" + rest)
+		default:
+			b.WriteString("```\n" + rest)
 		}
-		return "```\n" + code + "\n```"
-	})
+	}
+	b.WriteString(body[last:])
+	return b.String()
 }
 
 // looksLikeDiff reports whether a suggestion body was written as diff lines:

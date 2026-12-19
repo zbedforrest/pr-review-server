@@ -20,7 +20,7 @@ const externalReplyMarkerPrefix = "<!-- prism:external:"
 
 // ExternalReplyMarker is the hidden marker on a delta reply for finding id.
 func ExternalReplyMarker(id string) string {
-	return externalReplyMarkerPrefix + id + " -->"
+	return externalReplyMarkerPrefix + markerID(id) + " -->"
 }
 
 // IsExternalReply reports whether body is one of PRism's delta replies.
@@ -368,7 +368,7 @@ func deltaReply(f payload.Finding, ext reconcile.ExternalFinding) string {
 		}
 	}
 	if code := suggestedCode(commentText(f)); code != "" && ext.Suggestion == "" {
-		parts = append(parts, fmt.Sprintf("Suggested change for line %d:\n```\n%s\n```", f.Line, code))
+		parts = append(parts, fmt.Sprintf("Suggested change for line %d:\n%s", f.Line, escapeProseBlock(codeFence(code, ""))))
 	}
 	if hasContract && c.Falsifiability == "falsifiable" && c.FalsifiableCondition != nil && c.ExpectedObservable != nil {
 		condition := strings.TrimSuffix(strings.TrimSpace(*c.FalsifiableCondition), ".")
