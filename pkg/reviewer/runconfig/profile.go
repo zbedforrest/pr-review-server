@@ -108,6 +108,9 @@ type Ensemble struct {
 	// MinSupportCritical downgrades a merged CRITICAL cited by fewer runs
 	// than this to MEDIUM; zero or one keeps every CRITICAL.
 	MinSupportCritical int `json:"min_support_critical,omitempty"`
+	// FirstPass is the Lite first pass the deployment runs beside the
+	// ensemble; nil when it is off, which keeps the config and hash unchanged.
+	FirstPass *FirstPass `json:"first_pass,omitempty"`
 }
 
 var profileOrder = []string{ProfileFull, ProfileLite, ProfileLiteClassic, ProfileLitePlus}

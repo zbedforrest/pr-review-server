@@ -494,6 +494,13 @@ func (p *Poller) ReviewConfigDefaultsAndPolicy() (runconfig.Effective, runconfig
 		MaxTurns:            maxTurns,
 		MaxFirstPassSamples: reviewPolicyMaximum(p.cfg.ReviewMaxFirstPassSamples, defaults.FirstPass.Samples, fallbackReviewMaxFirstPassSamples),
 	}
+	if p.liteFirstPassEnabled() {
+		lite := runconfig.FirstPass{Enabled: true, Samples: p.liteFirstPassSamples(), Provider: defaults.FirstPass.Provider, Model: defaults.FirstPass.Model}
+		if p.cfg.LiteFirstPassModel != "" {
+			lite.Model = p.cfg.LiteFirstPassModel
+		}
+		policy.LiteFirstPass = &lite
+	}
 	policy.DefaultProfile = p.admittedDefaultProfile(defaults, policy)
 	return defaults, policy, nil
 }

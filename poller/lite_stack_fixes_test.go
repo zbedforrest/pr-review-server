@@ -2,11 +2,14 @@ package poller
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"pr-review-server/github"
 	"pr-review-server/pkg/grader"
 	"pr-review-server/pkg/reviewer/ensemble"
 	"pr-review-server/pkg/reviewer/html"
@@ -237,4 +240,55 @@ func TestAgentStageEntryLogNamesTheLiteFirstPassWhenItRuns(t *testing.T) {
 	assert.Equal(t, "[REVIEWER] PR 7: lite profile, entering agent stage without a first pass", agentStageEntryLog(7, lite, false, 0))
 	assert.Equal(t, "[REVIEWER] PR 7: lite_classic profile, entering agent stage without a first pass", agentStageEntryLog(7, classic, true, 0))
 	assert.Equal(t, "[REVIEWER] PR 7: first pass done (comments=4), entering agent stage", agentStageEntryLog(7, full, true, 4))
+}
+
+func TestLiteEffectiveConfigRecordsTheLiteFirstPassOnlyWhenItIsOn(t *testing.T) {
+	f := liteAutoReviewFixture(t)
+	f.p.cfg.OpenRouterAPIKey = "configured"
+	pr := github.PullRequest{Owner: "acme", Repo: "example", Number: 7, CommitSHA: "0123456789abcdef0123456789abcdef01234567"}
+	lite := runconfig.ProfileLite
+	prepare := func(requested runconfig.Overrides) (ReviewJob, error) {
+		return f.p.PrepareReviewJob(pr, requested, true, "api_v1", nil)
+	}
+
+	off, err := prepare(runconfig.Overrides{Profile: &lite})
+	require.NoError(t, err)
+	require.NotNil(t, off.Config.Effective.Ensemble)
+	assert.Nil(t, off.Config.Effective.Ensemble.FirstPass)
+	offJSON, err := json.Marshal(off.Config.Effective)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(offJSON), `"first_pass"`))
+
+	defaults, _, err := f.p.ReviewConfigDefaultsAndPolicy()
+	require.NoError(t, err)
+	f.p.cfg.LiteFirstPass = true
+	f.p.cfg.LiteFirstPassSamples = 3
+	on, err := prepare(runconfig.Overrides{Profile: &lite})
+	require.NoError(t, err)
+	require.NoError(t, on.Validate())
+	assert.Equal(t, &runconfig.FirstPass{Enabled: true, Samples: 3, Provider: defaults.FirstPass.Provider, Model: defaults.FirstPass.Model}, on.Config.Effective.Ensemble.FirstPass)
+	assert.Equal(t, runconfig.FirstPass{}, on.Config.Effective.FirstPass)
+	assert.NotEqual(t, off.Config.Hash, on.Config.Hash)
+
+	f.p.cfg.LiteFirstPassModel = "acme/lite-first-pass"
+	own, err := prepare(runconfig.Overrides{Profile: &lite})
+	require.NoError(t, err)
+	assert.Equal(t, "acme/lite-first-pass", own.Config.Effective.Ensemble.FirstPass.Model)
+
+	samples := 2
+	_, err = prepare(runconfig.Overrides{Profile: &lite, FirstPass: &runconfig.FirstPassOverrides{Samples: &samples}})
+	require.ErrorContains(t, err, "first_pass overrides are not allowed")
+
+	full := runconfig.ProfileFull
+	fullOn, err := prepare(runconfig.Overrides{Profile: &full})
+	require.NoError(t, err)
+	f.p.cfg.LiteFirstPass = false
+	fullOff, err := prepare(runconfig.Overrides{Profile: &full})
+	require.NoError(t, err)
+	assert.Equal(t, fullOff.Config.Hash, fullOn.Config.Hash)
+	classic := runconfig.ProfileLiteClassic
+	f.p.cfg.LiteFirstPass = true
+	classicOn, err := prepare(runconfig.Overrides{Profile: &classic})
+	require.NoError(t, err)
+	assert.Nil(t, classicOn.Config.Effective.Ensemble)
 }
