@@ -208,13 +208,13 @@ func (e *reviewExecution) providerModelUses() []payload.ModelUse {
 		invocation int
 	}
 	latest := make(map[invocationKey]service.ProviderAttemptEvent, len(e.providerAttempts))
-	failedSpend := make(map[invocationKey]float64)
+	spend := make(map[invocationKey]float64)
 	failedLatest := make(map[invocationKey]service.ProviderAttemptEvent)
 	for _, event := range e.providerAttempts {
 		key := invocationKey{stage: event.Stage, invocation: event.InvocationNumber}
+		spend[key] += event.CostUSD
 		if event.Status != "completed" {
 			if event.CostUSD > 0 {
-				failedSpend[key] += event.CostUSD
 				if previous, ok := failedLatest[key]; !ok || event.AttemptNumber > previous.AttemptNumber {
 					failedLatest[key] = event
 				}
@@ -226,17 +226,14 @@ func (e *reviewExecution) providerModelUses() []payload.ModelUse {
 		}
 	}
 	e.attemptsMu.Unlock()
-	for key, event := range latest {
-		if extra := failedSpend[key]; extra > 0 {
-			event.CostUSD += extra
+	for key, event := range failedLatest {
+		if _, ok := latest[key]; !ok {
 			latest[key] = event
 		}
 	}
-	for key, event := range failedLatest {
-		if _, ok := latest[key]; !ok {
-			event.CostUSD = failedSpend[key]
-			latest[key] = event
-		}
+	for key, event := range latest {
+		event.CostUSD = spend[key]
+		latest[key] = event
 	}
 	events := make([]service.ProviderAttemptEvent, 0, len(latest))
 	for _, event := range latest {

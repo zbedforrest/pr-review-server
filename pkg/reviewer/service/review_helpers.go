@@ -287,13 +287,21 @@ func (s *Service) runSinglePrompt(
 			firstErrorMu.Unlock()
 			return
 		}
-		if totalRequests == 1 && attempt == 1 {
+		var costUSD float64
+		if costed, ok := llmClient.(llm.CostedClient); ok {
+			reviewContent, promptTokenCount, candidatesTokenCount, totalTokenCount, costUSD, errReview = costed.GetReviewWithCost(prompt.Content)
+			if errReview == nil && totalRequests == 1 && attempt == 1 {
+				white.Printf("%s Response:\n", prefix)
+				fmt.Println(reviewContent)
+			}
+		} else if totalRequests == 1 && attempt == 1 {
 			white.Printf("%s Streaming response:\n", prefix)
 			reviewContent, promptTokenCount, candidatesTokenCount, totalTokenCount, errReview = llmClient.GetReviewStream(prompt.Content, os.Stdout)
 			fmt.Println() // Newline after streaming
 		} else {
 			reviewContent, promptTokenCount, candidatesTokenCount, totalTokenCount, errReview = llmClient.GetReview(prompt.Content)
 		}
+		attemptEvent.CostUSD = costUSD
 		completedAt := time.Now().UTC()
 		attemptEvent.CompletedAt = &completedAt
 		attemptEvent.DurationMS = completedAt.Sub(startedAt).Milliseconds()

@@ -47,6 +47,11 @@ func modelNameFromEnv(key, defaultValue string) string {
 	return defaultValue
 }
 
+// CostedClient is a client whose provider reports what each call cost.
+type CostedClient interface {
+	GetReviewWithCost(prompt string) (content string, promptTokens, completionTokens, totalTokens int32, costUSD float64, err error)
+}
+
 // IClient defines the interface for an LLM client.
 type IClient interface {
 	GetReview(prompt string) (string, int32, int32, int32, error)

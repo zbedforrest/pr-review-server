@@ -2891,3 +2891,22 @@ func TestAuxAttemptEventClassifiesWallClockTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestProviderModelUsesSumsEveryAttemptOfAnInvocation(t *testing.T) {
+	exec := &reviewExecution{providerAttempts: map[string]service.ProviderAttemptEvent{}}
+	for _, event := range []service.ProviderAttemptEvent{
+		{Stage: "first_pass", InvocationNumber: 1, AttemptNumber: 1, RequestedModel: "m", Status: "completed", StopReason: "parse_error", CostUSD: 0.30},
+		{Stage: "first_pass", InvocationNumber: 1, AttemptNumber: 2, RequestedModel: "m", Status: "failed", CostUSD: 0.05},
+		{Stage: "first_pass", InvocationNumber: 1, AttemptNumber: 3, RequestedModel: "m", Status: "completed", CostUSD: 0.40},
+		{Stage: "first_pass", InvocationNumber: 2, AttemptNumber: 1, RequestedModel: "m", Status: "failed", CostUSD: 0.10},
+		{Stage: "first_pass", InvocationNumber: 3, AttemptNumber: 1, RequestedModel: "m", Status: "failed"},
+	} {
+		key := fmt.Sprintf("%s/%09d/%09d", event.Stage, event.InvocationNumber, event.AttemptNumber)
+		exec.providerAttempts[key] = event
+	}
+
+	models := exec.providerModelUses()
+	require.Len(t, models, 2)
+	assert.InDelta(t, 0.75, models[0].CostUSD, 1e-9)
+	assert.InDelta(t, 0.10, models[1].CostUSD, 1e-9)
+}
