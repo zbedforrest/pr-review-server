@@ -166,6 +166,10 @@ func (p *Poller) qualityGateReview(ctx context.Context, execution *reviewExecuti
 	return rep
 }
 
+// A first-pass finding the gate calls a duplicate repeats one the report
+// already lists, so it is folded away instead of listed twice.
+const gateCategoryDuplicate = "duplicate"
+
 var gateBatchIDRe = regexp.MustCompile(`\bF\d+\b`)
 
 // gateReason names the findings a grade refers to by location: the batch
@@ -268,6 +272,9 @@ func (p *Poller) runGate(ctx context.Context, exec *reviewExecution, run func(co
 			} else {
 				rep.Dropped++
 				action = types.LineageActionDropped
+				if c.Provenance == payload.ProvenanceCheckedFirstPass && g.Category == gateCategoryDuplicate {
+					c.State, c.Inactive, c.MergeBasis = service.StateMerged, true, "quality_gate"
+				}
 			}
 			if recordLineage && c.LineageID != "" {
 				reason = gateBadReason(g)

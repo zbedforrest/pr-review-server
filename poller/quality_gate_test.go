@@ -447,3 +447,30 @@ func TestGateShadowSkipsStaleExecutionAttempt(t *testing.T) {
 		t.Fatalf("stale execution attempt overwrote PR.ReviewRunJSON: got %s, want %s", pr.ReviewRunJSON, basePRJSON)
 	}
 }
+
+func TestGateFoldsAwayAFirstPassFindingItCallsADuplicate(t *testing.T) {
+	f := newGateFixture(t, gateModeOn, "alice", nil, nil)
+	f.review.Comments = []types.LineComment{
+		{FilePath: "a.go", LineNumber: 3, Importance: "MEDIUM", CommentBody: "First-pass repeat", Provenance: payload.ProvenanceCheckedFirstPass},
+		{FilePath: "b.go", LineNumber: 4, Importance: "MEDIUM", CommentBody: "Finder repeat"},
+		{FilePath: "c.go", LineNumber: 5, Importance: "MEDIUM", CommentBody: "First-pass speculation", Provenance: payload.ProvenanceCheckedFirstPass},
+		{FilePath: "d.go", LineNumber: 6, Importance: "MEDIUM", CommentBody: "The point the others repeat"},
+	}
+	gateRunFn = func(_ context.Context, _ service.AgentConfig, _ service.Spawner, in service.GradeAgentInput) (*service.GradeAgentResult, error) {
+		kept := in.Items[3].ID
+		return &service.GradeAgentResult{Grades: []grader.Grade{
+			{ID: in.Items[0].ID, Grade: "BAD", Category: "duplicate", DuplicateOf: kept, Reason: "r"},
+			{ID: in.Items[1].ID, Grade: "BAD", Category: "duplicate", DuplicateOf: kept, Reason: "r"},
+			{ID: in.Items[2].ID, Grade: "BAD", Category: "speculative", Reason: "r"},
+			{ID: kept, Grade: "GOOD", Category: "real-defect", Reason: "r"},
+		}}, nil
+	}
+	f.run()
+	c := f.review.Comments
+	if !c[0].Inactive || c[0].State != service.StateMerged {
+		t.Errorf("first-pass duplicate stays listed: inactive=%v state=%q", c[0].Inactive, c[0].State)
+	}
+	if c[1].Inactive || c[2].Inactive || c[3].Inactive {
+		t.Errorf("only a first-pass duplicate is folded away: finder=%v speculative=%v kept=%v", c[1].Inactive, c[2].Inactive, c[3].Inactive)
+	}
+}
