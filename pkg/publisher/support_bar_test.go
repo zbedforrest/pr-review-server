@@ -252,3 +252,39 @@ func TestSupportBarRule5_CapOrdering(t *testing.T) {
 		t.Fatalf("order = %v\nwant  = %v", got, want)
 	}
 }
+
+func TestSupportBarRule6_CheckedLowFirstPassPostsOnGateOK(t *testing.T) {
+	commentable := map[string]map[int]bool{"a.go": {1: true, 2: true, 3: true, 4: true}}
+	low := func(id string, line int, provenance, gate string, applied bool) payload.Finding {
+		x := f(id, "low", "a.go", line, "low issue "+id)
+		x.Provenance = provenance
+		x.Support = 1
+		x.Verification = &types.Verification{Gate: gate, GateApplied: applied}
+		return x
+	}
+	findings := []payload.Finding{
+		low("ok", 1, payload.ProvenanceCheckedFirstPass, "OK", true),
+		low("bad", 2, payload.ProvenanceCheckedFirstPass, "BAD", true),
+		low("unapplied", 3, payload.ProvenanceCheckedFirstPass, "OK", false),
+		low("finder", 4, "agent", "OK", true),
+	}
+	posted := func(pol Policy) map[string]bool {
+		got := map[string]bool{}
+		for _, x := range Select(findings, nil, commentable, pol).Inline {
+			got[x.ID] = true
+		}
+		return got
+	}
+
+	pol := DefaultPolicy()
+	pol.SupportBar = true
+	got := posted(pol)
+	if !got["ok"] || got["bad"] || got["unapplied"] || got["finder"] {
+		t.Fatalf("support bar on: posted %v, want only ok", got)
+	}
+
+	pol.SupportBar = false
+	if got := posted(pol); len(got) != 0 {
+		t.Fatalf("support bar off: posted %v, want none", got)
+	}
+}

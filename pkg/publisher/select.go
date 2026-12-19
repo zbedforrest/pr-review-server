@@ -275,6 +275,13 @@ func supportPassed(f payload.Finding, p Policy) bool {
 	return p.SupportBar && f.Support >= 2
 }
 
+// checkedLowPassed lets a low first-pass finding post once the checker
+// accepted it and the applied quality gate graded it OK.
+func checkedLowPassed(f payload.Finding, p Policy) bool {
+	v := f.Verification
+	return p.SupportBar && isLowFirstPass(f) && v != nil && v.GateApplied && v.Gate == "OK"
+}
+
 func isCheckedFirstPass(f payload.Finding) bool {
 	return f.Provenance == payload.ProvenanceCheckedFirstPass
 }
@@ -504,7 +511,7 @@ func Select(findings []payload.Finding, alreadyPublished map[string]bool, commen
 		if !ShownForPolicy(f, p) || alreadyPublished[f.ID] {
 			continue
 		}
-		if f.Line > 0 && commentable[f.File][f.Line] && (gateEndorsed(f) || supportPassed(f, p) || severityRank(eligibleSeverity(f)) >= minRank && worthInline(f)) {
+		if f.Line > 0 && commentable[f.File][f.Line] && (gateEndorsed(f) || supportPassed(f, p) || checkedLowPassed(f, p) || severityRank(eligibleSeverity(f)) >= minRank && worthInline(f)) {
 			candidates = append(candidates, f)
 		} else {
 			if f.Line <= 0 || !commentable[f.File][f.Line] {
@@ -564,7 +571,7 @@ func ShownForPolicy(f payload.Finding, p Policy) bool {
 	if !Publishable(f) {
 		return false
 	}
-	if gateEndorsed(f) || supportPassed(f, p) {
+	if gateEndorsed(f) || supportPassed(f, p) || checkedLowPassed(f, p) {
 		return true
 	}
 	p = p.withDefaults()
