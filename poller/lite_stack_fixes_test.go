@@ -7,7 +7,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"pr-review-server/pkg/grader"
 	"pr-review-server/pkg/reviewer/ensemble"
+	"pr-review-server/pkg/reviewer/html"
+	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/pkg/reviewer/types"
 )
@@ -144,4 +147,82 @@ func TestLiteFirstPassCheckerNamesTheTwinOfARewordedClaim(t *testing.T) {
 		assert.Equal(t, 1, rep.Twins)
 		assert.Equal(t, []int{2, 1}, merge.Support)
 	})
+}
+
+func TestGateFoldPointsAtTheSurvivorAddsSupportAndKeepsAHigherSeverity(t *testing.T) {
+	f := newGateFixture(t, gateModeOn, "alice", nil, nil)
+	f.review.Comments = []types.LineComment{
+		{ID: "FP-1", FilePath: "a.go", LineNumber: 3, Importance: "MEDIUM", CommentBody: "First-pass repeat of the finder point", Provenance: payload.ProvenanceCheckedFirstPass, Support: 1},
+		{ID: "E-1", FilePath: "a.go", LineNumber: 4, Importance: "MEDIUM", CommentBody: "The finder point", Support: 1},
+		{ID: "FP-2", FilePath: "b.go", LineNumber: 5, Importance: "MEDIUM", CommentBody: "First-pass repeat of a low note", Provenance: payload.ProvenanceCheckedFirstPass, Support: 1},
+		{FilePath: "b.go", LineNumber: 6, Importance: "LOW", CommentBody: "The low note", Support: 1},
+		{ID: "FP-3", FilePath: "c.go", LineNumber: 7, Importance: "LOW", CommentBody: "First-pass repeat of an earlier round", Provenance: payload.ProvenanceCheckedFirstPass, Support: 1},
+		{ID: "FP-4", FilePath: "d.go", LineNumber: 8, Importance: "LOW", CommentBody: "First-pass repeat of the unlabelled note", Provenance: payload.ProvenanceCheckedFirstPass, Support: 1},
+		{ID: "FP-5", FilePath: "a.go", LineNumber: 5, Importance: "LOW", CommentBody: "Second first-pass repeat of the finder point", Provenance: payload.ProvenanceCheckedFirstPass, Support: 1},
+	}
+	gateRunFn = func(_ context.Context, _ service.AgentConfig, _ service.Spawner, in service.GradeAgentInput) (*service.GradeAgentResult, error) {
+		dup := func(k int, of string) grader.Grade {
+			return grader.Grade{ID: in.Items[k].ID, Grade: "BAD", Category: "duplicate", DuplicateOf: of, Reason: "r"}
+		}
+		return &service.GradeAgentResult{Grades: []grader.Grade{
+			dup(0, in.Items[1].ID),
+			{ID: in.Items[1].ID, Grade: "GOOD", Category: "real-defect", Reason: "r"},
+			dup(2, in.Items[3].ID),
+			{ID: in.Items[3].ID, Grade: "OK", Category: "marginal-value", Reason: "r"},
+			dup(4, grader.DuplicateOfPrior),
+			dup(5, in.Items[3].ID),
+			dup(6, in.Items[1].ID),
+		}}, nil
+	}
+	rep := f.run()
+	c := f.review.Comments
+
+	assert.True(t, c[0].Inactive)
+	assert.Equal(t, service.StateMerged, c[0].State)
+	assert.Equal(t, "E-1", c[0].MergedInto)
+	assert.True(t, c[6].Inactive)
+	assert.Equal(t, "E-1", c[6].MergedInto)
+	assert.Equal(t, 2, c[1].Support)
+
+	assert.False(t, c[2].Inactive)
+	assert.Empty(t, c[2].State)
+	assert.Empty(t, c[2].MergedInto)
+	assert.Equal(t, "BAD", c[2].Verification.Gate)
+
+	assert.True(t, c[4].Inactive)
+	assert.Empty(t, c[4].MergedInto)
+
+	assert.True(t, c[5].Inactive)
+	assert.Equal(t, "b.go:6", c[5].MergedInto)
+	assert.Equal(t, 2, c[3].Support)
+
+	assert.Equal(t, 4, rep.Folded)
+	assert.Equal(t, 5, rep.Grades["BAD"])
+	stages := reportStages(&EnsembleReport{Gate: rep}, nil, "", stageModels{Gate: "grader"})
+	assert.Equal(t, "1 good, 1 ok, 1 bad, 4 folded as duplicates", stages[len(stages)-1].Detail)
+}
+
+func TestGateDetailCountsFoldedDuplicatesApartFromBad(t *testing.T) {
+	assert.Equal(t, "2 good, 1 folded as a duplicate", gateDetail(&GateReport{Status: "applied", Grades: map[string]int{"GOOD": 2, "BAD": 1}, Folded: 1}))
+	assert.Equal(t, "2 folded as duplicates", gateDetail(&GateReport{Status: "applied", Grades: map[string]int{"BAD": 2}, Folded: 2}))
+	assert.Equal(t, "1 good, 1 bad", gateDetail(&GateReport{Status: "applied", Grades: map[string]int{"GOOD": 1, "BAD": 1}}))
+}
+
+func TestReportHeaderAndGateRowAgreeOnBadAfterAFold(t *testing.T) {
+	bad := &types.Verification{Status: types.VerifySkipped, Gate: "BAD", GateCategory: "duplicate", GateReason: "r", GateApplied: true}
+	good := &types.Verification{Status: types.VerifySkipped, Gate: "GOOD", GateApplied: true}
+	comments := []types.LineComment{
+		{ID: "E-1", FilePath: "a.go", LineNumber: 4, Importance: "MEDIUM", CommentBody: "The finder point", Verification: good},
+		{ID: "FP-1", FilePath: "a.go", LineNumber: 3, Importance: "MEDIUM", CommentBody: "First-pass repeat", Provenance: payload.ProvenanceCheckedFirstPass,
+			Verification: bad, State: service.StateMerged, Inactive: true, MergedInto: "E-1", MergeBasis: "quality_gate"},
+		{FilePath: "SUMMARY", Summary: &types.SummaryBlock{Verdict: "approve_suggestions"}},
+	}
+	gate := &GateReport{Mode: gateModeOn, Status: "applied", Grades: map[string]int{"GOOD": 1, "BAD": 1}, Folded: 1}
+	stages := reportStages(&EnsembleReport{Gate: gate}, nil, "", stageModels{})
+	page, err := html.GenerateReportFrom(html.ReportInput{Comments: comments, PRNumber: 7, CommitSHA: "abc1234", Stages: stages})
+	require.NoError(t, err)
+	assert.Contains(t, page, "1 graded good")
+	assert.NotContains(t, page, "graded bad")
+	assert.NotContains(t, page, "1 bad")
+	assert.Contains(t, page, "1 good, 1 folded as a duplicate")
 }

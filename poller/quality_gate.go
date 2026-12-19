@@ -14,6 +14,7 @@ import (
 
 	"pr-review-server/pkg/grader"
 	"pr-review-server/pkg/publisher"
+	"pr-review-server/pkg/reviewer/ensemble"
 	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/pkg/reviewer/types"
@@ -35,6 +36,7 @@ type GateReport struct {
 	Dropped          int               `json:"dropped"`
 	Demoted          int               `json:"demoted"`
 	Lowered          int               `json:"lowered,omitempty"`
+	Folded           int               `json:"folded,omitempty"`
 	Retried          bool              `json:"retried,omitempty"`
 	CostUSD          float64           `json:"cost_usd"`
 	DurationMS       int64             `json:"duration_ms"`
@@ -235,6 +237,7 @@ func (p *Poller) runGate(ctx context.Context, exec *reviewExecution, run func(co
 		byID[g.ID] = g
 	}
 	var logged []gateItem
+	var folds []int
 	recordLineage := p.spansEnabled()
 	for k, it := range in.Items {
 		g, ok := byID[it.ID]
@@ -273,7 +276,7 @@ func (p *Poller) runGate(ctx context.Context, exec *reviewExecution, run func(co
 				rep.Dropped++
 				action = types.LineageActionDropped
 				if c.Provenance == payload.ProvenanceCheckedFirstPass && g.Category == gateCategoryDuplicate {
-					c.State, c.Inactive, c.MergeBasis = service.StateMerged, true, "quality_gate"
+					folds = append(folds, k)
 				}
 			}
 			if recordLineage && c.LineageID != "" {
@@ -301,11 +304,54 @@ func (p *Poller) runGate(ctx context.Context, exec *reviewExecution, run func(co
 		}
 		comments[index[k]] = c
 	}
+	rep.Folded = foldGateDuplicates(in.Items, byID, comments, index, folds)
 	rep.Status = "applied"
 	if !apply {
 		rep.Status = "recorded"
 	}
 	logGate(in, *rep, logged)
+}
+
+// foldGateDuplicates folds each first-pass duplicate into the finding it
+// repeats once every severity is final, and returns how many it folded. One
+// that outranks its survivor stays listed, so a MEDIUM never hides in a LOW.
+func foldGateDuplicates(items []grader.Item, grades map[string]grader.Grade, comments []types.LineComment, index, folds []int) int {
+	position := make(map[string]int, len(items))
+	for k, it := range items {
+		position[it.ID] = index[k]
+	}
+	folded := 0
+	boosted := map[int]bool{}
+	for _, k := range folds {
+		c := &comments[index[k]]
+		target := strings.TrimSpace(grades[items[k].ID].DuplicateOf)
+		if at, ok := position[target]; ok && !strings.EqualFold(target, grader.DuplicateOfPrior) {
+			survivor := &comments[at]
+			if ensemble.ImportanceRank(c.Importance) > ensemble.ImportanceRank(survivor.Importance) {
+				continue
+			}
+			c.MergedInto = gateMergeTarget(*survivor)
+			if survivor.Provenance != payload.ProvenanceCheckedFirstPass && !boosted[at] {
+				boosted[at] = true
+				survivor.Support++
+			}
+		}
+		c.State, c.Inactive, c.MergeBasis = service.StateMerged, true, "quality_gate"
+		folded++
+	}
+	return folded
+}
+
+// gateMergeTarget names a finding the way MergedInto does: its id, else its
+// file:line.
+func gateMergeTarget(c types.LineComment) string {
+	if c.ID != "" {
+		return c.ID
+	}
+	if c.LineNumber > 0 {
+		return c.FilePath + ":" + strconv.Itoa(c.LineNumber)
+	}
+	return c.FilePath
 }
 
 // gatePriors turns the "already raised" block into the grader's earlier
