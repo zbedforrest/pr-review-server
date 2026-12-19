@@ -413,10 +413,11 @@ func (p *Poller) finishLiteFirstPass(
 	checkCfg.BasePin = base.BasePin
 	rep.CheckModel = checkCfg.Model
 
+	reported := service.FirstPassReportedFindings(merge.Findings)
 	checkStart := time.Now().UTC()
 	checkRes, checkErr := runFirstPassCheckFn(ctx, checkCfg, p.agentSpawner, service.FirstPassCheckInput{
 		Owner: owner, Repo: repo, DefaultBranch: baseRef, PRNumber: number,
-		HeadSHA: sha, WorkDir: sharedDir, Diff: diff, Claims: claims, Slots: p.ensembleSlots,
+		HeadSHA: sha, WorkDir: sharedDir, Diff: diff, Claims: claims, Reported: reported, Slots: p.ensembleSlots,
 	})
 	checkEnd := time.Now().UTC()
 	if checkRes != nil {
@@ -444,7 +445,8 @@ func (p *Poller) finishLiteFirstPass(
 	rep.Accepted = len(accepted)
 	rep.Rejected = len(claims) - len(accepted)
 
-	twins, added := mergeFirstPassIntoEnsemble(merge, accepted, p.spansEnabled())
+	twinOf := service.FirstPassTwins(claims, checkRes.Decisions, reported)
+	twins, added := mergeFirstPassIntoEnsemble(merge, accepted, twinOf, p.spansEnabled())
 	rep.Twins = twins
 	rep.Added = added
 	if added > 0 {
@@ -472,7 +474,9 @@ func refreshMergeVerdict(merge *ensemble.MergeResult) {
 	merge.Summary = &summary
 }
 
-func mergeFirstPassIntoEnsemble(merge *ensemble.MergeResult, accepted []types.LineComment, recordLineage bool) (twins, added int) {
+// A claim the checker named a finder finding's twin (twinOf, by claim id),
+// or failing that one NearDuplicate matches, adds support instead of a finding.
+func mergeFirstPassIntoEnsemble(merge *ensemble.MergeResult, accepted []types.LineComment, twinOf map[string]string, recordLineage bool) (twins, added int) {
 	if merge == nil || len(accepted) == 0 {
 		return 0, 0
 	}
@@ -485,10 +489,17 @@ func mergeFirstPassIntoEnsemble(merge *ensemble.MergeResult, accepted []types.Li
 	boosted := make(map[int]bool, ensembleCount)
 	for _, fp := range accepted {
 		twinIdx := -1
-		for i := 0; i < ensembleCount; i++ {
+		if named := twinOf[fp.ID]; named != "" {
+			for i := 0; i < ensembleCount; i++ {
+				if merge.Findings[i].ID == named {
+					twinIdx = i
+					break
+				}
+			}
+		}
+		for i := 0; twinIdx < 0 && i < ensembleCount; i++ {
 			if service.NearDuplicate(merge.Findings[i], fp) {
 				twinIdx = i
-				break
 			}
 		}
 		if twinIdx >= 0 {

@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/types"
 )
@@ -267,4 +270,35 @@ func TestRunFirstPassCheckUsesSharedCheckoutReadOnlyToolsAndReportsUsage(t *test
 	if res.CostUSD != 0.14 || res.InputTokens != 500 || res.OutputTokens != 120 || len(res.Decisions) != 1 {
 		t.Fatalf("unexpected checker result: %+v", res)
 	}
+}
+
+func TestFirstPassCheckPromptListsSameFileFinderFindings(t *testing.T) {
+	claims := []FirstPassClaim{
+		{ID: "FP-1", Comment: types.LineComment{FilePath: "./a.go", LineNumber: 12, CommentBody: "Crash when the argument is omitted."}},
+		{ID: "FP-2", Comment: types.LineComment{FilePath: "c.go", LineNumber: 2, CommentBody: "Wrong constant."}},
+	}
+	reported := FirstPassReportedFindings([]types.LineComment{
+		{ID: "E-1", FilePath: "a.go", LineNumber: 10, CommentBody: "Handle dereferences x in a.go before the guard. More detail follows."},
+		{ID: "E-2", FilePath: "b.go", LineNumber: 4, CommentBody: "Retry loop never backs off."},
+		{ID: "E-3", FilePath: "a.go", Inactive: true, CommentBody: "folded"},
+		{FilePath: "SUMMARY", CommentBody: "summary"},
+	})
+	require.Len(t, reported, 2)
+
+	prompt := BuildFirstPassCheckPromptWithReported(claims, reported, "")
+	assert.Contains(t, prompt, "### FP-1 (a.go:12)\nCrash when the argument is omitted.\nAlready reported in this file by another reviewer:\n- E-1 (a.go:10): Handle dereferences x in a.go before the guard.\n\n### FP-2 (c.go:2)\nWrong constant.\n\n#")
+	assert.NotContains(t, prompt, "E-2")
+	assert.NotContains(t, prompt, "E-3")
+	assert.Contains(t, prompt, "- duplicate_of_finding: ")
+	assert.Contains(t, prompt, `"duplicate_of": "", "duplicate_of_finding": "", "impact"`)
+
+	assert.Equal(t, BuildFirstPassCheckPrompt(claims, "d"), BuildFirstPassCheckPromptWithReported(claims, reported[1:], "d"))
+	assert.NotContains(t, BuildFirstPassCheckPrompt(claims, "d"), "duplicate_of_finding")
+
+	decisions, err := ParseFirstPassCheckReply(`[{"id":"FP-1","claim_correct":"yes","reachable_today":"yes","duplicate_of":"","duplicate_of_finding":" e-1 "},
+		{"id":"FP-2","claim_correct":"yes","reachable_today":"yes","duplicate_of_finding":"E-1"}]`)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"FP-1": "E-1"}, FirstPassTwins(claims, decisions, reported))
+	decisions[0].ReachableToday = "no"
+	assert.Empty(t, FirstPassTwins(claims, decisions, reported))
 }

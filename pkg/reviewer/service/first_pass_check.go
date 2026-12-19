@@ -16,6 +16,7 @@ import (
 
 	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/types"
+	"pr-review-server/pkg/textcut"
 )
 
 const (
@@ -30,6 +31,7 @@ const (
 	firstPassContractMaxRunes   = 500
 	firstPassHeadlineMaxRunes   = 140
 	firstPassSubjectPathMaxRune = 300
+	firstPassReportedMaxRunes   = 200
 )
 
 type FirstPassClaim struct {
@@ -45,9 +47,20 @@ type FirstPassCheckDecision struct {
 	Severity       string `json:"severity"`
 	Kind           string `json:"kind"`
 	DuplicateOf    string `json:"duplicate_of"`
-	Impact         string `json:"impact"`
-	Trigger        string `json:"trigger"`
-	Evidence       string `json:"evidence"`
+	// DuplicateOfFinding names the finder finding that states the same defect.
+	DuplicateOfFinding string `json:"duplicate_of_finding"`
+	Impact             string `json:"impact"`
+	Trigger            string `json:"trigger"`
+	Evidence           string `json:"evidence"`
+}
+
+// FirstPassReportedFinding is a finder finding the checker may name as the
+// one a claim repeats.
+type FirstPassReportedFinding struct {
+	ID       string
+	File     string
+	Line     int
+	Headline string
 }
 
 type FirstPassCheckInput struct {
@@ -57,6 +70,7 @@ type FirstPassCheckInput struct {
 	WorkDir                    string
 	Diff                       string
 	Claims                     []FirstPassClaim
+	Reported                   []FirstPassReportedFinding
 	Slots                      chan struct{}
 }
 
@@ -281,8 +295,38 @@ func DeduplicateFirstPassClaims(samples [][]types.LineComment, recordLineage boo
 	return listed, deduped
 }
 
+// FirstPassReportedFindings lists the finder findings a claim could repeat.
+func FirstPassReportedFindings(findings []types.LineComment) []FirstPassReportedFinding {
+	var out []FirstPassReportedFinding
+	for _, f := range findings {
+		file := normClaimPath(f.FilePath)
+		if f.Inactive || f.ID == "" || file == "" || f.FilePath == "SUMMARY" || f.FilePath == "CHECK" {
+			continue
+		}
+		headline := ""
+		if f.FindingContract != nil {
+			headline = f.FindingContract.Headline
+		}
+		if strings.TrimSpace(headline) == "" {
+			headline = textcut.FirstSentence(sanitizeContractField(f.CommentBody, firstPassContractMaxRunes))
+		}
+		out = append(out, FirstPassReportedFinding{
+			ID: f.ID, File: file, Line: f.LineNumber,
+			Headline: textcut.Clamp(sanitizeContractField(headline, firstPassContractMaxRunes), firstPassReportedMaxRunes),
+		})
+	}
+	return out
+}
+
 func BuildFirstPassCheckPrompt(claims []FirstPassClaim, diff string) string {
+	return BuildFirstPassCheckPromptWithReported(claims, nil, diff)
+}
+
+// BuildFirstPassCheckPromptWithReported lists under each claim the finder
+// findings in its file. With none to list the prompt is the plain one.
+func BuildFirstPassCheckPromptWithReported(claims []FirstPassClaim, reported []FirstPassReportedFinding, diff string) string {
 	var cb strings.Builder
+	listed := false
 	for i, c := range claims {
 		if i > 0 {
 			cb.WriteString("\n")
@@ -292,6 +336,24 @@ func BuildFirstPassCheckPrompt(claims []FirstPassClaim, diff string) string {
 			loc = fmt.Sprintf("%s:%d", loc, c.Comment.LineNumber)
 		}
 		fmt.Fprintf(&cb, "### %s (%s)\n%s\n", c.ID, loc, strings.TrimSpace(c.Comment.CommentBody))
+		sameFile := reportedInFile(reported, c.Comment.FilePath)
+		if len(sameFile) == 0 {
+			continue
+		}
+		listed = true
+		cb.WriteString("Already reported in this file by another reviewer:\n")
+		for _, r := range sameFile {
+			rloc := r.File
+			if r.Line > 0 {
+				rloc = fmt.Sprintf("%s:%d", r.File, r.Line)
+			}
+			fmt.Fprintf(&cb, "- %s (%s): %s\n", r.ID, rloc, r.Headline)
+		}
+	}
+	twinRule, twinField := "", ""
+	if listed {
+		twinRule = "\n- duplicate_of_finding: the id of a finding listed under this claim as already reported that states the same defect (same root cause, same fix), else \"\". Different words for one defect still count, and a different defect on the same line does not."
+		twinField = `, "duplicate_of_finding": ""`
 	}
 	return fmt.Sprintf(`The current directory holds a repository exactly as of a pull request's head commit. Read files with Read, Grep and Glob. Paths are relative to the current directory. There is no git history.
 
@@ -308,11 +370,22 @@ A fast reviewer that saw only the changed files and the diff, with no way to loo
 - reachable_today: "yes" only if you can name one concrete trigger that works with the code at this commit (an input, setting, state or command the project supports today) leading to a wrong result a user, caller or operator would observe. "no" if it needs code, callers, configuration or data that do not exist yet, or if it is only a style, wording, documentation or test-quality point. "cannot_tell" otherwise.
 - severity: "critical" for data loss, a security hole, an outage or a broken build or deploy under normal use. "medium" for user-visible wrong behaviour or a broken step under realistic use. "low" otherwise.
 - kind: one of "production_behavior", "security_risk", "operational_risk", "test_quality", "description_drift", "design_opinion".
-- duplicate_of: the id of an earlier claim in this list that states the same problem, else "".
+- duplicate_of: the id of an earlier claim in this list that states the same problem, else "".%s
 
 Reply with ONLY one JSON array, one object per claim, in the same order, no prose and no code fence:
-[{"id": "FP-1", "claim_correct": "...", "reachable_today": "...", "severity": "...", "kind": "...", "duplicate_of": "", "impact": "one sentence: what goes wrong today, or empty", "trigger": "one sentence, or empty", "evidence": "file:line references"}]`,
-		strings.TrimSpace(cb.String()), strings.TrimSpace(diff))
+[{"id": "FP-1", "claim_correct": "...", "reachable_today": "...", "severity": "...", "kind": "...", "duplicate_of": ""%s, "impact": "one sentence: what goes wrong today, or empty", "trigger": "one sentence, or empty", "evidence": "file:line references"}]`,
+		strings.TrimSpace(cb.String()), strings.TrimSpace(diff), twinRule, twinField)
+}
+
+func reportedInFile(reported []FirstPassReportedFinding, file string) []FirstPassReportedFinding {
+	want := normClaimPath(file)
+	var out []FirstPassReportedFinding
+	for _, r := range reported {
+		if want != "" && normClaimPath(r.File) == want {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func ParseFirstPassCheckReply(raw string) ([]FirstPassCheckDecision, error) {
@@ -452,7 +525,7 @@ func buildFirstPassFindingContract(claim FirstPassClaim, d FirstPassCheckDecisio
 	return fc
 }
 
-func EvaluateFirstPassDecisions(claims []FirstPassClaim, decisions []FirstPassCheckDecision, recordLineage bool) (accepted []types.LineComment, rejected []types.LineComment) {
+func firstPassDecisionsByID(claims []FirstPassClaim, decisions []FirstPassCheckDecision) map[string]FirstPassCheckDecision {
 	byID := make(map[string]FirstPassCheckDecision, len(decisions))
 	for i, d := range decisions {
 		id := strings.TrimSpace(d.ID)
@@ -465,6 +538,36 @@ func EvaluateFirstPassDecisions(claims []FirstPassClaim, decisions []FirstPassCh
 			}
 		}
 	}
+	return byID
+}
+
+// FirstPassTwins maps each accepted claim to the finder finding the checker
+// says states the same defect. An id that was not listed under the claim is
+// ignored, and a rejected claim never has a twin.
+func FirstPassTwins(claims []FirstPassClaim, decisions []FirstPassCheckDecision, reported []FirstPassReportedFinding) map[string]string {
+	byID := firstPassDecisionsByID(claims, decisions)
+	twins := map[string]string{}
+	for _, claim := range claims {
+		d, ok := byID[claim.ID]
+		if !ok || !FirstPassDecisionAccepted(d) {
+			continue
+		}
+		named := strings.TrimSpace(d.DuplicateOfFinding)
+		if named == "" {
+			continue
+		}
+		for _, r := range reportedInFile(reported, claim.Comment.FilePath) {
+			if strings.EqualFold(r.ID, named) {
+				twins[claim.ID] = r.ID
+				break
+			}
+		}
+	}
+	return twins
+}
+
+func EvaluateFirstPassDecisions(claims []FirstPassClaim, decisions []FirstPassCheckDecision, recordLineage bool) (accepted []types.LineComment, rejected []types.LineComment) {
+	byID := firstPassDecisionsByID(claims, decisions)
 	acceptedIdx := 0
 	for _, claim := range claims {
 		d, ok := byID[claim.ID]
@@ -574,7 +677,7 @@ func RunFirstPassCheck(ctx context.Context, cfg AgentConfig, spawner Spawner, in
 	for _, c := range in.Claims {
 		commentedFiles[normClaimPath(c.Comment.FilePath)] = true
 	}
-	prompt := BuildFirstPassCheckPrompt(in.Claims, FilterDiffForFiles(in.Diff, commentedFiles))
+	prompt := BuildFirstPassCheckPromptWithReported(in.Claims, in.Reported, FilterDiffForFiles(in.Diff, commentedFiles))
 
 	credentialKey, credentialValue := "ANTHROPIC_API_KEY", cfg.AnthropicAPIKey
 	if runtime.backend == AgentBackendOpenRouter {
