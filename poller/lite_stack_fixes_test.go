@@ -13,6 +13,7 @@ import (
 	"pr-review-server/pkg/grader"
 	"pr-review-server/pkg/reviewer/ensemble"
 	"pr-review-server/pkg/reviewer/html"
+	"pr-review-server/pkg/reviewer/llm"
 	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/runconfig"
 	"pr-review-server/pkg/reviewer/service"
@@ -291,4 +292,34 @@ func TestLiteEffectiveConfigRecordsTheLiteFirstPassOnlyWhenItIsOn(t *testing.T) 
 	classicOn, err := prepare(runconfig.Overrides{Profile: &classic})
 	require.NoError(t, err)
 	assert.Nil(t, classicOn.Config.Effective.Ensemble)
+}
+
+func TestCancelledLiteFirstPassSampleIsRecordedAsCancelled(t *testing.T) {
+	orig := newLiteFirstPassClient
+	t.Cleanup(func() { newLiteFirstPassClient = orig })
+	newLiteFirstPassClient = func(*Poller) (llm.IClient, service.FirstPassInfo, error) {
+		return &stubFirstPassClient{fn: func(ctx context.Context, _ int, _ string) (llm.ReviewCall, error) {
+			<-ctx.Done()
+			return llm.ReviewCall{}, ctx.Err()
+		}}, service.FirstPassInfo{Provider: "openrouter", Backend: "openrouter_api", Model: "acme/first-pass"}, nil
+	}
+	cfg := testConfig()
+	cfg.LiteFirstPass = true
+	p := &Poller{cfg: cfg}
+	exec := &reviewExecution{Job: ReviewJob{RunID: "run-acme-cancel-1"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	out := p.runLiteFirstPassSamples(ctx, exec, "", "body", "", nil, 1)
+	require.ErrorIs(t, out.err, context.Canceled)
+
+	ev, ok := exec.providerAttempt("first_pass", 1, 1)
+	require.True(t, ok)
+	assert.Equal(t, "failed", ev.Status)
+	assert.Equal(t, "cancelled", ev.StopReason)
+	assert.Equal(t, "context_canceled", ev.ErrorCode)
+	assert.Equal(t, "cancelled", spanStatusFromAttemptEvent(ev))
+
+	ev.StopReason, ev.ErrorCode = "error", "first_pass_failed"
+	assert.Equal(t, "failed", spanStatusFromAttemptEvent(ev))
 }

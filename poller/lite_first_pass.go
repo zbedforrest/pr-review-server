@@ -229,6 +229,9 @@ func (p *Poller) runLiteFirstPassSamples(ctx context.Context, execution *reviewE
 				if isWallClockTimeout(ctx, callErr) {
 					ev.StopReason = "wall_clock_timeout"
 					ev.ErrorCode = "deadline_exceeded"
+				} else if errors.Is(callErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+					ev.StopReason = "cancelled"
+					ev.ErrorCode = "context_canceled"
 				}
 				p.recordAuxStageAttempt(execution, true, ev)
 				results[idx] = sampleOut{
