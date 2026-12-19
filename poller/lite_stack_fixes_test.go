@@ -11,6 +11,7 @@ import (
 	"pr-review-server/pkg/reviewer/ensemble"
 	"pr-review-server/pkg/reviewer/html"
 	"pr-review-server/pkg/reviewer/payload"
+	"pr-review-server/pkg/reviewer/runconfig"
 	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/pkg/reviewer/types"
 )
@@ -225,4 +226,15 @@ func TestReportHeaderAndGateRowAgreeOnBadAfterAFold(t *testing.T) {
 	assert.NotContains(t, page, "graded bad")
 	assert.NotContains(t, page, "1 bad")
 	assert.Contains(t, page, "1 good, 1 folded as a duplicate")
+}
+
+func TestAgentStageEntryLogNamesTheLiteFirstPassWhenItRuns(t *testing.T) {
+	lite := runconfig.Effective{Profile: runconfig.ProfileLite, Ensemble: &runconfig.Ensemble{Runs: 3}}
+	classic := runconfig.Effective{Profile: runconfig.ProfileLiteClassic}
+	full := runconfig.Effective{Profile: runconfig.ProfileFull, FirstPass: runconfig.FirstPass{Enabled: true, Samples: 1}}
+
+	assert.Equal(t, "[REVIEWER] PR 7: lite profile, entering agent stage with the Lite first pass beside it", agentStageEntryLog(7, lite, true, 0))
+	assert.Equal(t, "[REVIEWER] PR 7: lite profile, entering agent stage without a first pass", agentStageEntryLog(7, lite, false, 0))
+	assert.Equal(t, "[REVIEWER] PR 7: lite_classic profile, entering agent stage without a first pass", agentStageEntryLog(7, classic, true, 0))
+	assert.Equal(t, "[REVIEWER] PR 7: first pass done (comments=4), entering agent stage", agentStageEntryLog(7, full, true, 4))
 }
