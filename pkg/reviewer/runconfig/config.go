@@ -147,7 +147,7 @@ type Policy struct {
 	// DefaultProfile applies when a caller names no profile; "" means full.
 	DefaultProfile string
 	// LiteFirstPass is the first pass the deployment runs beside the lite
-	// ensemble; nil when that switch is off. A request cannot set it.
+	// ensemble, nil when that switch is off. A request cannot set it.
 	LiteFirstPass *FirstPass
 }
 
