@@ -435,3 +435,16 @@ func TestFoldLabelNamesTheVerdictWithoutRepeatingTheStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckedFirstPassFindingShowsAReadablePill(t *testing.T) {
+	c := types.LineComment{FilePath: "a.go", LineNumber: 3, Importance: "MEDIUM", CommentBody: "B returns the wrong value.", Provenance: "first_pass"}
+	group, pill, class := findingGroupFor(c)
+	assert.Equal(t, groupNeedsCheck, group)
+	assert.Equal(t, "FIRST PASS · UNVERIFIED", pill)
+	assert.Equal(t, "unverified", class)
+
+	page, err := GenerateReportFrom(ReportInput{Comments: []types.LineComment{c}, PRNumber: 7, CommitSHA: "abc1234"})
+	require.NoError(t, err)
+	assert.Contains(t, page, "FIRST PASS · UNVERIFIED")
+	assert.NotContains(t, page, "FIRST_PASS")
+}

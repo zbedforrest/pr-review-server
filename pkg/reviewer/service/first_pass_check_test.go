@@ -14,6 +14,7 @@ import (
 
 	"pr-review-server/pkg/reviewer/payload"
 	"pr-review-server/pkg/reviewer/types"
+	"pr-review-server/pkg/textcut"
 )
 
 func TestNearDuplicateAndCrossSampleDeduplication(t *testing.T) {
@@ -301,4 +302,27 @@ func TestFirstPassCheckPromptListsSameFileFinderFindings(t *testing.T) {
 	assert.Equal(t, map[string]string{"FP-1": "E-1"}, FirstPassTwins(claims, decisions, reported))
 	decisions[0].ReachableToday = "no"
 	assert.Empty(t, FirstPassTwins(claims, decisions, reported))
+}
+
+func TestFirstPassHeadlineEndsAtASentenceOrClauseBoundary(t *testing.T) {
+	headline := func(impact string) string {
+		claims := []FirstPassClaim{{ID: "FP-1", Comment: types.LineComment{FilePath: "a.go", LineNumber: 3, CommentBody: "claim"}}}
+		accepted, _ := EvaluateFirstPassDecisions(claims, []FirstPassCheckDecision{
+			{ID: "FP-1", ClaimCorrect: "yes", ReachableToday: "yes", Severity: "medium", Kind: "production_behavior", Impact: impact},
+		}, false)
+		require.Len(t, accepted, 1)
+		require.NotNil(t, accepted[0].FindingContract)
+		return accepted[0].FindingContract.Headline
+	}
+
+	assert.Equal(t, "Handle in a.go panics on nil x", headline("Handle in a.go panics on nil x. Callers in b.go pass nil."))
+	assert.Equal(t, "When the retry budget in pkg/queue/worker.go is exhausted the job is acknowledged anyway […]",
+		headline("When the retry budget in pkg/queue/worker.go is exhausted the job is acknowledged anyway, so a message that failed every attempt is dropped without reaching the dead letter queue and nobody is alerted. A second sentence."))
+
+	long := headline("The new cache key omits the tenant id which means two tenants that request the same report path within the window receive data that belongs to the other tenant until the entry expires")
+	assert.LessOrEqual(t, len([]rune(long)), firstPassHeadlineMaxRunes)
+	assert.True(t, strings.HasSuffix(long, textcut.Marker), long)
+	words := strings.Fields(strings.TrimSuffix(long, textcut.Marker))
+	assert.NotContains(t, []string{"the", "to", "that", "and", "which", "until", "within"}, words[len(words)-1], long)
+	assert.True(t, strings.HasPrefix("The new cache key omits the tenant id which means two tenants that request the same report path within the window receive data that belongs to the other tenant until the entry expires", strings.TrimSuffix(long, textcut.Marker)+" "), long)
 }

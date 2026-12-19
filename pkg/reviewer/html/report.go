@@ -612,7 +612,7 @@ func findingGroup(provenance string) (group, pill, class string) {
 	case payload.ProvenanceMechanical:
 		return groupMechanical, "MECHANICAL", "mechanical"
 	}
-	label := strings.ToUpper(strings.ReplaceAll(provenance, "-", " "))
+	label := strings.ToUpper(strings.NewReplacer("-", " ", "_", " ").Replace(provenance))
 	return groupNeedsCheck, label + " · UNVERIFIED", "unverified"
 }
 

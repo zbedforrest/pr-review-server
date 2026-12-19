@@ -470,6 +470,13 @@ func firstSentenceOrLine(s string, maxRunes int) string {
 	return clean
 }
 
+// firstPassHeadline is the impact's first sentence, cut at a sentence, clause
+// or word boundary when it is still too long.
+func firstPassHeadline(impact string) string {
+	sentence := strings.TrimSpace(textcut.FirstSentence(sanitizeContractField(impact, firstPassContractMaxRunes)))
+	return textcut.ClampWith(sentence, firstPassHeadlineMaxRunes, textcut.Options{KeepProblemClause: true})
+}
+
 func buildFirstPassFindingContract(claim FirstPassClaim, d FirstPassCheckDecision) *types.FindingContract {
 	kind := strings.ToLower(strings.TrimSpace(d.Kind))
 	switch kind {
@@ -496,7 +503,7 @@ func buildFirstPassFindingContract(claim FirstPassClaim, d FirstPassCheckDecisio
 	if path == "" {
 		path = "unknown"
 	}
-	headline := firstSentenceOrLine(impact, firstPassHeadlineMaxRunes)
+	headline := firstPassHeadline(impact)
 	fc := &types.FindingContract{
 		SchemaVersion:     types.FindingContractSchemaVersion,
 		FindingKind:       kind,
