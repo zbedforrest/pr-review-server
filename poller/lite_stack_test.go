@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"pr-review-server/config"
 	"pr-review-server/db"
 	"pr-review-server/github"
 	"pr-review-server/pkg/grader"
@@ -603,4 +604,18 @@ func TestLiteFirstPassTwinAddsSupportSkipsVerifierRunsGateAndRecordsTelemetry(t 
 	}
 	assert.Contains(t, stageNames, "First pass")
 	assert.Contains(t, stageNames, "First-pass check")
+}
+
+func TestLiteFirstPassModelOverridesOnlyTheLiteFirstPass(t *testing.T) {
+	p := &Poller{cfg: &config.Config{FirstPassProvider: "openrouter", FirstPassModel: "vendor/full-model"}}
+	if _, model := p.effectiveFirstPassIdentity(liteFirstPassIdentity(p.cfg)); model != "vendor/full-model" {
+		t.Fatalf("unset: lite first pass uses %q, want the deployment model", model)
+	}
+	p.cfg.LiteFirstPassModel = "vendor/lite-model"
+	if _, model := p.effectiveFirstPassIdentity(liteFirstPassIdentity(p.cfg)); model != "vendor/lite-model" {
+		t.Fatalf("set: lite first pass uses %q, want vendor/lite-model", model)
+	}
+	if _, model := p.effectiveFirstPassIdentity(runconfig.FirstPass{}); model != "vendor/full-model" {
+		t.Fatalf("full first pass uses %q, want vendor/full-model", model)
+	}
 }

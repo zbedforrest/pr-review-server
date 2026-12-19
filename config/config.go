@@ -281,6 +281,7 @@ type Config struct {
 	PublishSupportBar           bool
 	LiteFirstPass               bool
 	LiteFirstPassSamples        int
+	LiteFirstPassModel          string // empty = FirstPassModel
 	// AutoReviewSyncDebounceSec of 0 admits every push at once.
 	AutoReviewSyncDebounceSec   int
 	AutoReviewSkipUnchangedDiff bool
@@ -648,6 +649,7 @@ func Load() *Config {
 		ReviewTranscripts:           reviewTranscriptPolicy(os.Getenv("REVIEW_TRANSCRIPTS")),
 		LiteFirstPass:               onOffSwitch("LITE_FIRST_PASS", os.Getenv("LITE_FIRST_PASS")),
 		LiteFirstPassSamples:        getPositiveEnvIntOrDefault("LITE_FIRST_PASS_SAMPLES", 2),
+		LiteFirstPassModel:          strings.TrimSpace(os.Getenv("LITE_FIRST_PASS_MODEL")),
 		PublishSupportBar:           onOffSwitch("PUBLISH_SUPPORT_BAR", os.Getenv("PUBLISH_SUPPORT_BAR")),
 	}
 }

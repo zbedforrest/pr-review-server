@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"pr-review-server/config"
 	"pr-review-server/pkg/reviewer/ensemble"
 	"pr-review-server/pkg/reviewer/llm"
 	"pr-review-server/pkg/reviewer/payload"
@@ -69,7 +70,7 @@ type liteFirstPassSamplesOutcome struct {
 
 var (
 	newLiteFirstPassClient = func(p *Poller) (llm.IClient, service.FirstPassInfo, error) {
-		return p.firstPassClientForRun(runconfig.FirstPass{})
+		return p.firstPassClientForRun(liteFirstPassIdentity(p.cfg))
 	}
 	runFirstPassCheckFn = service.RunFirstPassCheck
 	liteFirstPassWallFn = func(p *Poller) time.Duration {
@@ -103,6 +104,15 @@ func (p *Poller) liteFirstPassTimeoutAllowance() time.Duration {
 		return time.Duration(p.cfg.VerifyAgentWallClockSec) * time.Second
 	}
 	return 420 * time.Second
+}
+
+// liteFirstPassIdentity is the Lite first pass's own model on the deployment's
+// first-pass provider, or the deployment default when none is set.
+func liteFirstPassIdentity(cfg *config.Config) runconfig.FirstPass {
+	if cfg == nil || cfg.LiteFirstPassModel == "" {
+		return runconfig.FirstPass{}
+	}
+	return runconfig.FirstPass{Provider: cfg.FirstPassProvider, Model: cfg.LiteFirstPassModel}
 }
 
 func (p *Poller) startLiteFirstPass(parentCtx context.Context, execution *reviewExecution, sharedDir string, result *service.ReviewResult) *liteFirstPassHandle {
