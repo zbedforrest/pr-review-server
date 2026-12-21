@@ -47,6 +47,10 @@ func ChildEnvironment(base []string, credentialKey, credentialValue string) []st
 	if credentialValue != "" {
 		environment = append(environment, credentialKey+"="+credentialValue)
 	}
+	if credentialKey == "ANTHROPIC_API_KEY" {
+		// The startup check pins the CLI version, so a child must not replace it.
+		environment = append(environment, "DISABLE_AUTOUPDATER=1")
+	}
 	return environment
 }
 

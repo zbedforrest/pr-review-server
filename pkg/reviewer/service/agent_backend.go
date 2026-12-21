@@ -78,7 +78,7 @@ func resolveAgentRuntime(cfg AgentConfig) (agentRuntime, error) {
 		}
 		return agentRuntime{
 			backend:             backend,
-			command:             "claude",
+			command:             claudeCommand,
 			model:               model,
 			effort:              effort,
 			parseStream:         parseFn,
@@ -99,7 +99,7 @@ func resolveAgentRuntime(cfg AgentConfig) (agentRuntime, error) {
 		}
 		return agentRuntime{
 			backend:           backend,
-			command:           "codex",
+			command:           codexCommand,
 			model:             model,
 			effort:            effort,
 			openRouterBaseURL: baseURL,
@@ -224,8 +224,17 @@ var tomlSafePath = regexp.MustCompile(`^/[A-Za-z0-9._/@+-]+$`)
 // A directory that cannot be named safely in the profile is an error: the
 // run must fail rather than start with unscoped reads.
 func (r agentRuntime) confinedTo(args []string, dirs ...string) ([]string, error) {
-	if runconfig.AgentShellEnabled() || len(dirs) == 0 {
+	if runconfig.AgentShellEnabled() {
 		return args, nil
+	}
+	// An empty directory would resolve to the server's own working directory.
+	if len(dirs) == 0 {
+		return nil, fmt.Errorf("agent: no directory to confine the run to")
+	}
+	for _, dir := range dirs {
+		if strings.TrimSpace(dir) == "" {
+			return nil, fmt.Errorf("agent: empty directory in the confinement list")
+		}
 	}
 	if r.backend == AgentBackendClaude {
 		for _, dir := range dirs[1:] {

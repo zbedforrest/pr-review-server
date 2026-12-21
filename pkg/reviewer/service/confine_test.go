@@ -109,3 +109,16 @@ func TestCodexRunIsRefusedWhenADirectoryCannotBeNamedInTheProfile(t *testing.T) 
 		t.Errorf("a directory that does not exist was accepted: %v", got)
 	}
 }
+
+func TestRunIsRefusedWithoutADirectoryToConfineItTo(t *testing.T) {
+	for _, backend := range []string{AgentBackendClaude, AgentBackendOpenRouter} {
+		runtime := agentRuntime{backend: backend}
+		plain := []string{"exec", "--sandbox", "read-only"}
+		if got, err := runtime.confinedTo(plain); err == nil {
+			t.Errorf("%s: no directories accepted: %v", backend, got)
+		}
+		if got, err := runtime.confinedTo(plain, "/clones/pr1", ""); err == nil {
+			t.Errorf("%s: empty directory accepted: %v", backend, got)
+		}
+	}
+}

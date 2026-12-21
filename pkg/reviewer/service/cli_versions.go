@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"regexp"
 	"time"
+
+	"pr-review-server/pkg/reviewer/llm"
 )
 
 // The confinement of agent children (no shell, restricted reads, the Codex
@@ -19,6 +21,11 @@ const (
 	VerifiedCodexVersion      = "0.179.0"
 )
 
+const (
+	claudeCommand = "claude"
+	codexCommand  = "codex"
+)
+
 var cliVersionPattern = regexp.MustCompile(`\d+\.\d+\.\d+`)
 
 type cliVersionRunner func(ctx context.Context, command string) (string, error)
@@ -28,9 +35,9 @@ func runCLIVersion(ctx context.Context, command string) (string, error) {
 	return string(out), err
 }
 
-// CheckAgentCLIVersions returns an error naming every installed agent CLI
-// whose version is not the verified one. A CLI that is not installed is
-// skipped: a deployment that never runs it has nothing to confine.
+// CheckAgentCLIVersions returns an error naming every agent CLI that is
+// missing or whose version is not the verified one. It asks the same
+// commands the review stages spawn.
 func CheckAgentCLIVersions(ctx context.Context) error {
 	return checkAgentCLIVersions(ctx, runCLIVersion)
 }
@@ -38,15 +45,16 @@ func CheckAgentCLIVersions(ctx context.Context) error {
 func checkAgentCLIVersions(ctx context.Context, run cliVersionRunner) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	clis := []struct{ command, verified string }{
+		{claudeCommand, VerifiedClaudeCodeVersion},
+		{codexCommand, VerifiedCodexVersion},
+	}
+	if override := llm.ClaudeCodeCommand(); override != claudeCommand {
+		clis = append(clis, struct{ command, verified string }{override, VerifiedClaudeCodeVersion})
+	}
 	var problems []error
-	for _, cli := range []struct{ command, verified string }{
-		{"claude", VerifiedClaudeCodeVersion},
-		{"codex", VerifiedCodexVersion},
-	} {
+	for _, cli := range clis {
 		out, err := run(ctx, cli.command)
-		if errors.Is(err, exec.ErrNotFound) {
-			continue
-		}
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s --version: %w", cli.command, err))
 			continue

@@ -31,8 +31,8 @@ func TestAgentCLIVersionCheck(t *testing.T) {
 	if err := checkAgentCLIVersions(context.Background(), fakeCLIVersions(verified)); err != nil {
 		t.Fatalf("verified versions rejected: %v", err)
 	}
-	if err := checkAgentCLIVersions(context.Background(), fakeCLIVersions(map[string]string{"claude": verified["claude"]})); err != nil {
-		t.Fatalf("a CLI that is not installed must be skipped: %v", err)
+	if err := checkAgentCLIVersions(context.Background(), fakeCLIVersions(map[string]string{"claude": verified["claude"]})); err == nil {
+		t.Fatal("a missing CLI was accepted")
 	}
 	for name, versions := range map[string]map[string]string{
 		"older codex":  {"claude": verified["claude"], "codex": "codex-cli 0.155.0\n"},
