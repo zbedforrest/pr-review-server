@@ -504,6 +504,7 @@ func RunAgentReview(
 		_ = observeProviderAttempt(agentCfg.AttemptObserver, startedEvent)
 		return nil, fmt.Errorf("agent: spawn %s: %w", runtime.command, err)
 	}
+	proc = redactChildOutput(proc, childEnv, agentCfg.GitHubToken)
 	log.Printf("%s %s spawned, streaming output to %s", logPrefix, runtime.command, logPath)
 	var agentCompletedAt time.Time
 	var parseResult *agentParseResult
@@ -1835,14 +1836,12 @@ func runGitWithToken(ctx context.Context, cwd, token string, args ...string) (st
 	return string(out), err
 }
 
-// redactToken replaces any literal occurrence of token in s with "***".
-// Used before including git output in error messages so an authenticated
-// clone URL echoed by git can't leak the GitHub installation token.
+// redactToken replaces token in s with "***", in every form redactSecrets
+// knows. Used before including git output in error messages so an
+// authenticated clone URL echoed by git can't leak the GitHub installation
+// token.
 func redactToken(s, token string) string {
-	if token == "" {
-		return s
-	}
-	return strings.ReplaceAll(s, token, "***")
+	return redactSecrets(s, token)
 }
 
 func runGit(ctx context.Context, cwd string, args ...string) (string, error) {

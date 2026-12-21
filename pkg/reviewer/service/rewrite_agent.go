@@ -81,6 +81,7 @@ func RunRewrite(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rewrit
 	if err != nil {
 		return nil, fmt.Errorf("rewrite: spawn %s: %w", runtime.command, err)
 	}
+	proc = redactChildOutput(proc, childEnv, cfg.GitHubToken)
 	stderrOutput := collectStderr(proc)
 	logPath := filepath.Join(dir, "stream.jsonl")
 	logFile, err := os.Create(logPath)

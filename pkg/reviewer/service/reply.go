@@ -175,6 +175,7 @@ func RunAgentReply(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rep
 	if err != nil {
 		return nil, fmt.Errorf("reply: spawn %s: %w", runtime.command, err)
 	}
+	proc = redactChildOutput(proc, childEnv, cfg.GitHubToken)
 	stderrOutput := collectStderr(proc)
 	logFile, err := os.Create(logPath)
 	if err != nil {

@@ -703,6 +703,7 @@ func RunFirstPassCheck(ctx context.Context, cfg AgentConfig, spawner Spawner, in
 	if err != nil {
 		return nil, fmt.Errorf("first-pass check: spawn %s: %w", runtime.command, err)
 	}
+	proc = redactChildOutput(proc, childEnv, cfg.GitHubToken)
 	stderrOutput := collectStderr(proc)
 
 	logsDir := cfg.LogsDir
