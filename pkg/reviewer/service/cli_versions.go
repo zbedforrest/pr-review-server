@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"time"
@@ -26,12 +27,14 @@ const (
 	codexCommand  = "codex"
 )
 
-var cliVersionPattern = regexp.MustCompile(`\d+\.\d+\.\d+`)
+var cliVersionPattern = regexp.MustCompile(`\d+\.\d+\.\d+[0-9A-Za-z.+-]*`)
 
 type cliVersionRunner func(ctx context.Context, command string) (string, error)
 
 func runCLIVersion(ctx context.Context, command string) (string, error) {
-	out, err := exec.CommandContext(ctx, command, "--version").Output()
+	cmd := exec.CommandContext(ctx, command, "--version")
+	cmd.Env = llm.ChildEnvironment(os.Environ(), "", "")
+	out, err := cmd.Output()
 	return string(out), err
 }
 

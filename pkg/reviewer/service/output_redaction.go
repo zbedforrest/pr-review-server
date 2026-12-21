@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"sort"
 	"strings"
@@ -129,13 +131,27 @@ type lineRedactor struct {
 	err      error
 }
 
+// The stream parsers refuse a longer line, so nothing more is worth holding.
+const maxRedactedLineBytes = 8 << 20
+
 func (r *lineRedactor) Read(p []byte) (int, error) {
 	for len(r.pending) == 0 {
 		if r.err != nil {
 			return 0, r.err
 		}
 		var line []byte
-		line, r.err = r.src.ReadBytes('\n')
+		for {
+			chunk, err := r.src.ReadSlice('\n')
+			if len(line)+len(chunk) > maxRedactedLineBytes {
+				r.err = fmt.Errorf("agent output line exceeds %d bytes", maxRedactedLineBytes)
+				return 0, r.err
+			}
+			line = append(line, chunk...)
+			r.err = err
+			if !errors.Is(err, bufio.ErrBufferFull) {
+				break
+			}
+		}
 		r.pending = []byte(r.replacer.Replace(string(line)))
 	}
 	n := copy(p, r.pending)

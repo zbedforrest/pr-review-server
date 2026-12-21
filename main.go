@@ -31,11 +31,13 @@ func main() {
 	}
 	cfg := config.Load()
 	runconfig.SetAgentShell(cfg.AgentShell)
-	if err := service.CheckAgentCLIVersions(context.Background()); err != nil {
-		if !cfg.IsDevMode() {
-			log.Fatalf("[CONFIG] refusing to start: %v", err)
+	if cfg.AgenticReviews {
+		if err := service.CheckAgentCLIVersions(context.Background()); err != nil {
+			if !cfg.IsDevMode() {
+				log.Fatalf("[CONFIG] refusing to start: %v", err)
+			}
+			log.Printf("[CONFIG] WARNING: %v", err)
 		}
-		log.Printf("[CONFIG] WARNING: %v", err)
 	}
 	_ = os.Unsetenv("GITHUB_APP_PRIVATE_KEY")
 

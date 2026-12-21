@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -344,5 +345,20 @@ func TestEveryAgentChildIsReadThroughTheRedactor(t *testing.T) {
 	}
 	if spawns != 6 {
 		t.Errorf("found %d agent spawn sites, want 6: update this test with the new child type", spawns)
+	}
+}
+
+func TestLineRedactorRefusesALineLongerThanTheParsersAccept(t *testing.T) {
+	replacer := strings.NewReplacer("secret-value", redactedSecret)
+	long := strings.Repeat("x", maxRedactedLineBytes+1) + "\n"
+	r := &lineRedactor{src: bufio.NewReader(strings.NewReader(long)), replacer: replacer}
+	if _, err := io.ReadAll(r); err == nil {
+		t.Fatal("an oversized line was buffered whole")
+	}
+	ok := strings.Repeat("y", 3*4096) + " secret-value\nlast"
+	r = &lineRedactor{src: bufio.NewReader(strings.NewReader(ok)), replacer: replacer}
+	got, err := io.ReadAll(r)
+	if err != nil || strings.Contains(string(got), "secret-value") || !strings.HasSuffix(string(got), "\nlast") {
+		t.Fatalf("err %v, tail %q", err, string(got[len(got)-30:]))
 	}
 }

@@ -39,6 +39,7 @@ func TestAgentCLIVersionCheck(t *testing.T) {
 		"newer claude": {"claude": "2.1.999 (Claude Code)\n", "codex": verified["codex"]},
 		"unreadable":   {"claude": "no version here", "codex": verified["codex"]},
 		"failing":      {"claude": "boom", "codex": verified["codex"]},
+		"prerelease":   {"claude": verified["claude"], "codex": "codex-cli " + VerifiedCodexVersion + "-rc.1\n"},
 	} {
 		if err := checkAgentCLIVersions(context.Background(), fakeCLIVersions(versions)); err == nil {
 			t.Errorf("%s: accepted", name)
