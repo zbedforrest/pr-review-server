@@ -38,9 +38,19 @@ jobs:
             echo
             echo "Bump the ARG in the Dockerfile, rebuild, and run the review benchmark before shipping. Every agent review runs on these CLIs."
           } > body.md
-          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number --jq '.[0].number')
+          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
           if [ -n "$number" ]; then
             gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --body-file body.md
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file body.md
+          fi
+      - name: Close the tracking issue once the pins are current
+        if: steps.pins.outputs.code == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Pinned agent CLIs are behind"
+          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue close "$number" --repo "$GITHUB_REPOSITORY" --comment "Both pins match the latest npm releases."
           fi
