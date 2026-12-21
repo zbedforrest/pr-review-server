@@ -111,7 +111,11 @@ func RunAgentGrade(ctx context.Context, cfg AgentConfig, spawner Spawner, in Gra
 		return nil, fmt.Errorf("grade agent: child environment: %w", err)
 	}
 	defer cleanupEnv()
-	args, err := runtime.confinedTo(runtime.argsWithTools(prompt, gradeAgentTools), headDir)
+	readable := []string{headDir}
+	if baseDir != "" {
+		readable = append(readable, baseDir)
+	}
+	args, err := runtime.confinedTo(runtime.argsWithTools(prompt, gradeAgentTools), readable...)
 	if err != nil {
 		return nil, fmt.Errorf("grade agent: %w", err)
 	}

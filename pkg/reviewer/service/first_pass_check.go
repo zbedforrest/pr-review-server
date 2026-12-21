@@ -137,7 +137,7 @@ func ReadChangedFilesFromDir(dir, diff string) string {
 	if strings.TrimSpace(dir) == "" || strings.TrimSpace(diff) == "" {
 		return ""
 	}
-	absDir, err := filepath.Abs(dir)
+	absDir, err := realPath(dir)
 	if err != nil {
 		return ""
 	}
@@ -153,8 +153,12 @@ func ReadChangedFilesFromDir(dir, diff string) string {
 		if !strings.HasPrefix(full, absDir+string(filepath.Separator)) {
 			continue
 		}
-		info, err := os.Stat(full)
-		if err != nil || info.IsDir() || info.Size() > firstPassMaxFileReadBytes {
+		// A symlink anywhere in the path could point outside the checkout.
+		if real, err := filepath.EvalSymlinks(full); err != nil || real != full {
+			continue
+		}
+		info, err := os.Lstat(full)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > firstPassMaxFileReadBytes {
 			continue
 		}
 		if total+int(info.Size()) > firstPassMaxTotalFileBytes {

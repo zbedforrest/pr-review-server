@@ -71,8 +71,10 @@ func buildReviewContext(ctx context.Context, worktree, baseBranch, apiDiff strin
 	}
 	diff, err := gitOutput(ctx, worktree, append([]string{"diff", "--find-renames", "-U12", base + "...HEAD"}, scopePathspec(scope)...)...)
 	if err != nil {
-		diff = apiDiffInScope(apiDiff, scope)
+		diff = apiDiff
 	}
+	// The pathspec is dropped past maxScopedPaths, so filter either source.
+	diff = apiDiffInScope(diff, scope)
 	if diff != "" {
 		path := filepath.Join(dir, "diff.patch")
 		if err := os.WriteFile(path, []byte(diff), 0o600); err != nil {
