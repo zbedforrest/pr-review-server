@@ -368,6 +368,10 @@ func RunAgentReview(
 	diffStartedAt := time.Now().UTC()
 	scope := reviewScopeForWorktree(prepCtx, cloneDir, owner+"/"+repo, agentCfg.GitHubToken, defaultBranch, logPrefix)
 	diffFiles := scopedDiffFiles(prepCtx, cloneDir, defaultBranch, agentCfg.GitHubToken, owner+"/"+repo, agentCfg.APIDiff, scope)
+	var reviewCtx *reviewContext
+	if !runconfig.AgentShellEnabled() {
+		reviewCtx = ensureReviewContext(prepCtx, cloneDir, defaultBranch, agentCfg.APIDiff, scope, logPrefix)
+	}
 	diffDurationMS := time.Since(diffStartedAt).Milliseconds()
 
 	// Mechanical gates: cheap deterministic checks over the diff + worktree.
@@ -441,6 +445,9 @@ func RunAgentReview(
 	}
 
 	args := runtime.argsWithToolsAndSchema(prompt, agentCfg.Tools, liteJSONSchema(agentCfg.Prompt))
+	if reviewCtx != nil && reviewCtx.Dir != "" && runtime.backend == AgentBackendClaude {
+		args = append(args, "--add-dir", reviewCtx.Dir)
+	}
 	promptDurationMS := time.Since(promptStartedAt).Milliseconds()
 
 	prepDuration := time.Since(prepStart)
@@ -1457,13 +1464,15 @@ func cloneForAgent(ctx context.Context, cloneRoot, dir, owner, repo, defaultBran
 }
 
 // removeWorktree is the cleanup a checkout returns: it removes the worktree
-// (files and git's registration) under a fresh background context, since the
+// (files and git's registration) and its review context directory under a
+// fresh background context, since the
 // run's ctx may already be expired by the time the deferred cleanup runs,
 // then releases the cache use and sweeps the caches.
 func removeWorktree(cloneRoot, cacheDir, absDir, logPrefix string, release func()) func() error {
 	return func() error {
 		defer maybeEvictCloneCaches(cloneRoot)
 		defer release()
+		removeReviewContext(cacheDir, absDir)
 		log.Printf("%s git worktree remove %s START", logPrefix, absDir)
 		t := time.Now()
 		if out, err := runGit(context.Background(), cacheDir, "worktree", "remove", "--force", absDir); err != nil {
