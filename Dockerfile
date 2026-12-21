@@ -43,7 +43,7 @@ FROM alpine:3.22
 # Pinned so the npm layer's cache key changes with the version; an unpinned
 # install reused a stale CLI layer that newer models reject. Bump when a
 # configured agent model needs a newer CLI.
-ARG CLAUDE_CODE_VERSION=2.1.306
+ARG CLAUDE_CODE_VERSION=2.1.354
 ARG CODEX_VERSION=0.179.0
 
 # Install required packages
