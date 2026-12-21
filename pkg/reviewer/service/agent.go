@@ -1075,7 +1075,7 @@ func reviewContextSentences(rc *reviewContext) string {
 	if rc.DiffPath != "" {
 		diff = fmt.Sprintf(" The same complete diff is in the file `%s`.", rc.DiffPath)
 	}
-	return diff + reviewContextBaseSentences(rc)
+	return diff + reviewContextBaseSentences(rc) + " Git does not work in this checkout, so do not run git commands: use those files."
 }
 
 // buildAgentPromptContent assembles the agent prompt: the static template,
