@@ -119,7 +119,11 @@ func RunAgentVerify(ctx context.Context, cfg AgentConfig, spawner Spawner, in Ve
 		return nil, fmt.Errorf("verify agent: child environment: %w", err)
 	}
 	defer cleanupEnv()
-	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.confinedTo(runtime.argsWithTools(prompt, verifyAgentTools), headDir), headDir, childEnv)
+	args, err := runtime.confinedTo(runtime.argsWithTools(prompt, verifyAgentTools), headDir)
+	if err != nil {
+		return nil, fmt.Errorf("verify agent: %w", err)
+	}
+	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, args, headDir, childEnv)
 	if err != nil {
 		return nil, fmt.Errorf("verify agent: spawn %s: %w", runtime.command, err)
 	}

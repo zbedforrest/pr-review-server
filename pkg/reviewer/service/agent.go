@@ -449,7 +449,10 @@ func RunAgentReview(
 	if reviewCtx != nil && reviewCtx.Dir != "" {
 		readable = append(readable, reviewCtx.Dir)
 	}
-	args = runtime.confinedTo(args, readable...)
+	args, err = runtime.confinedTo(args, readable...)
+	if err != nil {
+		return nil, err
+	}
 	promptDurationMS := time.Since(promptStartedAt).Milliseconds()
 
 	prepDuration := time.Since(prepStart)

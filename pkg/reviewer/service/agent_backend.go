@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -220,24 +221,28 @@ var tomlSafePath = regexp.MustCompile(`^/[A-Za-z0-9._/@+-]+$`)
 // top of --restricted. Codex swaps its read-only sandbox, which can read the
 // whole filesystem, for a permissions profile that mounts only dirs and the
 // system paths its shell needs. With AGENT_SHELL on, args are returned as is.
-func (r agentRuntime) confinedTo(args []string, dirs ...string) []string {
+// A directory that cannot be named safely in the profile is an error: the
+// run must fail rather than start with unscoped reads.
+func (r agentRuntime) confinedTo(args []string, dirs ...string) ([]string, error) {
 	if runconfig.AgentShellEnabled() || len(dirs) == 0 {
-		return args
+		return args, nil
 	}
 	if r.backend == AgentBackendClaude {
 		for _, dir := range dirs[1:] {
 			args = append(args, "--add-dir", dir)
 		}
-		return args
+		return args, nil
 	}
 	roots := []string{`":minimal"="read"`}
 	for _, dir := range dirs {
-		if !tomlSafePath.MatchString(dir) {
-			// Left on the read-only sandbox: no network or writes, reads unscoped.
-			log.Printf("[AGENT] WARN: %q cannot be named in a Codex permissions profile; reads are not confined for this run", dir)
-			return args
+		real, err := realPath(dir)
+		if err != nil {
+			return nil, fmt.Errorf("agent: resolve %q for the Codex permissions profile: %w", dir, err)
 		}
-		roots = append(roots, strconv.Quote(dir)+`="read"`)
+		if !tomlSafePath.MatchString(real) {
+			return nil, fmt.Errorf("agent: %q cannot be named in the Codex permissions profile", real)
+		}
+		roots = append(roots, strconv.Quote(real)+`="read"`)
 	}
 	profile := []string{
 		"-c", `default_permissions="review"`,
@@ -245,15 +250,30 @@ func (r agentRuntime) confinedTo(args []string, dirs ...string) []string {
 		"-c", "permissions.review.network={ enabled=false }",
 	}
 	confined := make([]string, 0, len(args)+len(profile))
+	swapped := false
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--sandbox" && i+1 < len(args) && args[i+1] == "read-only" {
 			confined = append(confined, profile...)
+			swapped = true
 			i++
 			continue
 		}
 		confined = append(confined, args[i])
 	}
-	return confined
+	if !swapped {
+		return nil, fmt.Errorf("agent: Codex args carry no sandbox selection to replace")
+	}
+	return confined, nil
+}
+
+// realPath is the absolute, symlink-free form of dir, which is what a mount
+// namespace matches on.
+func realPath(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
 }
 
 // parseCodexStream parses `codex exec --json` JSONL. Codex reports the final

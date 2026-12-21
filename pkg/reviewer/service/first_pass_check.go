@@ -693,7 +693,10 @@ func RunFirstPassCheck(ctx context.Context, cfg AgentConfig, spawner Spawner, in
 	logPrefix := fmt.Sprintf("[FP-CHECK %s/%s#%d]", in.Owner, in.Repo, in.PRNumber)
 	log.Printf("%s spawning %s (model=%s, effort=%s, claims=%d, prompt_chars=%d)", logPrefix, runtime.command, runtime.model, runtime.effort, len(in.Claims), len(prompt))
 
-	args := runtime.confinedTo(runtime.argsWithToolsSystemAndSchema(prompt, firstPassCheckTools, FirstPassCheckSystemPrompt, ""), workDir)
+	args, err := runtime.confinedTo(runtime.argsWithToolsSystemAndSchema(prompt, firstPassCheckTools, FirstPassCheckSystemPrompt, ""), workDir)
+	if err != nil {
+		return nil, fmt.Errorf("first-pass check: %w", err)
+	}
 	childEnv, cleanupEnv, err := agentChildEnvironment(os.Environ(), credentialKey, credentialValue)
 	if err != nil {
 		return nil, fmt.Errorf("first-pass check: %w", err)

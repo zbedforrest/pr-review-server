@@ -77,7 +77,11 @@ func RunRewrite(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rewrit
 		return nil, fmt.Errorf("rewrite: child environment: %w", err)
 	}
 	defer cleanupEnv()
-	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.confinedTo(runtime.argsWithToolsAndSchema(prompt, rewriteTools, rewrite.JSONSchema), dir), dir, childEnv)
+	args, err := runtime.confinedTo(runtime.argsWithToolsAndSchema(prompt, rewriteTools, rewrite.JSONSchema), dir)
+	if err != nil {
+		return nil, fmt.Errorf("rewrite: %w", err)
+	}
+	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, args, dir, childEnv)
 	if err != nil {
 		return nil, fmt.Errorf("rewrite: spawn %s: %w", runtime.command, err)
 	}

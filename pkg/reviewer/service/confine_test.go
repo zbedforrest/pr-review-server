@@ -1,7 +1,10 @@
 package service
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,7 +14,24 @@ import (
 func TestCodexChildReadsOnlyItsCheckoutAndContext(t *testing.T) {
 	runtime := agentRuntime{backend: AgentBackendOpenRouter, model: "acme/model", effort: "low", openRouterBaseURL: DefaultOpenRouterBaseURL}
 	plain := runtime.args("review this")
-	args := runtime.confinedTo(plain, "/clones/acme__example__pr1", "/clones/acme__example__pr1.ctx")
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout, ctxDir := filepath.Join(root, "acme__example__pr1"), filepath.Join(root, "acme__example__pr1.ctx")
+	for _, dir := range []string{checkout, ctxDir} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(checkout, link); err != nil {
+		t.Fatal(err)
+	}
+	args, err := runtime.confinedTo(plain, link, ctxDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if slices.Contains(args, "--sandbox") {
 		t.Fatalf("the whole-filesystem read-only sandbox is still selected: %v", args)
@@ -19,7 +39,7 @@ func TestCodexChildReadsOnlyItsCheckoutAndContext(t *testing.T) {
 	joined := strings.Join(args, "\x00")
 	for _, want := range []string{
 		"-c\x00default_permissions=\"review\"",
-		"-c\x00permissions.review.filesystem={ \":minimal\"=\"read\", \"/clones/acme__example__pr1\"=\"read\", \"/clones/acme__example__pr1.ctx\"=\"read\" }",
+		"-c\x00permissions.review.filesystem={ \":minimal\"=\"read\", " + strconv.Quote(checkout) + "=\"read\", " + strconv.Quote(ctxDir) + "=\"read\" }",
 		"-c\x00permissions.review.network={ enabled=false }",
 	} {
 		if !strings.Contains(joined, want) {
@@ -40,7 +60,10 @@ func TestCodexChildReadsOnlyItsCheckoutAndContext(t *testing.T) {
 func TestClaudeChildAddsOnlyTheExtraDirectories(t *testing.T) {
 	runtime := agentRuntime{backend: AgentBackendClaude, model: "m", effort: "low"}
 	plain := runtime.args("review this")
-	args := runtime.confinedTo(plain, "/clones/pr1", "/clones/pr1.ctx")
+	args, err := runtime.confinedTo(plain, "/clones/pr1", "/clones/pr1.ctx")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := argValue(args, "--add-dir"); got != "/clones/pr1.ctx" {
 		t.Errorf("--add-dir = %q, want only the context directory", got)
 	}
@@ -55,19 +78,34 @@ func TestConfinementIsOffWithAgentShell(t *testing.T) {
 	for _, backend := range []string{AgentBackendClaude, AgentBackendOpenRouter} {
 		runtime := agentRuntime{backend: backend, model: "m", effort: "low", openRouterBaseURL: DefaultOpenRouterBaseURL}
 		plain := runtime.args("review this")
-		if got := runtime.confinedTo(plain, "/clones/pr1", "/clones/pr1.ctx"); !slices.Equal(got, plain) {
-			t.Errorf("%s: shell mode args changed: %v", backend, got)
+		got, err := runtime.confinedTo(plain, "/clones/pr1", "/clones/pr1.ctx")
+		if err != nil || !slices.Equal(got, plain) {
+			t.Errorf("%s: shell mode args changed: %v %v", backend, got, err)
 		}
 	}
 }
 
-func TestCodexProfileRejectsPathsThatCouldRewriteIt(t *testing.T) {
+func TestCodexRunIsRefusedWhenADirectoryCannotBeNamedInTheProfile(t *testing.T) {
 	runtime := agentRuntime{backend: AgentBackendOpenRouter, model: "acme/model", effort: "low", openRouterBaseURL: DefaultOpenRouterBaseURL}
 	plain := runtime.args("review this")
-	for _, dir := range []string{`/clones/a"="write", "/"="read`, "/clones/a b", "/clones/a\nb", "/clones/{x}", "relative/dir", ""} {
-		got := runtime.confinedTo(plain, "/clones/ok", dir)
-		if !slices.Equal(got, plain) {
-			t.Errorf("%q changed the args: %v", dir, got)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := filepath.Join(root, "ok")
+	if err := os.Mkdir(ok, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{`a"="write", "x"="read`, "a b", "{x}", "a\nb"} {
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
 		}
+		if got, err := runtime.confinedTo(plain, ok, dir); err == nil {
+			t.Errorf("%q was accepted: %v", name, got)
+		}
+	}
+	if got, err := runtime.confinedTo(plain, ok, filepath.Join(root, "missing")); err == nil {
+		t.Errorf("a directory that does not exist was accepted: %v", got)
 	}
 }
