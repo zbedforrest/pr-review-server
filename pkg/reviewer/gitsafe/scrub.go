@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -52,6 +53,9 @@ func ScrubConfig(ctx context.Context, dir string) error {
 	if ok && knownClean(dir, current) {
 		return nil
 	}
+	if current.irregular != "" {
+		return fmt.Errorf("git config: %s: %w", current.irregular, errNotRegular)
+	}
 	key := dir
 	if ok {
 		key = filepath.Clean(current.commonDir)
@@ -59,8 +63,12 @@ func ScrubConfig(ctx context.Context, dir string) error {
 	lock := repoLock(key)
 	lock.Lock()
 	defer lock.Unlock()
-	if current, ok := readLayout(dir); ok && knownClean(dir, current) {
+	current, ok = readLayout(dir)
+	if ok && knownClean(dir, current) {
 		return nil
+	}
+	if current.irregular != "" {
+		return fmt.Errorf("git config: %s: %w", current.irregular, errNotRegular)
 	}
 	return scrub(ctx, dir)
 }
@@ -175,12 +183,32 @@ func rewriteConfig(ctx context.Context, path string) error {
 }
 
 func readLimited(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := openRegular(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 	return io.ReadAll(io.LimitReader(f, maxConfigSize+1))
+}
+
+var errNotRegular = errors.New("not a regular file")
+
+// openRegular opens path for reading without blocking on a FIFO or device
+// put in its place, and refuses anything that is not a regular file.
+func openRegular(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%s: %w", path, errNotRegular)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 func parseConfig(ctx context.Context, data []byte) ([]configValue, error) {
@@ -324,6 +352,16 @@ type fileState struct {
 type repoLayout struct {
 	gitDir, commonDir string
 	files             []fileState
+	// irregular names a FIFO, device or socket found where git reads a
+	// file. Git would block on it, so nothing may run there.
+	irregular string
+}
+
+// irregularFile reports whether path exists and is neither a regular file
+// nor a directory.
+func irregularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.Mode().IsRegular() && !info.IsDir()
 }
 
 // readLayout resolves dir/.git the way git does and reads the files that
@@ -351,10 +389,16 @@ func readLayout(dir string) (repoLayout, bool) {
 		l.gitDir = target
 		l.files = append(l.files, state)
 	default:
+		if irregularFile(dotGit) {
+			l.irregular = dotGit
+		}
 		return l, false
 	}
 	state, data, ok := readState(filepath.Join(l.gitDir, "commondir"))
 	if !ok {
+		if irregularFile(state.path) {
+			l.irregular = state.path
+		}
 		return l, false
 	}
 	l.files = append(l.files, state)
@@ -369,6 +413,9 @@ func readLayout(dir string) (repoLayout, bool) {
 	for _, path := range []string{filepath.Join(l.commonDir, "config"), filepath.Join(l.gitDir, "config.worktree")} {
 		state, _, ok := readState(path)
 		if !ok {
+			if irregularFile(path) {
+				l.irregular = path
+			}
 			return l, false
 		}
 		l.files = append(l.files, state)
@@ -378,7 +425,7 @@ func readLayout(dir string) (repoLayout, bool) {
 
 func readState(path string) (fileState, []byte, bool) {
 	state := fileState{path: path}
-	f, err := os.Open(path)
+	f, err := openRegular(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return state, nil, true
 	}
