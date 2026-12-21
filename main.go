@@ -17,6 +17,7 @@ import (
 	"pr-review-server/github"
 	"pr-review-server/pkg/openrouterpin"
 	"pr-review-server/pkg/reviewer/llm"
+	"pr-review-server/pkg/reviewer/runconfig"
 	"pr-review-server/pkg/reviewer/service"
 	"pr-review-server/poller"
 	"pr-review-server/server"
@@ -29,6 +30,7 @@ func main() {
 		github.EnableReadOnly()
 	}
 	cfg := config.Load()
+	runconfig.SetAgentShell(cfg.AgentShell)
 	_ = os.Unsetenv("GITHUB_APP_PRIVATE_KEY")
 
 	// Unified startup - always use the same architecture

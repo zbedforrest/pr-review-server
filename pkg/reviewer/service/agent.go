@@ -96,7 +96,7 @@ type AgentConfig struct {
 	// empty leaves the prompt unchanged. See priorfindings.go.
 	PriorFindings []PriorFinding
 
-	// Tools is the Claude tool allowlist (empty = runconfig.ToolsDefault).
+	// Tools is the Claude tool allowlist (empty = runconfig.DefaultTools).
 	Tools string
 	// Prompt selects the prompt shape: runconfig.PromptPipeline (default,
 	// first-pass claims plus the agent's own pass) or one of the lite prompts,

@@ -802,3 +802,27 @@ func TestListenAddrDefaultsPerMode(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentShellIsOffOutsideDevMode(t *testing.T) {
+	cases := []struct {
+		name, shell, devMode, clientID string
+		want                           bool
+	}{
+		{"unset is off", "", "true", "client", false},
+		{"on in dev mode", "on", "true", "client", true},
+		{"on with no OAuth is dev mode", "on", "", "", true},
+		{"on in production is refused", "on", "", "client", false},
+		{"true is not on", "true", "true", "client", false},
+		{"off", "off", "true", "client", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AGENT_SHELL", tc.shell)
+			t.Setenv("DEV_MODE", tc.devMode)
+			t.Setenv("GITHUB_APP_CLIENT_ID", tc.clientID)
+			if got := Load().AgentShell; got != tc.want {
+				t.Fatalf("AgentShell = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

@@ -282,6 +282,8 @@ type Config struct {
 	LiteFirstPass               bool
 	LiteFirstPassSamples        int
 	LiteFirstPassModel          string // empty = FirstPassModel
+	// AgentShell gives review agents the Bash tool again. Dev mode only.
+	AgentShell bool
 	// AutoReviewSyncDebounceSec of 0 admits every push at once.
 	AutoReviewSyncDebounceSec   int
 	AutoReviewSkipUnchangedDiff bool
@@ -492,7 +494,7 @@ func Load() *Config {
 	maxWallClockDefault := max(positiveOrDefault(agentWallClockSec, defaultAgentWallClockSec), runconfig.LargestSizeWallClockSeconds())
 	reviewMaxTurns, reviewMaxTurnsConfigured := getPositiveEnvInt("REVIEW_MAX_TURNS")
 
-	return &Config{
+	cfg := &Config{
 		// Legacy single-user mode
 		GitHubToken:    os.Getenv("GITHUB_TOKEN"),
 		GitHubUsername: os.Getenv("GITHUB_USERNAME"),
@@ -652,6 +654,21 @@ func Load() *Config {
 		LiteFirstPassModel:          strings.TrimSpace(os.Getenv("LITE_FIRST_PASS_MODEL")),
 		PublishSupportBar:           onOffSwitch("PUBLISH_SUPPORT_BAR", os.Getenv("PUBLISH_SUPPORT_BAR")),
 	}
+	cfg.AgentShell = agentShellSwitch(os.Getenv("AGENT_SHELL"), cfg.IsDevMode())
+	return cfg
+}
+
+// agentShellSwitch reads AGENT_SHELL. A shell lets a prompt-injected review
+// agent reach the network, so it stays off outside dev mode.
+func agentShellSwitch(raw string, devMode bool) bool {
+	if !onOffSwitch("AGENT_SHELL", raw) {
+		return false
+	}
+	if !devMode {
+		log.Printf("[CONFIG] AGENT_SHELL=on is honoured only in dev mode; review agents get no shell")
+		return false
+	}
+	return true
 }
 
 func onOffSwitch(name, raw string) bool {

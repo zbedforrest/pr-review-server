@@ -31,6 +31,10 @@ const (
 	DefaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
 )
 
+// claudeDeniedTools is denied by name on every Claude child without a shell,
+// so a sub-agent cannot be handed a tool its parent was not given.
+const claudeDeniedTools = "Bash,Write,Edit,NotebookEdit,WebFetch,WebSearch"
+
 type agentStreamParser func(SpawnedProcess, io.Writer, int) (*agentParseResult, error)
 
 // agentRuntime is the fully resolved, validated backend configuration for one
@@ -118,7 +122,7 @@ func (r agentRuntime) args(prompt string) []string {
 }
 
 // argsWithTools is args with the Claude tool allowlist chosen by the caller
-// (empty means the default read-only set); the Codex backend's sandbox is
+// (empty means runconfig.DefaultTools); the Codex backend's sandbox is
 // fixed by its own flags.
 func (r agentRuntime) argsWithTools(prompt, tools string) []string {
 	return r.argsWithToolsAndSchema(prompt, tools, "")
@@ -133,18 +137,30 @@ func (r agentRuntime) argsWithToolsAndSchema(prompt, tools, jsonSchema string) [
 
 func (r agentRuntime) argsWithToolsSystemAndSchema(prompt, tools, systemPrompt, jsonSchema string) []string {
 	if strings.TrimSpace(tools) == "" {
-		tools = runconfig.ToolsDefault
+		tools = runconfig.DefaultTools(false)
 	}
 	if r.backend == AgentBackendClaude {
 		args := []string{
 			"-p", prompt,
 			"--model", r.model,
 			"--effort", r.effort,
-			"--tools", tools,
-			"--permission-mode", "bypassPermissions",
+		}
+		if runconfig.AgentShellEnabled() {
+			args = append(args, "--tools", tools, "--permission-mode", "bypassPermissions")
+		} else {
+			// A stored config from a shell deployment may still name Bash.
+			tools = runconfig.WithoutShell(tools)
+			args = append(args,
+				"--tools", tools,
+				"--permission-mode", "dontAsk",
+				"--allowedTools", tools,
+				"--disallowedTools", claudeDeniedTools,
+			)
+		}
+		args = append(args,
 			"--output-format", "stream-json",
 			"--verbose", // required by `claude` when combining --print + stream-json
-		}
+		)
 		args = append(args, llm.ClaudeCodeIsolationArgs()...)
 		if systemPrompt != "" {
 			args = append(args, "--system-prompt", systemPrompt)

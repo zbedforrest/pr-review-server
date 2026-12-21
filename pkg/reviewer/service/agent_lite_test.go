@@ -250,7 +250,7 @@ func TestRunAgentReview_LiteSkipsGatesAndChecksButMatchesBugMemory(t *testing.T)
 func TestRunAgentReview_LitePassesToolsToArgs(t *testing.T) {
 	_, spawner := runLite(t, AgentConfig{Model: "claude-fable-5-1", Prompt: runconfig.PromptLiteArmASub, SkipGates: true, Tools: runconfig.ToolsWithAgent}, liteResultStream(`"[]"`))
 	joined := strings.Join(spawner.args, " ")
-	if !strings.Contains(joined, "--tools Read,Grep,Glob,Bash,Agent") {
+	if !strings.Contains(joined, "--tools Read,Grep,Glob,Agent ") {
 		t.Fatalf("args=%v", spawner.args)
 	}
 	if !strings.Contains(spawner.args[1], "Spawn sub-agents") {
@@ -352,11 +352,11 @@ func TestParseAgentStream_SubAgentEventsStayOutsideTheTurnBudget(t *testing.T) {
 func TestArgsWithTools_IncludesAgentForLitePlus(t *testing.T) {
 	rt := agentRuntime{backend: AgentBackendClaude, model: "m", effort: "medium"}
 	plus := strings.Join(rt.argsWithTools("p", runconfig.ToolsWithAgent), " ")
-	if !strings.Contains(plus, "--tools Read,Grep,Glob,Bash,Agent") {
+	if !strings.Contains(plus, "--tools Read,Grep,Glob,Agent ") {
 		t.Fatalf("args=%q", plus)
 	}
 	def := strings.Join(rt.argsWithTools("p", ""), " ")
-	if !strings.Contains(def, "--tools Read,Grep,Glob,Bash ") {
+	if !strings.Contains(def, "--tools Read,Grep,Glob ") {
 		t.Fatalf("default args=%q", def)
 	}
 	if strings.Join(rt.args("p"), " ") != def {

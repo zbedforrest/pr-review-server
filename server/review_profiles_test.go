@@ -190,7 +190,7 @@ func TestReviewCapabilitiesListProfiles(t *testing.T) {
 	lite := got.Profiles["lite_classic"]
 	assert.Equal(t, runconfig.Agent{
 		Enabled: true, Backend: "claude", Model: "claude-fable-5-1", Effort: "medium", WallClockSeconds: 300, MaxTurns: 60,
-		Tools: "Read,Grep,Glob,Bash", Prompt: "lite_arm_a_v2", TurnBudgetUnit: "assistant_event", TurnBudgetVersion: 1,
+		Tools: "Read,Grep,Glob", Prompt: "lite_arm_a_v2", TurnBudgetUnit: "assistant_event", TurnBudgetVersion: 1,
 	}, lite.Agent)
 	assert.Equal(t, runconfig.FirstPass{}, lite.FirstPass)
 	assert.False(t, lite.RequiredChecks)
@@ -205,7 +205,7 @@ func TestReviewCapabilitiesListProfiles(t *testing.T) {
 	assert.NotContains(t, got.ProfileNotes, "full")
 	assert.Equal(t, "lite_arm_a_v2_sub", got.Profiles["lite_plus"].Agent.Prompt)
 	assert.False(t, got.Profiles["lite_plus"].BugMemory)
-	assert.Equal(t, "Read,Grep,Glob,Bash,Agent", got.Profiles["lite_plus"].Agent.Tools)
+	assert.Equal(t, "Read,Grep,Glob,Agent", got.Profiles["lite_plus"].Agent.Tools)
 	assert.Equal(t, 600, got.Profiles["lite_plus"].Agent.WallClockSeconds)
 	assert.Equal(t, "claude-fable-5", got.Profiles["full"].Agent.Model)
 	assert.True(t, got.Profiles["full"].FirstPass.Enabled)
@@ -329,4 +329,40 @@ func TestReviewCapabilitiesLiteFirstPassDeploymentNoteAndRequestRejection(t *tes
 	s.handleReviewRuns(recReject, addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(body)), *userID))
 	assert.Equal(t, http.StatusUnprocessableEntity, recReject.Code)
 	assert.Contains(t, recReject.Body.String(), "first_pass overrides are not allowed")
+}
+
+func TestReviewRunRequestCannotAskForTools(t *testing.T) {
+	headSHA := "0123456789abcdef0123456789abcdef01234567"
+	s, _, _, userID := newReviewAPIServer(t, githubPRResponse(headSHA))
+	body := `{"target":{"owner":"acme","repo":"example","pull_request":42,"expected_head_sha":"` + headSHA + `"},"publish":false,"config":{"agent":{"tools":"Read,Grep,Glob,Bash"}}}`
+	recorder := httptest.NewRecorder()
+	s.handleReviewRuns(recorder, addReviewAPIUser(httptest.NewRequest(http.MethodPost, reviewRunsPath, strings.NewReader(body)), *userID))
+	assert.Equal(t, http.StatusBadRequest, recorder.Code)
+	assert.Contains(t, recorder.Body.String(), "tools")
+}
+
+func TestReviewCapabilitiesShowBashOnlyWithTheShellSwitch(t *testing.T) {
+	s, _, _, userID := newReviewAPIServer(t, githubPRResponse("0123456789abcdef0123456789abcdef01234567"))
+	tools := func() map[string]string {
+		recorder := httptest.NewRecorder()
+		s.handleReviewCapabilities(recorder, addReviewAPIUser(httptest.NewRequest(http.MethodGet, reviewCapabilitiesPath, nil), *userID))
+		require.Equal(t, http.StatusOK, recorder.Code)
+		var got struct {
+			Profiles map[string]runconfig.Effective `json:"profiles"`
+		}
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &got))
+		out := map[string]string{}
+		for name, profile := range got.Profiles {
+			out[name] = profile.Agent.Tools
+		}
+		return out
+	}
+	for name, list := range tools() {
+		assert.NotContains(t, list, "Bash", name)
+	}
+	runconfig.SetAgentShell(true)
+	t.Cleanup(func() { runconfig.SetAgentShell(false) })
+	on := tools()
+	assert.Equal(t, "Read,Grep,Glob,Bash", on["full"])
+	assert.Equal(t, "Read,Grep,Glob,Bash,Agent", on["lite_plus"])
 }

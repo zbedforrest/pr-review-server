@@ -136,7 +136,7 @@ func TestValidateSkipsFirstPassChecksWhenDisabled(t *testing.T) {
 
 func TestValidateRejectsUnknownToolsAndPrompt(t *testing.T) {
 	cfg := testDefaults()
-	cfg.Agent.Tools = "Read,Grep,Glob,Bash,Write"
+	cfg.Agent.Tools = "Read,Grep,Glob,Write"
 	if err := Validate(cfg, testPolicy()); err == nil {
 		t.Fatal("Write tool must be rejected")
 	}
