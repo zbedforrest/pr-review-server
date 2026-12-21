@@ -6,6 +6,7 @@ import (
 	"io"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,7 @@ func TestResolveAgentRuntimeDefaultsToClaude(t *testing.T) {
 		"--permission-mode", "dontAsk",
 		"--allowedTools", "Read,Grep,Glob",
 		"--disallowedTools", "Bash,Write,Edit,NotebookEdit,WebFetch,WebSearch",
+		"--restricted",
 		"--output-format", "stream-json",
 		"--verbose",
 		"--safe-mode",
@@ -204,6 +206,9 @@ func TestNoClaudeChildGetsAShellByDefault(t *testing.T) {
 		}
 		if got := argValue(args, "--disallowedTools"); got != "Bash,Write,Edit,NotebookEdit,WebFetch,WebSearch" {
 			t.Errorf("%s: disallowed tools = %q", name, got)
+		}
+		if !slices.Contains(args, "--restricted") {
+			t.Errorf("%s: file tools are not confined to the checkout", name)
 		}
 	}
 	if got := argValue(paths["stored shell set"], "--tools"); got != "Read,Grep,Glob,Agent" {

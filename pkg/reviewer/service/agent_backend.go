@@ -155,6 +155,8 @@ func (r agentRuntime) argsWithToolsSystemAndSchema(prompt, tools, systemPrompt, 
 				"--permission-mode", "dontAsk",
 				"--allowedTools", tools,
 				"--disallowedTools", claudeDeniedTools,
+				// Confines Read, Grep and Glob to the cwd and --add-dir, symlinks resolved.
+				"--restricted",
 			)
 		}
 		args = append(args,
