@@ -606,7 +606,7 @@ func (c *Client) GetPRDetails(ctx context.Context, owner, repo string, prNumber 
 
 // GetPRHeadSHA fetches the current HEAD commit SHA for a PR
 func (c *Client) GetPRHeadSHA(ctx context.Context, owner, repo string, prNumber int) (string, error) {
-	pr, _, err := c.gh.PullRequests.Get(ctx, owner, repo, prNumber)
+	pr, _, err := c.GetPR(ctx, owner, repo, prNumber)
 	if err != nil {
 		return "", err
 	}
