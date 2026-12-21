@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -241,4 +242,27 @@ func BenchmarkScrubConfigCleanRepo(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestScrubConfigRefusesFifoConfigWithoutBlocking(t *testing.T) {
+	for _, name := range []string{"config", "config.worktree"} {
+		t.Run(name, func(t *testing.T) {
+			dir := newRepo(t)
+			path := filepath.Join(dir, ".git", name)
+			_ = os.Remove(path)
+			if err := syscall.Mkfifo(path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			start := time.Now()
+			err := ScrubConfig(ctx, dir)
+			if err == nil {
+				t.Fatal("scrub accepted a FIFO in place of a config file")
+			}
+			if took := time.Since(start); took > 3*time.Second {
+				t.Fatalf("scrub blocked for %s", took)
+			}
+		})
+	}
 }
