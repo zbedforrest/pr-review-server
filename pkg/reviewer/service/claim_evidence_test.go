@@ -9,7 +9,7 @@ import (
 
 func TestClaimEvidenceRules_OffByDefaultAndInEveryPromptWhenOn(t *testing.T) {
 	t.Setenv("AGENT_CLAIM_EVIDENCE", "")
-	full, err := buildAgentPromptContent("main", nil, "", nil, nil, nil, nil, nil)
+	full, err := buildAgentPromptContent("main", nil, "", nil, nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func TestClaimEvidenceRules_OffByDefaultAndInEveryPromptWhenOn(t *testing.T) {
 	}
 
 	t.Setenv("AGENT_CLAIM_EVIDENCE", "true")
-	full, _ = buildAgentPromptContent("main", nil, "", nil, nil, nil, nil, nil)
+	full, _ = buildAgentPromptContent("main", nil, "", nil, nil, nil, nil, nil, nil)
 	lite = buildLitePrompt(runconfig.PromptLiteArmA, "main", liteDiff{Text: "diff"}, "", nil, nil)
 	liteV2 = buildLitePrompt(runconfig.PromptLiteArmAV2, "main", liteDiff{Text: "diff"}, "", nil, nil)
 	for name, prompt := range map[string]string{"full": full, "lite": lite, "lite v2": liteV2} {

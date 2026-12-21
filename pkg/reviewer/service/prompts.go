@@ -343,6 +343,29 @@ const promptLiteReviewArmABudget = `Review this PR.
 The working directory is a checkout of the PR head (` + "`HEAD`" + `); the base is ` + "`origin/%s`" + `. The complete diff (` + "`git diff --find-renames -U12 origin/%s...HEAD`" + `) is below. Do not fetch it again; use shell commands only to read surrounding code. No dependencies are installed in this checkout and CI already passed on this PR: do not run tests, linters, type checkers, builds or package managers. Review by reading. Budget: you have at most 25 shell commands and about 4 minutes in total. Read each changed file once around the diff hunks, check the direct callers or templates that the change affects, and then answer; do not re-read files you have already seen, do not grep repeatedly for the same symbol, and do not survey the whole repository.
 `
 
+// The NoShell openings replace the four above for an agent that can only read
+// and search files. %s is the PR's base branch, then the sentences that name
+// the review context files (reviewContextSentences).
+const promptLiteReviewNoShell = `Review this PR.
+
+The working directory is a checkout of the PR head (` + "`HEAD`" + `); the base is ` + "`origin/%s`" + `. The complete diff is below.%s Read and search files only to see surrounding code. No dependencies are installed in this checkout, so do not run tests, linters, type checkers, builds or package managers; CI is the authority on whether the code builds. Review by reading.
+`
+
+const promptLiteReviewTruncatedNoShell = `Review this PR.
+
+The working directory is a checkout of the PR head (` + "`HEAD`" + `); the base is ` + "`origin/%s`" + `. The diff is too large to inline in full: below you get the list of every changed path, then the first part of the diff, then a note on how to reach the rest.%s Read every changed file that is not shown in full before you judge the change; a file you did not read is not reviewed. Read and search files only to see code. No dependencies are installed in this checkout, so do not run tests, linters, type checkers, builds or package managers; CI is the authority on whether the code builds. Review by reading.
+`
+
+const promptLiteReviewArmANoShell = `Review this PR.
+
+The working directory is a checkout of the PR head (` + "`HEAD`" + `); the base is ` + "`origin/%s`" + `. The complete diff is below.%s Read and search files only to see surrounding code. No dependencies are installed in this checkout and CI already passed on this PR: do not run tests, linters, type checkers, builds or package managers. Review by reading.
+`
+
+const promptLiteReviewArmABudgetNoShell = `Review this PR.
+
+The working directory is a checkout of the PR head (` + "`HEAD`" + `); the base is ` + "`origin/%s`" + `. The complete diff is below.%s Read and search files only to see surrounding code. No dependencies are installed in this checkout and CI already passed on this PR: do not run tests, linters, type checkers, builds or package managers. Review by reading. Budget: you have at most 25 tool calls in total. Read each changed file once around the diff hunks, check the direct callers or templates that the change affects, and then answer; do not re-read files you have already seen, do not grep repeatedly for the same symbol, and do not survey the whole repository.
+`
+
 // promptLiteOutputFormatV2 is the compact output contract for the v2 and v3
 // lite prompts: the same fields the publisher requires, in at most 25 lines.
 // The CLI enforces the shape through liteFindingsJSONSchema; this block

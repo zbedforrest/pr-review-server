@@ -280,7 +280,7 @@ func memoryCheckTarget(e BugMemoryEntry, files []diffFile) string {
 // requiredChecksSection renders the prompt block for the issued checks.
 // Empty checks render nothing, keeping the prompt byte-identical to a
 // checkless build.
-func requiredChecksSection(checks []RequiredCheck) string {
+func requiredChecksSection(checks []RequiredCheck, shell bool) string {
 	if len(checks) == 0 {
 		return ""
 	}
@@ -289,8 +289,18 @@ func requiredChecksSection(checks []RequiredCheck) string {
 	for _, c := range checks {
 		b.WriteString("- " + c.ID + ": " + c.Question + "\n")
 	}
+	if !shell {
+		return checksWithoutShell.Replace(b.String())
+	}
 	return b.String()
 }
+
+// checksWithoutShell rewords the required checks for an agent that can only
+// read and search files.
+var checksWithoutShell = strings.NewReplacer(
+	"command run + result", "search run + result",
+	"(e.g. via git grep)", "(e.g. by searching the checkout)",
+)
 
 // checkAnswerRe parses '<CHK-id> | VERDICT | ...'. Tolerant of surrounding
 // whitespace; anything that doesn't match (lowercase verdict, prose, missing
