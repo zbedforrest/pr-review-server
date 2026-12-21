@@ -319,3 +319,22 @@ func TestMakeRoom_BoundsSize(t *testing.T) {
 		t.Fatalf("expected at most 4 entries, got %d", len(m))
 	}
 }
+
+func TestSession_CancelledRequestDoesNotKeepARemovedMember(t *testing.T) {
+	mockDB := newMockDatabase()
+	user := &db.User{GitHubID: 42, GitHubUsername: "alice"}
+	_ = mockDB.CreateUser(user)
+	mockDB.sessions["s1"] = &db.Session{ID: "s1", UserID: user.ID, ExpiresAt: time.Now().Add(time.Hour)}
+	api, srv := newFakeOrgAPI(t)
+	api.memberStatus["alice"] = http.StatusNotFound
+	a := newMembershipTestAuth(mockDB, srv, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if a.MemberOK(ctx, user) {
+		t.Fatal("a cancelled request kept a removed member signed in")
+	}
+	if _, ok := mockDB.sessions["s1"]; ok {
+		t.Error("expected the removed member's session deleted")
+	}
+}

@@ -1852,6 +1852,9 @@ func (s *Server) authenticateWebSocketUser(r *http.Request) (*db.User, error) {
 	if user == nil {
 		return nil, fmt.Errorf("websocket user not found")
 	}
+	if s.auth != nil && s.auth.SessionUser(r) == nil {
+		return nil, fmt.Errorf("websocket user is no longer an org member")
+	}
 
 	return user, nil
 }

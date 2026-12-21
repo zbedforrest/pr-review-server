@@ -95,6 +95,7 @@ const (
 	bearerCacheMax            = 1024
 	membershipRecheckInterval = 15 * time.Minute
 	membershipRetryAfterError = time.Minute
+	membershipCheckTimeout    = 10 * time.Second
 	memberRecheckMax          = 4096
 )
 
@@ -487,6 +488,12 @@ func (a *Auth) checkOrgMembership(ctx context.Context, callerToken, login string
 	return fmt.Errorf("org membership check for %s returned %d", login, resp.StatusCode)
 }
 
+// MemberOK is sessionMemberOK for callers that authenticate a session
+// outside the middleware.
+func (a *Auth) MemberOK(ctx context.Context, user *db.User) bool {
+	return a.sessionMemberOK(ctx, user)
+}
+
 // sessionMemberOK re-checks a signed-in user's org membership at most once per
 // membershipRecheckInterval. Only a definite non-member answer fails it, and
 // then every session of that user is deleted. Unknown answers fail open so a
@@ -503,6 +510,10 @@ func (a *Auth) sessionMemberOK(ctx context.Context, user *db.User) bool {
 		return true
 	}
 
+	// The caller can cancel its own request, and a cancelled check must not
+	// count as an unknown answer that keeps the session.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), membershipCheckTimeout)
+	defer cancel()
 	err := a.checkOrgMembership(ctx, "", user.GitHubUsername)
 	if errors.Is(err, errNotOrgMember) {
 		err = a.recheckRenamedMember(ctx, user, err)
