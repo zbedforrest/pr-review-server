@@ -210,6 +210,42 @@ func (r agentRuntime) argsWithToolsSystemAndSchema(prompt, tools, systemPrompt, 
 	}
 }
 
+// confinedTo limits what the child can read to dirs: the working directory
+// first, then any extra directory. Claude takes the extras as --add-dir on
+// top of --restricted. Codex swaps its read-only sandbox, which can read the
+// whole filesystem, for a permissions profile that mounts only dirs and the
+// system paths its shell needs. With AGENT_SHELL on, args are returned as is.
+func (r agentRuntime) confinedTo(args []string, dirs ...string) []string {
+	if runconfig.AgentShellEnabled() || len(dirs) == 0 {
+		return args
+	}
+	if r.backend == AgentBackendClaude {
+		for _, dir := range dirs[1:] {
+			args = append(args, "--add-dir", dir)
+		}
+		return args
+	}
+	roots := []string{`":minimal"="read"`}
+	for _, dir := range dirs {
+		roots = append(roots, strconv.Quote(dir)+`="read"`)
+	}
+	profile := []string{
+		"-c", `default_permissions="review"`,
+		"-c", "permissions.review.filesystem={ " + strings.Join(roots, ", ") + " }",
+		"-c", "permissions.review.network={ enabled=false }",
+	}
+	confined := make([]string, 0, len(args)+len(profile))
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--sandbox" && i+1 < len(args) && args[i+1] == "read-only" {
+			confined = append(confined, profile...)
+			i++
+			continue
+		}
+		confined = append(confined, args[i])
+	}
+	return confined
+}
+
 // parseCodexStream parses `codex exec --json` JSONL. Codex reports the final
 // response as a completed agent_message item and failures as turn.failed or
 // error events. Unlike Claude's stream, it does not currently expose the

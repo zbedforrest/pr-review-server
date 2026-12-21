@@ -445,9 +445,11 @@ func RunAgentReview(
 	}
 
 	args := runtime.argsWithToolsAndSchema(prompt, agentCfg.Tools, liteJSONSchema(agentCfg.Prompt))
-	if reviewCtx != nil && reviewCtx.Dir != "" && runtime.backend == AgentBackendClaude {
-		args = append(args, "--add-dir", reviewCtx.Dir)
+	readable := []string{cloneDir}
+	if reviewCtx != nil && reviewCtx.Dir != "" {
+		readable = append(readable, reviewCtx.Dir)
 	}
+	args = runtime.confinedTo(args, readable...)
 	promptDurationMS := time.Since(promptStartedAt).Milliseconds()
 
 	prepDuration := time.Since(prepStart)

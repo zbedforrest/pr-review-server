@@ -171,7 +171,7 @@ func RunAgentReply(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rep
 		return nil, fmt.Errorf("reply: child environment: %w", err)
 	}
 	defer cleanupEnv()
-	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithTools(prompt, replyAgentTools), cloneDir, childEnv)
+	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.confinedTo(runtime.argsWithTools(prompt, replyAgentTools), cloneDir), cloneDir, childEnv)
 	if err != nil {
 		return nil, fmt.Errorf("reply: spawn %s: %w", runtime.command, err)
 	}
