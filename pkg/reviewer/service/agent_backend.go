@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -210,6 +211,10 @@ func (r agentRuntime) argsWithToolsSystemAndSchema(prompt, tools, systemPrompt, 
 	}
 }
 
+// tomlSafePath admits the absolute paths the server builds for checkouts.
+// Anything else could change the meaning of the inline TOML profile.
+var tomlSafePath = regexp.MustCompile(`^/[A-Za-z0-9._/@+-]+$`)
+
 // confinedTo limits what the child can read to dirs: the working directory
 // first, then any extra directory. Claude takes the extras as --add-dir on
 // top of --restricted. Codex swaps its read-only sandbox, which can read the
@@ -227,6 +232,11 @@ func (r agentRuntime) confinedTo(args []string, dirs ...string) []string {
 	}
 	roots := []string{`":minimal"="read"`}
 	for _, dir := range dirs {
+		if !tomlSafePath.MatchString(dir) {
+			// Left on the read-only sandbox: no network or writes, reads unscoped.
+			log.Printf("[AGENT] WARN: %q cannot be named in a Codex permissions profile; reads are not confined for this run", dir)
+			return args
+		}
 		roots = append(roots, strconv.Quote(dir)+`="read"`)
 	}
 	profile := []string{

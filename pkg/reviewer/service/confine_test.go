@@ -60,3 +60,14 @@ func TestConfinementIsOffWithAgentShell(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexProfileRejectsPathsThatCouldRewriteIt(t *testing.T) {
+	runtime := agentRuntime{backend: AgentBackendOpenRouter, model: "acme/model", effort: "low", openRouterBaseURL: DefaultOpenRouterBaseURL}
+	plain := runtime.args("review this")
+	for _, dir := range []string{`/clones/a"="write", "/"="read`, "/clones/a b", "/clones/a\nb", "/clones/{x}", "relative/dir", ""} {
+		got := runtime.confinedTo(plain, "/clones/ok", dir)
+		if !slices.Equal(got, plain) {
+			t.Errorf("%q changed the args: %v", dir, got)
+		}
+	}
+}
