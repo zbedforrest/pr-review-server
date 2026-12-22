@@ -114,6 +114,9 @@ type Server struct {
 	approvalLimiter     approvalModelLimiter
 	// publishOptOutMu serialises the read-modify-write of the opt-out list.
 	publishOptOutMu sync.Mutex
+	// userAdmissionLocks holds a *sync.Mutex per user ID. In-process is
+	// enough because the service runs as a single instance.
+	userAdmissionLocks sync.Map
 	// teams resolves team: entries of the author allowlists; shared with the
 	// poller so validation and the gates see one cache.
 	teams *github.TeamResolver
@@ -436,8 +439,8 @@ func (s *Server) Start() error {
 	// Frontend: Serve React app (not protected - handles own auth redirect)
 	http.HandleFunc("/", s.handleReactApp)
 
-	addr := ":" + s.cfg.ServerPort
-	log.Printf("Starting server on http://localhost%s", addr)
+	addr := s.cfg.ListenAddr()
+	log.Printf("Starting server on %s", addr)
 	return http.ListenAndServe(addr, nil)
 }
 
@@ -831,6 +834,10 @@ func (s *Server) handleTriggerReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[API] trigger-review: received for %s/%s#%d", req.Owner, req.Repo, req.Number)
+	user := auth.GetCurrentUser(r)
+	if !s.admitLegacyReview(w, "trigger-review", user, req.Owner, req.Repo) {
+		return
+	}
 
 	pr, err := s.db.GetPR(req.Owner, req.Repo, req.Number)
 	if err != nil {
@@ -863,14 +870,19 @@ func (s *Server) handleTriggerReview(w http.ResponseWriter, r *http.Request) {
 			Owner: req.Owner, Repo: req.Repo, Number: req.Number, CommitSHA: latestSHA,
 			Title: pr.Title, Author: pr.Author, CreatedAt: pr.CreatedAt, Draft: pr.Draft,
 		}
-		job, err := s.poller.PrepareReviewJob(ghPR, runconfig.Overrides{}, true, "legacy_api", nil)
+		job, err := s.poller.PrepareReviewJob(ghPR, runconfig.Overrides{}, true, "legacy_api", userIDOf(user))
 		if err != nil {
 			log.Printf("[API] trigger-review: PrepareReviewJob failed for %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
 			http.Error(w, fmt.Sprintf("Could not prepare review: %v", err), http.StatusInternalServerError)
 			return
 		}
 		job.SkipPublish = req.Publish != nil && !*req.Publish
-		if err := s.poller.ProcessReviewJob(context.Background(), job); err != nil {
+		denial, err := s.admitUnderUserCap(user, func() error { return s.poller.ProcessReviewJob(context.Background(), job) })
+		if denial != nil {
+			writeLegacyDenial(w, "trigger-review", req.Owner, req.Repo, denial)
+			return
+		}
+		if err != nil {
 			if isAdmissionConflict(err) {
 				log.Printf("[API] trigger-review: PR %s/%s#%d lost admission race, returning 409", req.Owner, req.Repo, req.Number)
 				writeLegacyConflict(w, "Review already in progress for this PR")
@@ -947,6 +959,10 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[API] generate-review: received for %s/%s#%d", req.Owner, req.Repo, req.Number)
+	requester := auth.GetCurrentUser(r)
+	if !s.admitLegacyReview(w, "generate-review", requester, req.Owner, req.Repo) {
+		return
+	}
 
 	inFlight := func() bool {
 		if s.poller == nil || !s.poller.IsReviewTracked(req.Owner, req.Repo, req.Number) {
@@ -984,6 +1000,10 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 	if canon := ghPR.GetBase().GetRepo(); canon.GetOwner().GetLogin() != "" && canon.GetName() != "" {
 		if canon.GetOwner().GetLogin() != req.Owner || canon.GetName() != req.Repo {
 			req.Owner, req.Repo = canon.GetOwner().GetLogin(), canon.GetName()
+			if denial := s.checkReviewTarget(req.Owner, req.Repo); denial != nil {
+				writeLegacyDenial(w, "generate-review", req.Owner, req.Repo, denial)
+				return
+			}
 			if inFlight() {
 				return
 			}
@@ -1018,7 +1038,7 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 		}
 		pr := github.PullRequest{Owner: req.Owner, Repo: req.Repo, Number: req.Number, CommitSHA: headSHA,
 			Title: title, Author: author, CreatedAt: createdAtPtr, Draft: draft}
-		job, err := s.poller.PrepareReviewJob(pr, overrides, true, "legacy_api", nil)
+		job, err := s.poller.PrepareReviewJob(pr, overrides, true, "legacy_api", userIDOf(requester))
 		if err != nil {
 			log.Printf("[API] generate-review: config rejected for %s/%s#%d: %v", req.Owner, req.Repo, req.Number, err)
 			status, prefix := http.StatusInternalServerError, "Could not prepare review"
@@ -1030,7 +1050,12 @@ func (s *Server) handleGenerateReview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		job.SkipPublish = req.Publish != nil && !*req.Publish
-		if err := s.poller.ProcessReviewJob(context.Background(), job); err != nil {
+		denial, err := s.admitUnderUserCap(requester, func() error { return s.poller.ProcessReviewJob(context.Background(), job) })
+		if denial != nil {
+			writeLegacyDenial(w, "generate-review", req.Owner, req.Repo, denial)
+			return
+		}
+		if err != nil {
 			if isAdmissionConflict(err) {
 				log.Printf("[API] generate-review: PR %s/%s#%d lost admission race, returning 409", req.Owner, req.Repo, req.Number)
 				writeLegacyConflict(w, "Review already in progress for this PR")
@@ -1827,6 +1852,9 @@ func (s *Server) authenticateWebSocketUser(r *http.Request) (*db.User, error) {
 	if user == nil {
 		return nil, fmt.Errorf("websocket user not found")
 	}
+	if s.auth != nil && s.auth.SessionUser(r) == nil {
+		return nil, fmt.Errorf("websocket user is no longer an org member")
+	}
 
 	return user, nil
 }
@@ -2277,6 +2305,10 @@ func (s *Server) handleReviewFromGCS(w http.ResponseWriter, r *http.Request) {
 	}
 	filename = cleaned
 	requestedFilename := filename
+	if !isServableReviewObject(filepath.ToSlash(filename)) {
+		http.Error(w, "Review not found", http.StatusNotFound)
+		return
+	}
 
 	// Serve the JSON sidecar with the correct content type; everything else is
 	// the rendered HTML review.
@@ -2293,8 +2325,7 @@ func (s *Server) handleReviewFromGCS(w http.ResponseWriter, r *http.Request) {
 		ctx := context.Background()
 		content, err = s.gcsClient.GetReviewContent(ctx, filename)
 		if err == nil {
-			// Successfully fetched from GCS
-			w.Header().Set("Content-Type", contentType)
+			setReviewObjectHeaders(w, contentType)
 			// Reviews used to be immutable per commit, but the manual trigger now
 			// force-overwrites the same filename. Make the browser revalidate so
 			// the new content shows up after a regen.
@@ -2353,7 +2384,7 @@ func (s *Server) handleReviewFromGCS(w http.ResponseWriter, r *http.Request) {
 	// Set headers. Match the GCS branch above: reviews used to be immutable
 	// per commit, but the manual trigger now force-overwrites the same
 	// filename, so browsers must revalidate to pick up the new content.
-	w.Header().Set("Content-Type", contentType)
+	setReviewObjectHeaders(w, contentType)
 	if strings.HasPrefix(requestedFilename, "runs/") {
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	} else {

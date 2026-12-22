@@ -991,7 +991,7 @@ func TestHandleReviewFromGCS_InvalidAndNonFilePathsReturn4xx(t *testing.T) {
 		{"nested directory", "/reviews/runs/acme", http.StatusNotFound},
 		{"dot directory", "/reviews/.", http.StatusBadRequest},
 		{"file as directory", "/reviews/acme_example_1_abc1234.html/child", http.StatusNotFound},
-		{"over-long name", "/reviews/" + strings.Repeat("a", 300) + ".html", http.StatusBadRequest},
+		{"over-long name", "/reviews/" + strings.Repeat("a", 300) + "_1_abc1234.html", http.StatusBadRequest},
 		{"nul byte", "/reviews/acme\x00example.html", http.StatusBadRequest},
 	}
 	for _, tc := range cases {

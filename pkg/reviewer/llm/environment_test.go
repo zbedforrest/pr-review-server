@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -50,5 +51,52 @@ func TestChildEnvironmentInjectsOnlySelectedCredential(t *testing.T) {
 	}, "OPENROUTER_API_KEY", "frozen"), "\n")
 	if environment != "OPENROUTER_API_KEY=frozen" {
 		t.Fatalf("unexpected non-Claude child environment: %q", environment)
+	}
+}
+
+func TestIsolatedChildEnvironmentGivesCLIsAPrivateConfigDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, value, variable string
+		base                       []string
+	}{
+		{"claude with api key", "ANTHROPIC_API_KEY", "key", "CLAUDE_CONFIG_DIR", nil},
+		{"claude with oauth token", "ANTHROPIC_API_KEY", "", "CLAUDE_CONFIG_DIR", []string{"CLAUDE_CODE_OAUTH_TOKEN=token"}},
+		{"codex", "OPENROUTER_API_KEY", "key", "CODEX_HOME", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := append([]string{"HOME=/home/reviewer", "CLAUDE_CONFIG_DIR=/home/reviewer/.claude", "CODEX_HOME=/home/reviewer/.codex"}, tc.base...)
+			env, cleanup, err := IsolatedChildEnvironment(base, tc.key, tc.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var dirs []string
+			for _, entry := range env {
+				if value, ok := strings.CutPrefix(entry, tc.variable+"="); ok {
+					dirs = append(dirs, value)
+				}
+			}
+			if len(dirs) != 1 || strings.HasPrefix(dirs[0], "/home/reviewer") {
+				t.Fatalf("%s = %q", tc.variable, dirs)
+			}
+			entries, err := os.ReadDir(dirs[0])
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("config directory not fresh and empty: %v, %v", entries, err)
+			}
+			cleanup()
+			if _, err := os.Stat(dirs[0]); !os.IsNotExist(err) {
+				t.Fatalf("config directory left behind: %v", err)
+			}
+		})
+	}
+}
+
+func TestIsolatedChildEnvironmentKeepsHomeConfigForOAuthFromHome(t *testing.T) {
+	env, cleanup, err := IsolatedChildEnvironment([]string{"HOME=/home/reviewer"}, "ANTHROPIC_API_KEY", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if joined := strings.Join(env, "\n"); strings.Contains(joined, "CLAUDE_CONFIG_DIR") || !strings.Contains(joined, "HOME=/home/reviewer") {
+		t.Fatalf("env = %q", env)
 	}
 }

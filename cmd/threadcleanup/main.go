@@ -265,7 +265,11 @@ func writeListing(path string, stale []decision) error {
 
 func newGitHubClient(ctx context.Context) (*github.Client, error) {
 	if appID := os.Getenv("GITHUB_APP_ID"); appID != "" {
-		app, err := github.NewAppClient(appID, os.Getenv("GITHUB_APP_PRIVATE_KEY_PATH"), os.Getenv("GITHUB_APP_INSTALLATION_ID"))
+		keyData, err := github.LoadAppPrivateKey(os.Getenv("GITHUB_APP_PRIVATE_KEY"), os.Getenv("GITHUB_APP_PRIVATE_KEY_PATH"))
+		if err != nil {
+			return nil, err
+		}
+		app, err := github.NewAppClient(appID, keyData, os.Getenv("GITHUB_APP_INSTALLATION_ID"))
 		if err != nil {
 			return nil, err
 		}

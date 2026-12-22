@@ -23,11 +23,13 @@ import (
 )
 
 func main() {
+	disableProcessDumping()
 	// Load configuration
 	if os.Getenv(github.ReadOnlyEnv) == "true" {
 		github.EnableReadOnly()
 	}
 	cfg := config.Load()
+	_ = os.Unsetenv("GITHUB_APP_PRIVATE_KEY")
 
 	// Unified startup - always use the same architecture
 	if cfg.IsDevMode() {
@@ -61,8 +63,11 @@ func start(cfg *config.Config) {
 		if cfg.GitHubAppID == "" {
 			log.Fatal("GITHUB_APP_ID environment variable is required for production mode")
 		}
-		if cfg.GitHubAppPrivateKeyPath == "" {
-			log.Fatal("GITHUB_APP_PRIVATE_KEY_PATH environment variable is required for production mode")
+		if cfg.GitHubAppPrivateKey == "" && cfg.GitHubAppPrivateKeyPath == "" {
+			log.Fatal("GITHUB_APP_PRIVATE_KEY or GITHUB_APP_PRIVATE_KEY_PATH environment variable is required for production mode")
+		}
+		if warning := appKeyFileWarning(cfg.GitHubAppPrivateKeyPath, fileReadable(conventionalAppKeyPath), cfg.IsDevMode()); warning != "" {
+			log.Print(warning)
 		}
 		if cfg.GitHubAppClientID == "" {
 			log.Fatal("GITHUB_APP_CLIENT_ID environment variable is required for production mode")
@@ -79,10 +84,11 @@ func start(cfg *config.Config) {
 		if cfg.SessionSecret == "" {
 			log.Fatal("SESSION_SECRET environment variable is required for production mode")
 		}
-		log.Printf("GitHub App ID: %s", cfg.GitHubAppID)
-		if cfg.GitHubOrgName != "" {
-			log.Printf("GitHub Org: %s", cfg.GitHubOrgName)
+		if refuseOpenOrg(cfg.GitHubOrgName, cfg.IsDevMode()) {
+			log.Fatal("GITHUB_ORG_NAME environment variable is required for production mode: without it any GitHub account can sign in")
 		}
+		log.Printf("GitHub App ID: %s", cfg.GitHubAppID)
+		log.Printf("GitHub Org: %s", cfg.GitHubOrgName)
 		if len(cfg.AdminLogins) == 0 {
 			log.Println("WARNING: ADMIN_LOGINS is not set; settings writes are refused unless an admin was already granted in the admin_logins setting")
 		}
@@ -163,6 +169,7 @@ func start(cfg *config.Config) {
 
 	// Initialize GitHub client
 	var ghClient *github.Client
+	var membershipToken func(context.Context) (string, error)
 
 	if cfg.IsDevMode() {
 		// Dev mode: Use personal access token
@@ -170,7 +177,11 @@ func start(cfg *config.Config) {
 		log.Println("GitHub client initialized with personal access token")
 	} else {
 		// Prod mode: Use GitHub App installation token
-		appClient, err := github.NewAppClient(cfg.GitHubAppID, cfg.GitHubAppPrivateKeyPath, cfg.GitHubAppInstallationID)
+		keyData, err := github.LoadAppPrivateKey(cfg.GitHubAppPrivateKey, cfg.GitHubAppPrivateKeyPath)
+		if err != nil {
+			log.Fatalf("Failed to load GitHub App private key: %v", err)
+		}
+		appClient, err := github.NewAppClient(cfg.GitHubAppID, keyData, cfg.GitHubAppInstallationID)
 		if err != nil {
 			log.Fatalf("Failed to initialize GitHub App client: %v", err)
 		}
@@ -183,6 +194,7 @@ func start(cfg *config.Config) {
 		}
 		ghClient = github.NewClient(token, "")
 		ghClient.SetAppClient(appClient)
+		membershipToken = appClient.GetToken
 		if logins := os.Getenv(seedUsersEnv); logins != "" {
 			lookup := func(ctx context.Context, login string) (int64, error) { return ghClient.UserID(ctx, login) }
 			if err := seedUsers(ctx, database, logins, lookup); err != nil {
@@ -211,6 +223,9 @@ func start(cfg *config.Config) {
 
 	// Initialize auth handler (used for both dev and prod modes)
 	authHandler := auth.NewAuth(cfg, database)
+	if membershipToken != nil {
+		authHandler.SetMembershipTokenSource(membershipToken)
+	}
 	log.Println("Auth handler initialized")
 
 	// Initialize server

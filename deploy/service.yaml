@@ -29,8 +29,11 @@ spec:
           value: ${PRISM_GITHUB_APP_CLIENT_ID}
         - name: GITHUB_APP_INSTALLATION_ID
           value: ${PRISM_GITHUB_APP_INSTALLATION_ID}
-        - name: GITHUB_APP_PRIVATE_KEY_PATH
-          value: /secrets/github-app-key/latest
+        - name: GITHUB_APP_PRIVATE_KEY
+          valueFrom:
+            secretKeyRef:
+              key: latest
+              name: prism-prod-github-app-key
         - name: GITHUB_ORG_NAME
           value: ${PRISM_GITHUB_ORG_NAME}
         - name: SERVER_PORT
@@ -100,6 +103,12 @@ spec:
               name: prism-health-job-token
         - name: ADMIN_LOGINS
           value: ${PRISM_ADMIN_LOGINS}
+        - name: REVIEW_EXTRA_TARGETS
+          value: ${PRISM_REVIEW_EXTRA_TARGETS}
+        - name: USER_REVIEW_DAILY_CAP
+          value: '60'
+        - name: MENTION_DAILY_CAP
+          value: '6'
         - name: GITHUB_WEBHOOK_SECRET
           valueFrom:
             secretKeyRef:
@@ -214,15 +223,5 @@ spec:
           tcpSocket:
             port: 8080
           timeoutSeconds: 240
-        volumeMounts:
-        - mountPath: /secrets/github-app-key
-          name: prism-prod-github-app-key-mon-ced
       serviceAccountName: prism-runtime@zbedforrest.iam.gserviceaccount.com
       timeoutSeconds: 3600
-      volumes:
-      - name: prism-prod-github-app-key-mon-ced
-        secret:
-          items:
-          - key: latest
-            path: latest
-          secretName: prism-prod-github-app-key

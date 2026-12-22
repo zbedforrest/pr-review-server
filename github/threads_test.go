@@ -112,11 +112,11 @@ func TestResolveThread_FailsOnErrorsAndUnconfirmedState(t *testing.T) {
 
 func TestListReviewThreads_ReadsWhetherAPersonResolvedTheThread(t *testing.T) {
 	ts := graphqlServer(t, func(query string, vars map[string]any) string {
-		if !strings.Contains(query, "resolvedBy{__typename}") {
+		if !strings.Contains(query, "resolvedBy{__typename login}") {
 			t.Errorf("query does not ask who resolved: %q", query)
 		}
 		return `{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
-			{"id":"T1","isResolved":true,"isOutdated":false,"resolvedBy":{"__typename":"User"},"comments":{"nodes":[{"fullDatabaseId":31}]}},
+			{"id":"T1","isResolved":true,"isOutdated":false,"resolvedBy":{"__typename":"User","login":"dev-ana"},"comments":{"nodes":[{"fullDatabaseId":31}]}},
 			{"id":"T2","isResolved":true,"isOutdated":false,"resolvedBy":{"__typename":"Bot"},"comments":{"nodes":[{"fullDatabaseId":32}]}},
 			{"id":"T3","isResolved":false,"isOutdated":false,"resolvedBy":null,"comments":{"nodes":[{"fullDatabaseId":33}]}}
 		],"pageInfo":{"hasNextPage":false,"endCursor":""}}}}}}`
@@ -127,7 +127,7 @@ func TestListReviewThreads_ReadsWhetherAPersonResolvedTheThread(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListReviewThreads: %v", err)
 	}
-	if len(got) != 3 || !got[0].ResolvedByUser || got[1].ResolvedByUser || got[2].ResolvedByUser {
+	if len(got) != 3 || !got[0].ResolvedByUser || got[0].ResolvedBy != "dev-ana" || got[1].ResolvedByUser || got[1].ResolvedBy != "" || got[2].ResolvedByUser {
 		t.Fatalf("threads = %+v, want only T1 resolved by a person", got)
 	}
 }

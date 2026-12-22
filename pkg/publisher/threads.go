@@ -17,6 +17,8 @@ type ReviewThread struct {
 	Outdated      bool
 	// ResolvedByUser is set when a person, not an app, resolved the thread.
 	ResolvedByUser bool
+	// ResolvedBy is that person's login, empty when the lister did not say.
+	ResolvedBy string
 }
 
 // ThreadResolver is the optional slice of GitHub that lists, resolves and

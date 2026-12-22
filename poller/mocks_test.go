@@ -1161,6 +1161,10 @@ func (m *MockDatabase) DeleteSession(id string) error {
 	return nil
 }
 
+func (m *MockDatabase) DeleteUserSessions(userID int) error {
+	return nil
+}
+
 // User-PR view operations
 func (m *MockDatabase) GetUserPRAssignment(userID, prID int) (*db.UserPRAssignment, error) {
 	m.mu.RLock()
@@ -1521,6 +1525,9 @@ func (m *MockDatabase) ListReviewRuns(filter db.ReviewRunFilter) ([]db.ReviewRun
 			continue
 		}
 		if filter.Status != "" && run.Status != filter.Status {
+			continue
+		}
+		if filter.RequestedBy > 0 && (run.RequestedByUserID == nil || *run.RequestedByUserID != filter.RequestedBy) {
 			continue
 		}
 		if !filter.BeforeAcceptedAt.IsZero() && filter.BeforeRunID != "" &&

@@ -166,8 +166,12 @@ func RunAgentReply(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rep
 		credentialKey, credentialValue = "OPENROUTER_API_KEY", cfg.OpenRouterAPIKey
 	}
 	log.Printf("%s spawning %s (model=%s, effort=%s, class=%s, prompt_chars=%d)", logPrefix, runtime.command, runtime.model, runtime.effort, in.Class, len(prompt))
-	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithTools(prompt, replyAgentTools), cloneDir,
-		agentChildEnvironment(os.Environ(), credentialKey, credentialValue))
+	childEnv, cleanupEnv, err := agentChildEnvironment(os.Environ(), credentialKey, credentialValue)
+	if err != nil {
+		return nil, fmt.Errorf("reply: child environment: %w", err)
+	}
+	defer cleanupEnv()
+	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithTools(prompt, replyAgentTools), cloneDir, childEnv)
 	if err != nil {
 		return nil, fmt.Errorf("reply: spawn %s: %w", runtime.command, err)
 	}

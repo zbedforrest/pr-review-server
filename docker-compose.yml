@@ -8,6 +8,7 @@ services:
       - GITHUB_USERNAME=${GITHUB_USERNAME}
       - POLLING_INTERVAL=${POLLING_INTERVAL:-1m}
       - SERVER_PORT=8080
+      - BIND_ADDRESS=0.0.0.0
       - GEMINI_API_KEY=${GEMINI_API_KEY}
       - AGENTIC_REVIEWS=${AGENTIC_REVIEWS:-false}
       - AGENT_BACKEND=${AGENT_BACKEND:-claude}
@@ -20,7 +21,7 @@ services:
       - PULSE_SERVER=host.docker.internal
       - PULSE_COOKIE=/tmp/pulse-cookie
     ports:
-      - "${SERVER_PORT:-7769}:8080"
+      - "127.0.0.1:${SERVER_PORT:-7769}:8080"
     volumes:
       # Persistent data
       - ./reviews:/app/reviews

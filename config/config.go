@@ -3,6 +3,7 @@ package config
 import (
 	"log"
 	"math"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -41,6 +42,7 @@ type Config struct {
 
 	// GitHub App configuration (multi-user mode)
 	GitHubAppID             string
+	GitHubAppPrivateKey     string // PEM, takes precedence over GitHubAppPrivateKeyPath
 	GitHubAppPrivateKeyPath string
 	GitHubAppClientID       string
 	GitHubAppClientSecret   string
@@ -65,6 +67,7 @@ type Config struct {
 	ReviewsDir      string // Deprecated: use GCSBucket instead
 	GCSBucket       string
 	ServerPort      string
+	BindAddress     string // empty: 127.0.0.1 in dev mode, every interface otherwise
 	ReviewerEnabled bool
 	GeminiAPIKey    string
 
@@ -195,6 +198,15 @@ type Config struct {
 	// MentionPublishDrafts lets a mention on a draft PR post its review;
 	// automatic and poller reviews of drafts stay dashboard-only.
 	MentionPublishDrafts bool
+	// MentionDailyCap bounds the mention-triggered reviews of one PR per UTC
+	// day (MENTION_DAILY_CAP, default 6, 0 for no bound).
+	MentionDailyCap int
+	// ReviewExtraTargets are owners or owner/repo entries (lowercased)
+	// reviewable on request besides the GITHUB_ORG_NAME organization.
+	ReviewExtraTargets []string
+	// UserReviewDailyCap bounds the reviews one non-admin user may request
+	// per UTC day (USER_REVIEW_DAILY_CAP, default 60, 0 for no bound).
+	UserReviewDailyCap int
 	// DisableSettleFooter drops the settle and opt-out footer from posted
 	// comments (PUBLISH_SETTLE_FOOTER=false).
 	DisableSettleFooter bool
@@ -308,12 +320,42 @@ type Config struct {
 // IsMultiUserMode returns true if the application is configured for multi-user mode (GitHub App)
 // Deprecated: Use IsDevMode() instead. The single-user vs multi-user distinction is being removed.
 func (c *Config) IsMultiUserMode() bool {
-	return c.GitHubAppID != "" && c.GitHubAppPrivateKeyPath != ""
+	return c.GitHubAppID != "" && (c.GitHubAppPrivateKey != "" || c.GitHubAppPrivateKeyPath != "")
 }
 
 // IsDevMode returns true if the application is running in development mode.
 // Dev mode: DEV_MODE=true OR no OAuth client ID configured.
 // In dev mode, the user is auto-logged-in based on GITHUB_USERNAME.
+// ReviewTargetAllowed reports whether a requested review may target the
+// repository: one owned by GITHUB_ORG_NAME or listed in REVIEW_EXTRA_TARGETS.
+// With neither set there is nothing to compare against and every target is
+// allowed, as org membership is not checked either.
+func (c *Config) ReviewTargetAllowed(owner, repo string) bool {
+	if c.GitHubOrgName == "" && len(c.ReviewExtraTargets) == 0 {
+		return true
+	}
+	if c.GitHubOrgName != "" && strings.EqualFold(owner, c.GitHubOrgName) {
+		return true
+	}
+	full := owner + "/" + repo
+	for _, entry := range c.ReviewExtraTargets {
+		if strings.EqualFold(entry, owner) || strings.EqualFold(entry, full) {
+			return true
+		}
+	}
+	return false
+}
+
+// ListenAddr is the HTTP listen address. Dev mode treats every request as an
+// admin, so it stays on loopback unless BIND_ADDRESS says otherwise.
+func (c *Config) ListenAddr() string {
+	host := c.BindAddress
+	if host == "" && c.IsDevMode() {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, c.ServerPort)
+}
+
 func (c *Config) IsDevMode() bool {
 	// Explicit dev mode flag
 	if os.Getenv("DEV_MODE") == "true" {
@@ -453,6 +495,7 @@ func Load() *Config {
 
 		// GitHub App (multi-user mode)
 		GitHubAppID:             os.Getenv("GITHUB_APP_ID"),
+		GitHubAppPrivateKey:     os.Getenv("GITHUB_APP_PRIVATE_KEY"),
 		GitHubAppPrivateKeyPath: os.Getenv("GITHUB_APP_PRIVATE_KEY_PATH"),
 		GitHubAppClientID:       os.Getenv("GITHUB_APP_CLIENT_ID"),
 		GitHubAppClientSecret:   os.Getenv("GITHUB_APP_CLIENT_SECRET"),
@@ -475,6 +518,7 @@ func Load() *Config {
 		ReviewsDir:      getEnvOrDefault("REVIEWS_DIR", "./reviews"), // Deprecated
 		GCSBucket:       os.Getenv("GCS_BUCKET"),                     // Required for cloud storage
 		ServerPort:      getEnvOrDefault("SERVER_PORT", "8080"),
+		BindAddress:     strings.TrimSpace(os.Getenv("BIND_ADDRESS")),
 		ReviewerEnabled: false, // Will be set to true in main.go if API key is available
 		GeminiAPIKey:    os.Getenv("GEMINI_API_KEY"),
 
@@ -543,6 +587,9 @@ func Load() *Config {
 		PublishJevDuplicateShadow:   strings.EqualFold(strings.TrimSpace(os.Getenv("PUBLISH_JEV_DUPLICATE_SHADOW")), "true"),
 		MentionHandle:               strings.TrimSpace(getEnvOrDefaultAllowEmpty("MENTION_HANDLE", "prism-pr-review-server")),
 		MentionPublishDrafts:        strings.EqualFold(strings.TrimSpace(os.Getenv("MENTION_PUBLISH_DRAFTS")), "true"),
+		MentionDailyCap:             getNonNegativeEnvIntOrDefault("MENTION_DAILY_CAP", 6),
+		ReviewExtraTargets:          getEnvListOrDefault("REVIEW_EXTRA_TARGETS", nil, normalizeLogin),
+		UserReviewDailyCap:          userReviewDailyCap(getNonNegativeEnvIntOrDefault("USER_REVIEW_DAILY_CAP", 60)),
 		DisableSettleFooter:         strings.EqualFold(strings.TrimSpace(os.Getenv("PUBLISH_SETTLE_FOOTER")), "false"),
 		HealthJobToken:              os.Getenv("HEALTH_JOB_TOKEN"),
 		FeedbackDigest:              strings.EqualFold(strings.TrimSpace(os.Getenv("FEEDBACK_DIGEST")), "true"),
@@ -597,6 +644,18 @@ func Load() *Config {
 		ReviewSpans:                 reviewSpansEnabled(os.Getenv("REVIEW_SPANS")),
 		ReviewTranscripts:           reviewTranscriptPolicy(os.Getenv("REVIEW_TRANSCRIPTS")),
 	}
+}
+
+// MaxUserReviewDailyCap is the most runs the admission count can read, the
+// database's review run list limit.
+const MaxUserReviewDailyCap = 500
+
+func userReviewDailyCap(n int) int {
+	if n > MaxUserReviewDailyCap {
+		log.Printf("[CONFIG] USER_REVIEW_DAILY_CAP=%d is above %d, using %d", n, MaxUserReviewDailyCap, MaxUserReviewDailyCap)
+		return MaxUserReviewDailyCap
+	}
+	return n
 }
 
 func reviewSpansEnabled(raw string) bool {

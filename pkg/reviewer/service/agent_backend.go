@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"pr-review-server/pkg/reviewer/llm"
 	"pr-review-server/pkg/reviewer/runconfig"
 )
 
@@ -140,6 +141,7 @@ func (r agentRuntime) argsWithToolsAndSchema(prompt, tools, jsonSchema string) [
 			"--output-format", "stream-json",
 			"--verbose", // required by `claude` when combining --print + stream-json
 		}
+		args = append(args, llm.ClaudeCodeIsolationArgs()...)
 		if jsonSchema != "" {
 			args = append(args, "--json-schema", jsonSchema)
 		}
@@ -166,12 +168,15 @@ func (r agentRuntime) argsWithToolsAndSchema(prompt, tools, jsonSchema string) [
 		"-c", `model_providers.openrouter.request_max_retries=8`,
 		"-c", `model_providers.openrouter.stream_max_retries=8`,
 		"-c", `web_search="disabled"`,
+		// The reviewed checkout's AGENTS.md and skills must not become instructions.
+		"-c", "project_doc_max_bytes=0",
+		"-c", "skills.include_instructions=false",
 		"-c", "model_reasoning_effort=" + strconv.Quote(r.effort),
 		// These settings affect model-invoked shell commands, not the Codex
 		// process itself. Codex can still authenticate to OpenRouter, while its
 		// shell tool cannot inspect credentials inherited from the server.
 		"-c", `shell_environment_policy.ignore_default_excludes=false`,
-		"-c", `shell_environment_policy.exclude=["DATABASE_URL","GOOGLE_APPLICATION_CREDENTIALS","GITHUB_TOKEN","GEMINI_API_KEY","OPENROUTER_API_KEY","ANTHROPIC_API_KEY","GITHUB_APP_PRIVATE_KEY_PATH","GITHUB_APP_CLIENT_SECRET","SESSION_SECRET"]`,
+		"-c", `shell_environment_policy.exclude=["DATABASE_URL","GOOGLE_APPLICATION_CREDENTIALS","GITHUB_TOKEN","GEMINI_API_KEY","OPENROUTER_API_KEY","ANTHROPIC_API_KEY","GITHUB_APP_PRIVATE_KEY_PATH","GITHUB_APP_PRIVATE_KEY","GITHUB_APP_CLIENT_SECRET","SESSION_SECRET"]`,
 		"-m", r.model,
 		prompt,
 	}

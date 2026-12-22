@@ -122,6 +122,20 @@ func (c *Client) CurrentToken(ctx context.Context) (string, error) {
 	return c.token, nil
 }
 
+// CloneToken returns the credential for git fetches of owner/repo. Under a
+// GitHub App it can only read that repo's contents, and it is empty for a
+// repo no installation covers, which then fetches anonymously.
+func (c *Client) CloneToken(ctx context.Context, owner, repo string) (string, error) {
+	if c.appClient == nil {
+		return c.token, nil
+	}
+	token, err := c.appClient.ReadOnlyTokenForRepo(ctx, owner, repo)
+	if errors.Is(err, ErrAppNotInstalled) {
+		return "", nil
+	}
+	return token, err
+}
+
 // SetAppClient sets the AppClient for org-wide operations (multi-user mode).
 // It also reconfigures the REST and GraphQL clients to use a refreshable token source
 // so that installation tokens are automatically renewed when they expire.
@@ -592,7 +606,7 @@ func (c *Client) GetPRDetails(ctx context.Context, owner, repo string, prNumber 
 
 // GetPRHeadSHA fetches the current HEAD commit SHA for a PR
 func (c *Client) GetPRHeadSHA(ctx context.Context, owner, repo string, prNumber int) (string, error) {
-	pr, _, err := c.gh.PullRequests.Get(ctx, owner, repo, prNumber)
+	pr, _, err := c.GetPR(ctx, owner, repo, prNumber)
 	if err != nil {
 		return "", err
 	}

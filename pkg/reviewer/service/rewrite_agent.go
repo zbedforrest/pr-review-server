@@ -72,8 +72,12 @@ func RunRewrite(ctx context.Context, cfg AgentConfig, spawner Spawner, in Rewrit
 	runCtx, cancel := context.WithTimeout(ctx, cfg.WallClock)
 	defer cancel()
 	started := time.Now()
-	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithToolsAndSchema(prompt, rewriteTools, rewrite.JSONSchema), dir,
-		agentChildEnvironment(os.Environ(), "ANTHROPIC_API_KEY", cfg.AnthropicAPIKey))
+	childEnv, cleanupEnv, err := agentChildEnvironment(os.Environ(), "ANTHROPIC_API_KEY", cfg.AnthropicAPIKey)
+	if err != nil {
+		return nil, fmt.Errorf("rewrite: child environment: %w", err)
+	}
+	defer cleanupEnv()
+	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithToolsAndSchema(prompt, rewriteTools, rewrite.JSONSchema), dir, childEnv)
 	if err != nil {
 		return nil, fmt.Errorf("rewrite: spawn %s: %w", runtime.command, err)
 	}

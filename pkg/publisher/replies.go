@@ -571,7 +571,7 @@ func renderDecision(d ReplyDecision, reply AuthorReply, root ThreadComment, prBo
 	if !ok {
 		return abstain(), 0
 	}
-	d.Reply = EscapeProseHTML(paragraph) + appendix
+	d.Reply = escapeProseBlock(paragraph) + appendix
 	return d, len([]rune(appendix))
 }
 
@@ -1138,8 +1138,8 @@ func (r ReplyReactor) settlePendingReaction(ctx context.Context, t db.PublishedR
 // thumbs-down on its root comment. The rollup on the listed comment says
 // whether anyone did; who did takes one more call per such root. Reactions do
 // not move a PR's updated_at, so one left on a quiet PR is seen on the next
-// full scan. Shadow mode writes nothing to a finding's state, like its
-// budget path. complete is false when a reactions read failed, so the
+// full scan. A CRITICAL finding stays open. Shadow mode writes nothing to a
+// finding's state, like its budget path. complete is false when a reactions read failed, so the
 // caller keeps the PR's watermark where it is and retries next scan.
 func (r ReplyReactor) contestThumbsDown(ctx context.Context, t db.PublishedReplyTarget, state PRState, comments []ThreadComment, rep *ReplyReport) (complete bool, err error) {
 	lister, ok := r.GH.(ReactionLister)
@@ -1147,18 +1147,21 @@ func (r ReplyReactor) contestThumbsDown(ctx context.Context, t db.PublishedReply
 		return true, nil
 	}
 	complete = true
-	var states map[string]string
+	var findings map[string]db.PublishedFinding
 	for _, c := range comments {
 		fp, isRoot := t.Roots[c.ID]
 		if !isRoot || c.ThumbsDown == 0 {
 			continue
 		}
-		if states == nil {
-			if states, err = r.findingStates(t); err != nil {
+		if findings == nil {
+			if findings, err = r.findingRows(t); err != nil {
 				return false, err
 			}
 		}
-		if st := states[fp]; st != "" && st != db.PublishedStateOpen && st != db.PublishedStateResolved {
+		if st := findings[fp].State; st != "" && st != db.PublishedStateOpen && st != db.PublishedStateResolved {
+			continue
+		}
+		if criticalRow(findings[fp]) {
 			continue
 		}
 		reactions, err := lister.ListReactions(ctx, t.RepoOwner, t.RepoName, c.ID)
@@ -1186,16 +1189,22 @@ func (r ReplyReactor) contestThumbsDown(ctx context.Context, t db.PublishedReply
 	return complete, nil
 }
 
-func (r ReplyReactor) findingStates(t db.PublishedReplyTarget) (map[string]string, error) {
+func (r ReplyReactor) findingRows(t db.PublishedReplyTarget) (map[string]db.PublishedFinding, error) {
 	rows, err := r.Ledger.GetPublishedFindingsForPR(t.RepoOwner, t.RepoName, t.PRNumber)
 	if err != nil {
 		return nil, err
 	}
-	states := make(map[string]string, len(rows))
+	byFingerprint := make(map[string]db.PublishedFinding, len(rows))
 	for _, row := range rows {
-		states[row.Fingerprint] = row.State
+		byFingerprint[row.Fingerprint] = row
 	}
-	return states, nil
+	return byFingerprint, nil
+}
+
+// criticalRow reports whether a ledger row is a CRITICAL finding, which no
+// author verdict or thumbs-down may settle (see settleVerdict).
+func criticalRow(row db.PublishedFinding) bool {
+	return row.Severity == "critical"
 }
 
 // prContext collects the rest of PRism's review on the PR for the reply
@@ -1796,16 +1805,33 @@ func asRecorded(reply AuthorReply, row db.PublishedReply) AuthorReply {
 // concession to pushback, or a withdrawal, dismisses the row for the PR's
 // life under any wording. A posted hold marks the row contested: the thread
 // stays open for humans and the finding is not raised again under another
-// wording. Under the legacy policy every concession dismisses.
+// wording. Under the legacy policy every concession dismisses. A CRITICAL
+// row is never settled by a reply, whether conceded, withdrawn, claimed fixed
+// or held: it stays open with its thread and counted until a review round
+// decides.
 func (r ReplyReactor) adopt(ctx context.Context, t db.PublishedReplyTarget, author string, reply AuthorReply, posted ThreadComment, outcome *ReplyOutcome, rep *ReplyReport) error {
 	if err := r.Ledger.MarkPublishedReplyPosted(t.RepoOwner, t.RepoName, t.PRNumber, reply.CommentID, posted.ID, posted.CreatedAt); err != nil {
 		return err
 	}
 	outcome.Posted = true
 	switch outcome.Decision {
+	case DecisionConcede, DecisionWithdraw, DecisionHold:
+		if r.Legacy && outcome.Decision == DecisionHold {
+			return nil
+		}
+		rows, err := r.findingRows(t)
+		if err != nil {
+			return err
+		}
+		if criticalRow(rows[reply.Fingerprint]) {
+			return nil
+		}
+	}
+	switch outcome.Decision {
 	case DecisionConcede, DecisionWithdraw:
+		fixClaim := outcome.Decision == DecisionConcede && reply.Class == ReplyResolution && !r.Legacy
 		var err error
-		if outcome.Decision == DecisionConcede && reply.Class == ReplyResolution && !r.Legacy {
+		if fixClaim {
 			stood := r.rowDismissed(t, reply.Fingerprint)
 			err = r.Ledger.MarkPublishedFindingFixed(t.RepoOwner, t.RepoName, t.PRNumber, reply.Fingerprint)
 			// A fix after a stand on the same thread leaves the stand behind.

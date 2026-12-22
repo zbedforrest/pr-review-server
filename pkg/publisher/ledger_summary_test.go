@@ -41,10 +41,12 @@ func TestThreadResolvedOnGitHubIsSettledInsteadOfListedAsHeld(t *testing.T) {
 
 func TestThreadResolvedOnGitHubSettlesAFindingStillReported(t *testing.T) {
 	gh, ledger := newFakeThreadGitHub(), newFakeLedger()
-	publishThreads(t, gh, ledger, ledgerRoundOne())
-	gh.resolveAsUser(threadNode(ledger.get(db.PublishedKindFinding, c1ID).CommentID))
+	r1 := ledgerRoundOne()
+	r1.Author = "alice"
+	publishThreads(t, gh, ledger, r1)
+	gh.resolveAs(threadNode(ledger.get(db.PublishedKindFinding, c1ID).CommentID), "reviewer")
 
-	rep := publishThreads(t, gh, ledger, secondRound(ledgerRoundOne(), "sha-2"))
+	rep := publishThreads(t, gh, ledger, secondRound(r1, "sha-2"))
 
 	if summary := gh.issueEdits[501]; strings.Contains(summary, "Critical thing") || !strings.Contains(summary, "Medium thing") {
 		t.Fatalf("summary:\n%s", summary)
@@ -130,9 +132,10 @@ func TestThreadResolvedOnGitHubSettlesEvenWhenTheScopeGuardBlocksFixes(t *testin
 	r1 := ledgerRoundOne()
 	r1.Scope = &payload.ReviewScope{MergeBase: "mb-1"}
 	publishThreads(t, gh, ledger, r1)
-	gh.resolveAsUser(threadNode(ledger.get(db.PublishedKindFinding, c1ID).CommentID))
+	gh.resolveAs(threadNode(ledger.get(db.PublishedKindFinding, c1ID).CommentID), "reviewer")
 
 	r2 := summaryOnly("sha-2")
+	r2.Author = "alice"
 	r2.Scope = &payload.ReviewScope{MergeBase: "mb-2"}
 	rep := publishThreads(t, gh, ledger, r2)
 	if rep.SettledOnGitHub != 1 || ledger.get(db.PublishedKindFinding, c1ID).State != db.PublishedStateDismissed {

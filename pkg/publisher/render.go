@@ -139,6 +139,9 @@ type Round struct {
 	// earlier round is still open, though this round holds or refutes them;
 	// the merge confidence leaves them out and their bullet says so.
 	unbacked map[string]bool
+	// authorDisputed are CRITICAL findings the author ruled on in a reply
+	// (OutcomeDisputedVerdict). They stay counted and their bullet says so.
+	authorDisputed map[string]bool
 }
 
 // PriorComment is one of PRism's own inline comments as GitHub lists it now,
@@ -296,11 +299,21 @@ func firstLine(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// pathURL is a repository path escaped segment by segment for a link
+// destination.
+func pathURL(file string) string {
+	segments := strings.Split(file, "/")
+	for i, s := range segments {
+		segments[i] = url.PathEscape(s)
+	}
+	return strings.Join(segments, "/")
+}
+
 func (r Round) findingLink(f payload.Finding) string {
 	if id, ok := r.InlineComments[f.ID]; ok && id != 0 {
 		return fmt.Sprintf("https://github.com/%s/%s/pull/%d#discussion_r%d", r.Owner, r.Repo, r.Number, id)
 	}
-	link := fmt.Sprintf("https://github.com/%s/%s/blob/%s/%s", r.Owner, r.Repo, r.HeadSHA, f.File)
+	link := fmt.Sprintf("https://github.com/%s/%s/blob/%s/%s", r.Owner, r.Repo, r.HeadSHA, pathURL(f.File))
 	if f.Line > 0 {
 		link += fmt.Sprintf("#L%d", f.Line)
 	}
@@ -313,11 +326,17 @@ func (r Round) bullet(f payload.Finding) string {
 	if r.unbacked[f.ID] {
 		return r.markedBullet(f, unbackedMarker)
 	}
+	if r.authorDisputed[f.ID] {
+		return r.markedBullet(f, authorDisputedMarker)
+	}
 	return r.markedBullet(f, "")
 }
 
 // unbackedMarker flags a bullet the confidence no longer counts.
 const unbackedMarker = "Held this round, thread still open:"
+
+// authorDisputedMarker flags a CRITICAL bullet the author called intended.
+const authorDisputedMarker = "Disputed by the author, still open:"
 
 // backed drops the findings this round no longer stands behind.
 func (r Round) backed(findings []payload.Finding) []payload.Finding {
@@ -347,7 +366,7 @@ func (r Round) markedBullet(f payload.Finding, marker string) string {
 		marker = "**" + marker + "** "
 	}
 	text := r.clampBullet(summaryText(f, r.LegacyTitles))
-	return fmt.Sprintf("- %s %s%s%s[`%s`](%s)\n", severityLabel(f.Severity, r.BadgeBaseURL), marker, text, bulletWhereSep, where, r.findingLink(f))
+	return fmt.Sprintf("- %s %s%s%s[%s](%s)\n", severityLabel(f.Severity, r.BadgeBaseURL), marker, text, bulletWhereSep, codeSpan(where), r.findingLink(f))
 }
 
 // bulletMaxRunes bounds one summary bullet's text.
@@ -620,7 +639,7 @@ func (r Round) writeExternal(b *strings.Builder) {
 		}
 		text := r.clampBullet(summaryText(f, r.LegacyTitles))
 		link := fmt.Sprintf("https://github.com/%s/%s/pull/%d#discussion_r%d", r.Owner, r.Repo, r.Number, m.CommentID)
-		fmt.Fprintf(b, "- %s %s, [`%s`](%s) · %s\n", severityLabel(f.Severity, r.BadgeBaseURL), text, where, link, m.Source.Label())
+		fmt.Fprintf(b, "- %s %s, [%s](%s) · %s\n", severityLabel(f.Severity, r.BadgeBaseURL), text, codeSpan(where), link, m.Source.Label())
 	}
 	b.WriteString("</details>\n\n")
 }
@@ -666,7 +685,7 @@ func (r Round) writeSettled(b *strings.Builder) {
 		if m.PRNumber == r.Number {
 			label = "Settled on"
 		}
-		fmt.Fprintf(b, "- %s %s, `%s` · %s [#%d](%s)\n", severityLabel(f.Severity, r.BadgeBaseURL), text, where, label, m.PRNumber, SettledThreadURL(r.Owner, r.Repo, m.PRNumber, m.CommentID))
+		fmt.Fprintf(b, "- %s %s, %s · %s [#%d](%s)\n", severityLabel(f.Severity, r.BadgeBaseURL), text, codeSpan(where), label, m.PRNumber, SettledThreadURL(r.Owner, r.Repo, m.PRNumber, m.CommentID))
 	}
 	b.WriteString("</details>\n\n")
 }
@@ -918,8 +937,12 @@ func clampText(s string, max int, legacy bool) string {
 	if legacy {
 		return truncateWords(s, max)
 	}
-	out := textcut.ClampWith(s, max, textcut.Options{KeepProblemClause: NoteProblemClauseEnabled(), HeadStatesProblem: StatesProblem, MarkDroppedLead: !ProblemClauseStartEnabled()})
-	return standaloneTitle(out)
+	out := standaloneTitle(textcut.ClampWith(s, max, textcut.Options{KeepProblemClause: NoteProblemClauseEnabled(), HeadStatesProblem: StatesProblem, MarkDroppedLead: !ProblemClauseStartEnabled()}))
+	if out != s {
+		// The text was escaped whole, and a cut can join what escaping kept apart.
+		out = EscapeProseHTML(out)
+	}
+	return out
 }
 
 // impactBelowTitle is the part of the effect statement still owed under the
@@ -976,7 +999,7 @@ func renderInline(f payload.Finding, sourceTag string, agentLinkBase string, bad
 	if d := displayOf(f); d != nil && !legacy {
 		return renderDisplayInline(f, *d, sourceTag, agentLinkBase, badgeBase, settleFooter)
 	}
-	comment := EscapeProseHTML(commentText(f))
+	comment := commentText(f)
 	c := f.FindingContract
 	hasContract := c != nil && f.FindingContractStatus == "valid"
 	compact := hasContract && strings.TrimSpace(c.CurrentImpact) != ""
@@ -999,7 +1022,7 @@ func renderInline(f payload.Finding, sourceTag string, agentLinkBase string, bad
 		}
 	}
 	if fence := suggestionFenceRe.FindString(comment); fence != "" {
-		b.WriteString("\n" + fence + "\n")
+		b.WriteString("\n" + escapeProseBlock(fence) + "\n")
 	}
 
 	reasoning := StripFindingIDAsides(strings.TrimSpace(markLiftedSuggestion(comment)))
@@ -1013,7 +1036,7 @@ func renderInline(f payload.Finding, sourceTag string, agentLinkBase string, bad
 			rest = reasoningAfterTitle(comment)
 		}
 		if rest != "" {
-			b.WriteString("\n" + rest + "\n")
+			b.WriteString("\n" + escapeProseBlock(rest) + "\n")
 		}
 		reasoning = ""
 	} else if !legacy && titleFromComment(f) && titleIsWholeFirstSentence(f, titleLimit(headlineMaxRunes, legacyHeadlineMaxRunes, legacyClamp)) {
@@ -1022,13 +1045,13 @@ func renderInline(f payload.Finding, sourceTag string, agentLinkBase string, bad
 
 	var details strings.Builder
 	if reasoning != "" {
-		details.WriteString(reasoning + "\n")
+		details.WriteString(escapeProseBlock(reasoning) + "\n")
 	}
 	if hasContract {
 		details.WriteString(howToVerify(c))
 	}
 	if agentLinkBase != "" {
-		fmt.Fprintf(&details, "\nAgent prompt:\n```text\n%s\n```\n", agentPrompt(agentLinkBase, f, legacy))
+		details.WriteString("\nAgent prompt:\n" + escapeProseBlock(codeFence(agentPrompt(agentLinkBase, f, legacy), "text")))
 	}
 	if details.Len() > 0 {
 		b.WriteString("\n<details><summary>Reasoning and how to verify</summary>\n\n" + details.String() + "</details>\n")
@@ -1171,7 +1194,7 @@ func (r Round) writeFixed(b *strings.Builder) {
 		if row.Line > 0 {
 			where = fmt.Sprintf("%s:%d", where, row.Line)
 		}
-		link := fmt.Sprintf("https://github.com/%s/%s/blob/%s/%s", r.Owner, r.Repo, r.HeadSHA, file)
+		link := fmt.Sprintf("https://github.com/%s/%s/blob/%s/%s", r.Owner, r.Repo, r.HeadSHA, pathURL(file))
 		if row.CommentID != 0 {
 			link = fmt.Sprintf("https://github.com/%s/%s/pull/%d#discussion_r%d", r.Owner, r.Repo, r.Number, row.CommentID)
 		}
@@ -1179,7 +1202,7 @@ func (r Round) writeFixed(b *strings.Builder) {
 		if text == "" {
 			text = "Earlier finding"
 		}
-		fmt.Fprintf(b, "- %s %s%s[`%s`](%s)\n", severityLabel(row.Severity, r.BadgeBaseURL), EscapeProseHTML(text), bulletWhereSep, where, link)
+		fmt.Fprintf(b, "- %s %s%s[%s](%s)\n", severityLabel(row.Severity, r.BadgeBaseURL), EscapeProseHTML(text), bulletWhereSep, codeSpan(where), link)
 	}
 	b.WriteString("</details>\n\n")
 }

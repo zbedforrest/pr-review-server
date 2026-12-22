@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"sort"
 	"strconv"
@@ -68,6 +69,12 @@ type ReviewCommentLister interface {
 type Ledger interface {
 	UpsertPublishedFinding(*db.PublishedFinding) error
 	GetPublishedFindingsForPR(owner, repo string, number int) ([]db.PublishedFinding, error)
+}
+
+// ReplyLister is the optional slice of the ledger that lists the author's
+// replies on a PR, so the summary can mark findings the author disputed.
+type ReplyLister interface {
+	ListPublishedRepliesForPR(owner, repo string, number int) ([]db.PublishedReply, error)
 }
 
 type Publisher struct {
@@ -213,6 +220,7 @@ func (p *Publisher) Publish(ctx context.Context, r Round) (Report, error) {
 			r.Previous = prev
 		}
 	}
+	r.authorDisputed = p.authorDisputed(r)
 	if p.Policy.LegacyLedger {
 		return p.publishLegacy(ctx, r)
 	}
@@ -485,6 +493,7 @@ func (p *Publisher) RefreshSummary(ctx context.Context, r Round) error {
 		}
 		r.Previous = prev
 	}
+	r.authorDisputed = p.authorDisputed(r)
 	var summaryRow *db.PublishedFinding
 	for i := range r.Previous {
 		if r.Previous[i].Kind == db.PublishedKindSummary {
@@ -759,4 +768,42 @@ func fixedInRound(rows []db.PublishedFinding, round int) []db.PublishedFinding {
 		}
 	}
 	return out
+}
+
+// authorDisputed is the fingerprints of CRITICAL findings the author ruled
+// on in a reply, or the reply model conceded or withdrew. The marker is
+// cosmetic, so a read error only drops it.
+func (p *Publisher) authorDisputed(r Round) map[string]bool {
+	lister, ok := p.Ledger.(ReplyLister)
+	if !ok {
+		return nil
+	}
+	replies, err := lister.ListPublishedRepliesForPR(r.Owner, r.Repo, r.Number)
+	if err != nil {
+		log.Printf("[PUBLISH] WARN: %s/%s#%d: list author replies: %v", r.Owner, r.Repo, r.Number, err)
+		return nil
+	}
+	critical := map[string]bool{}
+	for _, row := range r.Previous {
+		if isFindingRow(&row) && criticalRow(row) {
+			critical[row.Fingerprint] = true
+		}
+	}
+	var out map[string]bool
+	for _, reply := range replies {
+		if reply.Outcome != OutcomeDisputedVerdict && !(critical[reply.Fingerprint] && concededPushback(reply)) {
+			continue
+		}
+		if out == nil {
+			out = map[string]bool{}
+		}
+		out[reply.Fingerprint] = true
+	}
+	return out
+}
+
+// concededPushback reports whether a posted reply conceded or withdrew a
+// finding other than by accepting a fix claim.
+func concededPushback(reply db.PublishedReply) bool {
+	return reply.Outcome == "posted" && (reply.Decision == DecisionConcede || reply.Decision == DecisionWithdraw) && reply.Class != string(ReplyResolution)
 }

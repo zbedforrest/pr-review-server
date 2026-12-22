@@ -83,6 +83,27 @@ func TestDeleteSession_RemovesToken(t *testing.T) {
 	assert.Zero(t, count)
 }
 
+func TestDeleteUserSessions_LeavesOtherUsers(t *testing.T) {
+	database := newTestDB(t)
+	defer database.Close()
+	alice := createSessionForTest(t, database)
+	require.NoError(t, database.CreateSession(&Session{ID: "sess-1b", UserID: alice.UserID, ExpiresAt: time.Now().Add(time.Hour)}))
+	bob := &User{GitHubID: 778, GitHubUsername: "bob"}
+	require.NoError(t, database.CreateUser(bob))
+	require.NoError(t, database.CreateSession(&Session{ID: "sess-2", UserID: bob.ID, ExpiresAt: time.Now().Add(time.Hour)}))
+
+	require.NoError(t, database.DeleteUserSessions(alice.UserID))
+
+	for _, id := range []string{"sess-1", "sess-1b"} {
+		got, err := database.GetSession(id)
+		require.NoError(t, err)
+		assert.Nil(t, got, id)
+	}
+	got, err := database.GetSession("sess-2")
+	require.NoError(t, err)
+	assert.NotNil(t, got)
+}
+
 func TestSetPRGreptileStatus_RoundTripAndValidation(t *testing.T) {
 	database := newTestDB(t)
 	defer database.Close()

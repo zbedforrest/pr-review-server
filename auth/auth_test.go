@@ -136,6 +136,15 @@ func (m *MockDatabase) DeleteSession(id string) error {
 	return nil
 }
 
+func (m *MockDatabase) DeleteUserSessions(userID int) error {
+	for id, s := range m.sessions {
+		if s.UserID == userID {
+			delete(m.sessions, id)
+		}
+	}
+	return nil
+}
+
 // Stub implementations for unused methods
 func (m *MockDatabase) GetPR(owner, repo string, prNumber int) (*db.PR, error) { return nil, nil }
 func (m *MockDatabase) CreateReviewRun(run *db.ReviewRun) error                { return nil }
@@ -1189,6 +1198,10 @@ func fakeGitHubUserAPI(t *testing.T, expectedToken string, returnUser GitHubUser
 	t.Helper()
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/orgs/test-org/members/") {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.URL.Path != "/user" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 			http.Error(w, "not found", http.StatusNotFound)

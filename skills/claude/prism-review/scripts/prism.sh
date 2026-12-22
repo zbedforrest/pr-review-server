@@ -78,6 +78,15 @@ esac
 case "$BASE_URL" in
   *\?*|*\#*) die "PRISM_BASE_URL must not contain a query string or fragment" ;;
 esac
+case "$BASE_URL" in
+  http://*)
+    base_authority="${BASE_URL#http://}"
+    base_authority="${base_authority%%/*}"
+    loopback_authority='^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$'
+    [[ "$base_authority" =~ $loopback_authority ]] ||
+      die "PRISM_BASE_URL must use https:// (http:// is allowed only for localhost, 127.0.0.1 or [::1])"
+    ;;
+esac
 
 need_command curl
 need_command jq

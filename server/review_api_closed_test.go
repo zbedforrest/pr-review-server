@@ -205,3 +205,18 @@ func TestReviewAPI_pinned_run_keeps_its_stored_path_when_the_PR_row_casing_diffe
 	w = doReviewAPIGet(t, server, user, "/api/review/acme/example/58?sha=fff6666&run_id="+runID)
 	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
 }
+
+func TestReviewAPI_report_responses_carry_the_review_object_headers(t *testing.T) {
+	server, database, user, dir := newReviewAPITestServer(t)
+	storeCompletedRun(t, database, dir, "owner", "repo", 45, "aaa1111deadbeef", "run-a0000000000000000000000000000000", "<html><body>report</body></html>", time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC))
+
+	w := doReviewAPIGet(t, server, user, "/api/review/owner/repo/45?format=html")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
+	assert.Equal(t, reviewReportCSP, w.Header().Get("Content-Security-Policy"))
+
+	w = doReviewAPIGet(t, server, user, "/api/review/owner/repo/45")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
+	assert.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
+}

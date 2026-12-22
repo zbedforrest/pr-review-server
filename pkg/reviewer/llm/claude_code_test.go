@@ -135,6 +135,7 @@ func TestClaudeCodeClientSuccessUsesStdinAndCountsTokens(t *testing.T) {
 	assert.Contains(t, review, "--no-session-persistence")
 	assert.Contains(t, review, "--system-prompt|"+claudeCodeSystemPrompt)
 	assert.Contains(t, review, "--effort|high")
+	assert.Contains(t, review, "|--safe-mode|--setting-sources|user|--strict-mcp-config|--disable-slash-commands|")
 	assert.EqualValues(t, 19, promptTokens)
 	assert.EqualValues(t, 7, candidateTokens)
 	assert.EqualValues(t, 26, totalTokens)

@@ -326,6 +326,10 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 		writeV1Error(w, http.StatusInternalServerError, "internal_error", "failed to canonicalize request")
 		return
 	}
+	if denial := s.checkReviewTarget(request.Target.Owner, request.Target.Repo); denial != nil {
+		writeV1Error(w, denial.status, denial.code, denial.message)
+		return
+	}
 	idempotencyKey, err := parseIdempotencyKey(r.Header.Values("Idempotency-Key"))
 	if err != nil {
 		writeV1Error(w, http.StatusBadRequest, "invalid_idempotency_key", err.Error())
@@ -347,10 +351,11 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// This authorization boundary intentionally matches the existing
-	// /api/prs/generate-review endpoint: authenticated Prism users may request
-	// any target readable by the deployment's GitHub credentials. Operators
-	// constrain that boundary by scoping the GitHub App installation/token.
+	if denial := s.checkUserReviewCap(user); denial != nil {
+		writeV1Error(w, denial.status, denial.code, denial.message)
+		return
+	}
+
 	target := request.Target
 	ghPR, ghResponse, err := s.ghClient.GetPR(r.Context(), target.Owner, target.Repo, target.PullRequest)
 	if err != nil {
@@ -395,6 +400,10 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if denial := s.checkReviewTarget(canonicalOwner, canonicalRepo); denial != nil {
+		writeV1Error(w, denial.status, denial.code, denial.message)
+		return
+	}
 	pr := localgithub.PullRequest{
 		Owner: canonicalOwner, Repo: canonicalRepo, Number: target.PullRequest, CommitSHA: headSHA,
 		Title: ghPR.GetTitle(), Author: ghPR.GetUser().GetLogin(), URL: ghPR.GetHTMLURL(),
@@ -416,7 +425,12 @@ func (s *Server) handleCreateReviewRun(w http.ResponseWriter, r *http.Request) {
 	job.IdempotencyScope = idempotencyScope
 	job.IdempotencyKeyHash = idempotencyKeyHash
 	job.RequestHash = requestHash
-	if err := s.poller.ProcessReviewJob(r.Context(), job); err != nil {
+	denial, err := s.admitUnderUserCap(user, func() error { return s.poller.ProcessReviewJob(r.Context(), job) })
+	if denial != nil {
+		writeV1Error(w, denial.status, denial.code, denial.message)
+		return
+	}
+	if err != nil {
 		if idempotencyScope != "" {
 			existing, lookupErr := s.waitForIdempotentReviewRun(r.Context(), idempotencyScope, idempotencyKeyHash)
 			if lookupErr != nil && !errors.Is(lookupErr, context.Canceled) && !errors.Is(lookupErr, context.DeadlineExceeded) {

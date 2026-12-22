@@ -707,13 +707,11 @@ func (p *Poller) runAgentStage(ctx context.Context, execution *reviewExecution, 
 	}
 	p.broadcastPRUpdate(pr.Owner, pr.Repo, pr.Number)
 
-	// Fetch a fresh token at agent-stage start. In prod (GitHub App auth)
-	// p.cfg.GitHubToken is empty and we need to mint an installation token
-	// from the App; the agent's git subprocess can't share the REST client's
-	// oauth2.TokenSource. CurrentToken transparently returns the static PAT
-	// in single-user/dev mode and the App installation token in multi-user/
-	// prod mode.
-	gitToken, tokenErr := p.ghClientConcrete.CurrentToken(ctx)
+	// Fetch a fresh token at agent-stage start: the agent's git subprocess
+	// can't share the REST client's oauth2.TokenSource. CloneToken returns
+	// the static PAT in dev mode and a read-only token for this repo under
+	// the GitHub App.
+	gitToken, tokenErr := p.ghClientConcrete.CloneToken(ctx, pr.Owner, pr.Repo)
 	if tokenErr != nil {
 		log.Printf("[REVIEWER] ERROR: PR %d failed to get GitHub token for clone: %v", pr.Number, tokenErr)
 		return nil, fmt.Errorf("agent review: get GitHub token: %w", tokenErr)

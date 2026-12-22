@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"pr-review-server/pkg/reviewer/gitsafe"
 	"pr-review-server/pkg/reviewer/heal"
 	"pr-review-server/pkg/reviewer/llm"
 	"pr-review-server/pkg/reviewer/payload"
@@ -454,6 +454,15 @@ func RunAgentReview(
 	log.Printf("%s spawning %s after %s of prep (backend=%s, model=%s, effort=%s, prompt_chars=%d)",
 		logPrefix, runtime.command, prepDuration, runtime.backend, runtime.model, runtime.effort, len(prompt))
 
+	credentialKey, credentialValue := "ANTHROPIC_API_KEY", agentCfg.AnthropicAPIKey
+	if runtime.backend == AgentBackendOpenRouter {
+		credentialKey, credentialValue = "OPENROUTER_API_KEY", agentCfg.OpenRouterAPIKey
+	}
+	childEnv, cleanupEnv, err := agentChildEnvironment(os.Environ(), credentialKey, credentialValue)
+	if err != nil {
+		return nil, fmt.Errorf("agent: child environment: %w", err)
+	}
+	defer cleanupEnv()
 	agentStartedAt := time.Now().UTC()
 	turnBudgetUnit, turnBudgetVersion := runconfig.TurnBudgetSemantics(runtime.backend)
 	startedEvent := ProviderAttemptEvent{
@@ -472,12 +481,7 @@ func RunAgentReview(
 	runCtx, cancel := context.WithTimeout(ctx, wallClock)
 	defer cancel()
 	agentStartedAt = time.Now().UTC()
-	credentialKey, credentialValue := "ANTHROPIC_API_KEY", agentCfg.AnthropicAPIKey
-	if runtime.backend == AgentBackendOpenRouter {
-		credentialKey, credentialValue = "OPENROUTER_API_KEY", agentCfg.OpenRouterAPIKey
-	}
-	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, args, cloneDir,
-		agentChildEnvironment(os.Environ(), credentialKey, credentialValue))
+	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, args, cloneDir, childEnv)
 	if err != nil {
 		log.Printf("%s spawn FAILED: %v", logPrefix, err)
 		completedAt := time.Now().UTC()
@@ -1311,8 +1315,10 @@ func diffHeaderPaths(diff string) string {
 // gitOutput runs git and returns stdout only; stderr goes into the error so a
 // failure message never lands in the prompt.
 func gitOutput(ctx context.Context, cwd string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = cwd
+	cmd, err := gitCommand(ctx, cwd, args...)
+	if err != nil {
+		return "", err
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -1503,21 +1509,16 @@ func ensureAgentCache(ctx context.Context, cloneRoot, owner, repo, defaultBranch
 		}
 		log.Printf("%s cache MISS: initial clone of %s -> %s START", logPrefix, cloneURL, cacheDir)
 		t0 := time.Now()
-		// Auth via http.extraheader rather than embedding in the URL: the
-		// token stays out of .git/config (and so out of view of the agent's
-		// Read tool), and out of the persisted clone URL git echoes on
-		// failures. Argv exposure during the brief git invocation remains.
-		cloneArgs := authHeaderArgs(token)
 		// --quiet suppresses progress/banner output that CombinedOutput()
 		// would otherwise buffer in memory for the duration of the clone.
 		// --single-branch keeps the ref set small; other bases are fetched
 		// on demand by fetchAgentRefs.
-		cloneArgs = append(cloneArgs, "clone", "--quiet", "--single-branch")
+		cloneArgs := []string{"clone", "--quiet", "--single-branch"}
 		if defaultBranch != "" {
 			cloneArgs = append(cloneArgs, "--branch", defaultBranch)
 		}
 		cloneArgs = append(cloneArgs, cloneURL, cacheDir)
-		if out, err := runGit(ctx, "", cloneArgs...); err != nil {
+		if out, err := runGitWithToken(ctx, "", token, cloneArgs...); err != nil {
 			// Remove the partial directory so a future run won't see a half-clone
 			// as a cache hit and try to fetch into a corrupt repo. Diagnostics
 			// are in the returned error + log, not the on-disk leftovers.
@@ -1537,9 +1538,7 @@ func ensureAgentCache(ctx context.Context, cloneRoot, owner, repo, defaultBranch
 	if _, err := os.Stat(filepath.Join(cacheGitDir, "shallow")); err == nil {
 		log.Printf("%s cache is shallow: git fetch --unshallow START", logPrefix)
 		t := time.Now()
-		unshallowArgs := authHeaderArgs(token)
-		unshallowArgs = append(unshallowArgs, "fetch", "--quiet", "--unshallow", "origin")
-		if out, err := runGit(ctx, cacheDir, unshallowArgs...); err != nil {
+		if out, err := runGitWithToken(ctx, cacheDir, token, "fetch", "--quiet", "--unshallow", "origin"); err != nil {
 			log.Printf("%s WARN: unshallow failed after %s: %v (%s)", logPrefix, time.Since(t), err, redactToken(out, token))
 		} else {
 			log.Printf("%s cache unshallow DONE in %s", logPrefix, time.Since(t))
@@ -1574,9 +1573,7 @@ func fetchHeadAndBase(ctx context.Context, cacheKey, cacheDir, defaultBranch str
 	fetchSpec := fmt.Sprintf("+pull/%d/head:refs/agent-pr/%d", prNumber, prNumber)
 	log.Printf("%s git fetch origin %s (in cache) START", logPrefix, fetchSpec)
 	t1 := time.Now()
-	fetchArgs := authHeaderArgs(token)
-	fetchArgs = append(fetchArgs, "fetch", "--quiet", "origin", fetchSpec)
-	if out, err := runGit(ctx, cacheDir, fetchArgs...); err != nil {
+	if out, err := runGitWithToken(ctx, cacheDir, token, "fetch", "--quiet", "origin", fetchSpec); err != nil {
 		if !headByCommit || !strings.Contains(out, "couldn't find remote ref") {
 			return fmt.Errorf("git fetch pr (cache): %w (%s)", err, redactToken(out, token))
 		}
@@ -1594,10 +1591,8 @@ func fetchHeadAndBase(ctx context.Context, cacheKey, cacheDir, defaultBranch str
 	// review itself only needs the PR head, and diffFilesForWorktree has its
 	// own fallback if this fails (e.g. a deleted base branch).
 	if defaultBranch != "" {
-		baseArgs := authHeaderArgs(token)
-		baseArgs = append(baseArgs, "fetch", "--quiet", "origin",
-			fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", defaultBranch, defaultBranch))
-		if out, err := runGit(ctx, cacheDir, baseArgs...); err != nil {
+		baseSpec := fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", defaultBranch, defaultBranch)
+		if out, err := runGitWithToken(ctx, cacheDir, token, "fetch", "--quiet", "origin", baseSpec); err != nil {
 			log.Printf("%s WARN: base-branch fetch (%s): %v (%s); deterministic layer may find no diff base",
 				logPrefix, defaultBranch, err, redactToken(out, token))
 		}
@@ -1653,9 +1648,7 @@ func ensureHeadCommit(ctx context.Context, cacheKey, cacheDir string, prNumber i
 	for attempt := 1; attempt <= headLagRetries; attempt++ {
 		log.Printf("%s pull/%d/head lacks %s (try %d of %d): fetching the commit itself", logPrefix, prNumber, shortSHA(commitSHA), attempt, headLagRetries)
 		locked(func() {
-			shaArgs := authHeaderArgs(token)
-			shaArgs = append(shaArgs, "fetch", "--quiet", "origin", commitSHA)
-			if out, err := runGit(ctx, cacheDir, shaArgs...); err != nil {
+			if out, err := runGitWithToken(ctx, cacheDir, token, "fetch", "--quiet", "origin", commitSHA); err != nil {
 				log.Printf("%s fetch %s by name: %v (%s)", logPrefix, shortSHA(commitSHA), err, redactToken(out, token))
 			} else if hasCommit(ctx, cacheDir, commitSHA) {
 				// The cache's PR ref follows the reviewed commit, as it
@@ -1678,9 +1671,7 @@ func ensureHeadCommit(ctx context.Context, cacheKey, cacheDir string, prNumber i
 			return nil
 		}
 		locked(func() {
-			refArgs := authHeaderArgs(token)
-			refArgs = append(refArgs, "fetch", "--quiet", "origin", fetchSpec)
-			if out, err := runGit(ctx, cacheDir, refArgs...); err != nil {
+			if out, err := runGitWithToken(ctx, cacheDir, token, "fetch", "--quiet", "origin", fetchSpec); err != nil {
 				log.Printf("%s refetch %s: %v (%s)", logPrefix, fetchSpec, err, redactToken(out, token))
 			}
 		})
@@ -1697,23 +1688,61 @@ func hasCommit(ctx context.Context, cacheDir, commitSHA string) bool {
 	return err == nil
 }
 
-// authHeaderArgs returns the leading `git -c http.extraheader=...` flags
-// needed to authenticate to github.com using a GitHub installation token,
-// or an empty slice if token is empty (public repo). Using the header
-// instead of embedding the token in the clone URL keeps the token out of
-// .git/config (which the agent's Read tool could otherwise scrape) and
-// out of any URL git echoes back on errors.
-//
-// The token still appears briefly in argv during the git invocation, so
-// `ps aux` from a sibling process during that window would see it. For our
-// single-tenant Cloud Run container this is tolerable; the only sibling is
-// the agent subprocess which we spawn ourselves.
-func authHeaderArgs(token string) []string {
+// gitCredentialHelper answers only github.com, one record per call from the
+// pipe on fd 3: git asks more than once in a fetch that follows tags.
+const gitCredentialHelper = `credential.helper=!f() { if test "$1" = get && grep -x host=github.com >/dev/null; then IFS= read -r u <&3 && IFS= read -r p <&3 && printf '%s\n%s\n' "$u" "$p"; fi; }; f`
+
+// gitCommand builds a server-run git command through gitsafe.
+func gitCommand(ctx context.Context, cwd string, args ...string) (*exec.Cmd, error) {
+	return gitsafe.Command(ctx, cwd, args...)
+}
+
+// authedGitCommand is gitCommand authenticated to github.com with token. The
+// token reaches git through a credential helper reading a pipe, so it is in
+// neither argv, config nor the environment. Call release once cmd has run.
+func authedGitCommand(ctx context.Context, cwd, token string, args ...string) (cmd *exec.Cmd, release func(), err error) {
 	if token == "" {
-		return nil
+		cmd, err := gitCommand(ctx, cwd, args...)
+		return cmd, func() {}, err
 	}
-	auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-	return []string{"-c", "http.extraheader=Authorization: Basic " + auth}
+	if strings.ContainsAny(token, "\r\n\x00") {
+		return nil, nil, errors.New("invalid GitHub token")
+	}
+	cmd, err = gitCommand(ctx, cwd, append([]string{"-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "core.askPass=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", gitCredentialHelper}, args...)...)
+	if err != nil {
+		return nil, nil, err
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	cmd.ExtraFiles = []*os.File{reader}
+	record := "username=x-access-token\npassword=" + token + "\n"
+	go func() {
+		for {
+			if _, err := io.WriteString(writer, record); err != nil {
+				return
+			}
+		}
+	}()
+	release = func() {
+		_ = reader.Close()
+		_ = writer.Close()
+	}
+	context.AfterFunc(ctx, release)
+	return cmd, release, nil
+}
+
+// runGitWithToken is runGit authenticated to github.com with token, or
+// anonymous when token is empty.
+func runGitWithToken(ctx context.Context, cwd, token string, args ...string) (string, error) {
+	cmd, release, err := authedGitCommand(ctx, cwd, token, args...)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 // redactToken replaces any literal occurrence of token in s with "***".
@@ -1727,9 +1756,9 @@ func redactToken(s, token string) string {
 }
 
 func runGit(ctx context.Context, cwd string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	if cwd != "" {
-		cmd.Dir = cwd
+	cmd, err := gitCommand(ctx, cwd, args...)
+	if err != nil {
+		return "", err
 	}
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -1795,8 +1824,8 @@ func (r *agentParseResult) noteUsage(ev map[string]any) {
 	}
 }
 
-func agentChildEnvironment(base []string, credentialKey, credentialValue string) []string {
-	return llm.ChildEnvironment(base, credentialKey, credentialValue)
+func agentChildEnvironment(base []string, credentialKey, credentialValue string) ([]string, func(), error) {
+	return llm.IsolatedChildEnvironment(base, credentialKey, credentialValue)
 }
 
 // diagnostic returns the best available explanation of a failed run — under

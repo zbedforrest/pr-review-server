@@ -69,9 +69,9 @@ fi
 DATABASE_URL_FOR_CONTAINER=$(printf '%s' "$DATABASE_URL" | sed -E 's#@(127\.0\.0\.1|localhost):#@host.docker.internal:#')
 
 # Application Default Credentials path on the host (gcloud auth ADC default)
-ADC_HOST_DIR="${HOME}/.config/gcloud"
-if [ ! -f "${ADC_HOST_DIR}/application_default_credentials.json" ]; then
-    echo "ERROR: ${ADC_HOST_DIR}/application_default_credentials.json not found."
+ADC_HOST_FILE="${HOME}/.config/gcloud/application_default_credentials.json"
+if [ ! -f "$ADC_HOST_FILE" ]; then
+    echo "ERROR: $ADC_HOST_FILE not found."
     echo "Run: gcloud auth application-default login"
     exit 1
 fi
@@ -105,7 +105,7 @@ if [ ! -f ./cloud-sql-proxy ]; then
 fi
 
 echo "Starting Cloud SQL Proxy..."
-./cloud-sql-proxy "$CLOUD_SQL_INSTANCE" > cloud-sql-proxy.log 2>&1 &
+./cloud-sql-proxy --address 127.0.0.1 "$CLOUD_SQL_INSTANCE" > cloud-sql-proxy.log 2>&1 &
 PROXY_PID=$!
 
 echo "Waiting for proxy..."
@@ -159,7 +159,8 @@ fi
 docker run --rm \
   "${BUGMEM_MOUNT[@]}" \
   --name "$CONTAINER_NAME" \
-  -p "${SERVER_PORT}:8080" \
+  -p "127.0.0.1:${SERVER_PORT}:8080" \
+  -e "BIND_ADDRESS=0.0.0.0" \
   -e "GITHUB_TOKEN=$GITHUB_TOKEN" \
   -e "GITHUB_USERNAME=$GITHUB_USERNAME" \
   -e "DATABASE_URL=$DATABASE_URL_FOR_CONTAINER" \
@@ -219,7 +220,7 @@ docker run --rm \
   -e "SERVER_PORT=8080" \
   -e "SKIP_DB_MIGRATIONS=$SKIP_DB_MIGRATIONS" \
   -e "GOOGLE_APPLICATION_CREDENTIALS=/home/appuser/.config/gcloud/application_default_credentials.json" \
-  -v "${ADC_HOST_DIR}:/home/appuser/.config/gcloud:ro" \
+  -v "${ADC_HOST_FILE}:/home/appuser/.config/gcloud/application_default_credentials.json:ro" \
   -v "$(pwd)/data:/app/data" \
   -v "$(pwd)/reviews:/app/reviews" \
   --add-host=host.docker.internal:host-gateway \

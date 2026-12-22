@@ -1,6 +1,12 @@
 package llm
 
-import "strings"
+import (
+	"fmt"
+	"log"
+	"os"
+	"strings"
+	"sync"
+)
 
 // ChildEnvironment builds the default-deny environment used for child
 // processes that execute models. Only process basics, proxy/certificate
@@ -42,4 +48,46 @@ func ChildEnvironment(base []string, credentialKey, credentialValue string) []st
 		environment = append(environment, credentialKey+"="+credentialValue)
 	}
 	return environment
+}
+
+var oauthHomeWarning sync.Once
+
+// IsolatedChildEnvironment is ChildEnvironment for a Claude or Codex CLI
+// child, with the CLI's user config directory pointed at a fresh empty
+// directory so settings, helpers or .env files left under HOME by an earlier
+// agent run are not loaded. A Claude child with no credential in its
+// environment authenticates through OAuth state under HOME, so it keeps HOME's
+// config. Call cleanup once the child has exited.
+func IsolatedChildEnvironment(base []string, credentialKey, credentialValue string) (env []string, cleanup func(), err error) {
+	env = ChildEnvironment(base, credentialKey, credentialValue)
+	var configVariable string
+	switch credentialKey {
+	case "ANTHROPIC_API_KEY":
+		if !hasClaudeCredential(env) {
+			oauthHomeWarning.Do(func() {
+				log.Printf("WARNING: Claude children have no ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_AUTH_TOKEN and authenticate with OAuth under HOME, so they also load user settings an earlier agent run could have written there")
+			})
+			return env, func() {}, nil
+		}
+		configVariable = "CLAUDE_CONFIG_DIR"
+	case "OPENROUTER_API_KEY":
+		configVariable = "CODEX_HOME"
+	default:
+		return env, func() {}, nil
+	}
+	dir, err := os.MkdirTemp("", "agent-config-")
+	if err != nil {
+		return nil, nil, fmt.Errorf("create agent config directory: %w", err)
+	}
+	return append(env, configVariable+"="+dir), func() { _ = os.RemoveAll(dir) }, nil
+}
+
+func hasClaudeCredential(env []string) bool {
+	for _, entry := range env {
+		key, value, _ := strings.Cut(entry, "=")
+		if value != "" && (key == "ANTHROPIC_API_KEY" || key == "CLAUDE_CODE_OAUTH_TOKEN" || key == "ANTHROPIC_AUTH_TOKEN") {
+			return true
+		}
+	}
+	return false
 }

@@ -1057,9 +1057,7 @@ func fetchBaseRef(ctx context.Context, dir, branch, token, repoLockKey, logPrefi
 		m.Lock()
 		defer m.Unlock()
 	}
-	args := authHeaderArgs(token)
-	args = append(args, "fetch", "--quiet", "origin", fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", branch, branch))
-	if out, err := runGit(ctx, dir, args...); err != nil {
+	if out, err := runGitWithToken(ctx, dir, token, "fetch", "--quiet", "origin", fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", branch, branch)); err != nil {
 		log.Printf("%s base-ref fetch for origin/%s failed: %v (%s)", logPrefix, branch, err, redactToken(out, token))
 		return false
 	}

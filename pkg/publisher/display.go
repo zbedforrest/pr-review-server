@@ -1,7 +1,6 @@
 package publisher
 
 import (
-	"fmt"
 	"strings"
 
 	"pr-review-server/pkg/reviewer/payload"
@@ -22,13 +21,13 @@ func displayOf(f payload.Finding) *types.Display {
 // Everything the default form shows (effect statement, caveat, reasoning)
 // moves into the details block, so nothing the finding says is lost.
 func renderDisplayInline(f payload.Finding, d types.Display, sourceTag, agentLinkBase, badgeBase, settleFooter string) string {
-	comment := EscapeProseHTML(commentText(f))
+	comment := commentText(f)
 	var b strings.Builder
 	b.WriteString(FindingMarker(f.ID) + "\n")
 	b.WriteString(inlineHeader(f.Severity, EscapeProseHTML(strings.TrimSpace(d.Title)), badgeBase))
-	b.WriteString("\n" + EscapeProseHTML(strings.TrimSpace(d.Body)) + "\n")
+	b.WriteString("\n" + escapeProseBlock(strings.TrimSpace(d.Body)) + "\n")
 	if fence := suggestionFenceRe.FindString(comment); fence != "" {
-		b.WriteString("\n" + fence + "\n")
+		b.WriteString("\n" + escapeProseBlock(fence) + "\n")
 	}
 
 	var details strings.Builder
@@ -40,7 +39,7 @@ func renderDisplayInline(f payload.Finding, d types.Display, sourceTag, agentLin
 		}
 	}
 	if reasoning := StripFindingIDAsides(strings.TrimSpace(markLiftedSuggestion(comment))); reasoning != "" {
-		details.WriteString(reasoning + "\n")
+		details.WriteString(escapeProseBlock(reasoning) + "\n")
 	}
 	if hasContract {
 		if uncertainty := ContractSentence(c.Uncertainty); uncertainty != "" {
@@ -49,7 +48,7 @@ func renderDisplayInline(f payload.Finding, d types.Display, sourceTag, agentLin
 		details.WriteString(howToVerify(c))
 	}
 	if agentLinkBase != "" {
-		fmt.Fprintf(&details, "\nAgent prompt:\n```text\n%s\n```\n", agentPrompt(agentLinkBase, f, false))
+		details.WriteString("\nAgent prompt:\n" + escapeProseBlock(codeFence(agentPrompt(agentLinkBase, f, false), "text")))
 	}
 	b.WriteString("\n<details><summary>Reasoning and how to verify</summary>\n\n" + details.String() + "</details>\n")
 	b.WriteString(inlineFooter(f, sourceTag, agentLinkBase, settleFooter))

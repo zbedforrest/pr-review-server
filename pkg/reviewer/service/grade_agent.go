@@ -106,8 +106,12 @@ func RunAgentGrade(ctx context.Context, cfg AgentConfig, spawner Spawner, in Gra
 	}
 
 	log.Printf("%s spawning %s (model=%s, items=%d, prompt_chars=%d)", logPrefix, runtime.command, runtime.model, len(in.Items), len(prompt))
-	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithTools(prompt, gradeAgentTools), headDir,
-		agentChildEnvironment(os.Environ(), "ANTHROPIC_API_KEY", cfg.AnthropicAPIKey))
+	childEnv, cleanupEnv, err := agentChildEnvironment(os.Environ(), "ANTHROPIC_API_KEY", cfg.AnthropicAPIKey)
+	if err != nil {
+		return nil, fmt.Errorf("grade agent: child environment: %w", err)
+	}
+	defer cleanupEnv()
+	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithTools(prompt, gradeAgentTools), headDir, childEnv)
 	if err != nil {
 		return nil, fmt.Errorf("grade agent: spawn %s: %w", runtime.command, err)
 	}

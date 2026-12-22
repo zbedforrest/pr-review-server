@@ -10,7 +10,9 @@
 //
 // Placeholders ${PRISM_X} take their values from the PRISM_X environment
 // variable. The deploy workflow feeds them from environment secrets so the
-// private values stay masked in logs.
+// private values stay masked in logs. Every placeholder is required except
+// PRISM_REVIEW_EXTRA_TARGETS, whose env entry is left out when it is unset or
+// empty.
 package main
 
 import (
