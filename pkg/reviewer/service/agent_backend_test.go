@@ -6,9 +6,12 @@ import (
 	"io"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"pr-review-server/pkg/reviewer/runconfig"
 )
 
 type envCapturingSpawner struct {
@@ -125,8 +128,11 @@ func TestResolveAgentRuntimeDefaultsToClaude(t *testing.T) {
 		"-p", "review this",
 		"--model", DefaultAgentModel,
 		"--effort", DefaultAgentEffort,
-		"--tools", "Read,Grep,Glob,Bash",
-		"--permission-mode", "bypassPermissions",
+		"--tools", "Read,Grep,Glob",
+		"--permission-mode", "dontAsk",
+		"--allowedTools", "Read,Grep,Glob",
+		"--disallowedTools", "Bash,Write,Edit,NotebookEdit,WebFetch,WebSearch",
+		"--restricted",
 		"--output-format", "stream-json",
 		"--verbose",
 		"--safe-mode",
@@ -137,6 +143,92 @@ func TestResolveAgentRuntimeDefaultsToClaude(t *testing.T) {
 	if got != want {
 		t.Errorf("Claude argv changed:\n got: %q\nwant: %q", args, strings.Split(want, "\x00"))
 	}
+}
+
+func TestClaudeArgsWithAgentShellAreTheShellEraArgs(t *testing.T) {
+	agentShellOn(t)
+	runtime, err := resolveAgentRuntime(AgentConfig{})
+	if err != nil {
+		t.Fatalf("resolveAgentRuntime: %v", err)
+	}
+	args := runtime.args("review this")
+	want := []string{
+		"-p", "review this",
+		"--model", DefaultAgentModel,
+		"--effort", DefaultAgentEffort,
+		"--tools", "Read,Grep,Glob,Bash",
+		"--permission-mode", "bypassPermissions",
+		"--output-format", "stream-json",
+		"--verbose",
+		"--safe-mode",
+		"--setting-sources", "user",
+		"--strict-mcp-config",
+		"--disable-slash-commands",
+	}
+	if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
+		t.Errorf("Claude argv with the shell on:\n got: %q\nwant: %q", args, want)
+	}
+	plus := runtime.argsWithTools("p", runconfig.DefaultTools(true))
+	if got := argValue(plus, "--tools"); got != "Read,Grep,Glob,Bash,Agent" {
+		t.Errorf("lite_plus tools with the shell on = %q", got)
+	}
+}
+
+func TestNoClaudeChildGetsAShellByDefault(t *testing.T) {
+	runtime, err := resolveAgentRuntime(AgentConfig{})
+	if err != nil {
+		t.Fatalf("resolveAgentRuntime: %v", err)
+	}
+	paths := map[string][]string{
+		"default":          runtime.args("p"),
+		"stored shell set": runtime.argsWithToolsAndSchema("p", "Read,Grep,Glob,Bash,Agent", `{"type":"object"}`),
+		"verify":           runtime.argsWithTools("p", verifyAgentTools),
+		"grade":            runtime.argsWithTools("p", gradeAgentTools),
+		"reply":            runtime.argsWithTools("p", replyAgentTools),
+		"rewrite":          runtime.argsWithToolsAndSchema("p", rewriteTools, `{"type":"object"}`),
+		"first-pass check": runtime.argsWithToolsSystemAndSchema("p", firstPassCheckTools, "s", ""),
+	}
+	for _, profile := range runconfig.Profiles() {
+		effective, err := runconfig.Expand(profile, runconfig.Effective{})
+		if err != nil {
+			t.Fatalf("%s: %v", profile, err)
+		}
+		paths["profile "+profile] = runtime.argsWithToolsAndSchema("p", effective.Agent.Tools, "")
+	}
+	for name, args := range paths {
+		for _, flag := range []string{"--tools", "--allowedTools"} {
+			if got := argValue(args, flag); got == "" || strings.Contains(got, "Bash") {
+				t.Errorf("%s: %s = %q, want a list without Bash", name, flag, got)
+			}
+		}
+		if got := argValue(args, "--permission-mode"); got != "dontAsk" {
+			t.Errorf("%s: permission mode = %q, want dontAsk", name, got)
+		}
+		if got := argValue(args, "--disallowedTools"); got != "Bash,Write,Edit,NotebookEdit,WebFetch,WebSearch" {
+			t.Errorf("%s: disallowed tools = %q", name, got)
+		}
+		if !slices.Contains(args, "--restricted") {
+			t.Errorf("%s: file tools are not confined to the checkout", name)
+		}
+	}
+	if got := argValue(paths["stored shell set"], "--tools"); got != "Read,Grep,Glob,Agent" {
+		t.Errorf("a stored Bash tool list must lose only Bash, got %q", got)
+	}
+}
+
+func agentShellOn(t *testing.T) {
+	t.Helper()
+	runconfig.SetAgentShell(true)
+	t.Cleanup(func() { runconfig.SetAgentShell(false) })
+}
+
+func argValue(args []string, flag string) string {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == flag {
+			return args[i+1]
+		}
+	}
+	return ""
 }
 
 func TestClaudeArgsIgnoreCheckoutConfigOnEverySpawnPath(t *testing.T) {

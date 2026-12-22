@@ -17,6 +17,8 @@ const (
 	DefaultInlineCap         = 3
 	DefaultInlinePRCap       = 6
 	DefaultInlineMinSeverity = "medium"
+	DefaultLowFirstPassPRCap = 3
+	supportBarReanchorWindow = 10
 
 	summaryFile = "SUMMARY"
 	checkFile   = "CHECK"
@@ -111,6 +113,8 @@ type Policy struct {
 	// false), so a note whose impact sentence concedes nothing today still
 	// matches the thread that raised its point.
 	NoteSentenceMatch bool
+	SupportBar        bool
+	lowFirstPassCap   int
 }
 
 // PolicyV2Env is the kill switch for the ledger decision table: "false", "0",
@@ -229,13 +233,61 @@ func (p Policy) withDefaults() Policy {
 // whatever the PR cap still allows after the inline threads still open.
 func (p Policy) forRound(previous []db.PublishedFinding, present map[string]bool) Policy {
 	p = p.withDefaults()
-	if p.InlinePRCap <= 0 {
-		return p
+	if p.InlinePRCap > 0 {
+		if left := p.InlinePRCap - InlineRootsOpen(previous, present); left < p.InlineCap {
+			p.InlineCap = max(left, 0)
+		}
 	}
-	if left := p.InlinePRCap - InlineRootsOpen(previous, present); left < p.InlineCap {
-		p.InlineCap = max(left, 0)
+	if p.SupportBar {
+		left := DefaultLowFirstPassPRCap - lowFirstPassRootsPosted(previous)
+		if left <= 0 {
+			p.lowFirstPassCap = -1
+		} else {
+			p.lowFirstPassCap = left
+		}
 	}
 	return p
+}
+
+func lowFirstPassRootsPosted(previous []db.PublishedFinding) int {
+	n := 0
+	for _, row := range previous {
+		if row.Kind == db.PublishedKindFinding && row.CommentID != 0 &&
+			strings.EqualFold(strings.TrimSpace(row.Severity), "low") &&
+			row.Provenance == payload.ProvenanceCheckedFirstPass {
+			n++
+		}
+	}
+	return n
+}
+
+func lowFirstPassLimit(p Policy) int {
+	if p.lowFirstPassCap < 0 {
+		return 0
+	}
+	if p.lowFirstPassCap > 0 {
+		return p.lowFirstPassCap
+	}
+	return DefaultLowFirstPassPRCap
+}
+
+func supportPassed(f payload.Finding, p Policy) bool {
+	return p.SupportBar && f.Support >= 2
+}
+
+// checkedLowPassed lets a low first-pass finding post once the checker
+// accepted it and the applied quality gate graded it OK.
+func checkedLowPassed(f payload.Finding, p Policy) bool {
+	v := f.Verification
+	return p.SupportBar && isLowFirstPass(f) && v != nil && v.GateApplied && v.Gate == "OK"
+}
+
+func isCheckedFirstPass(f payload.Finding) bool {
+	return f.Provenance == payload.ProvenanceCheckedFirstPass
+}
+
+func isLowFirstPass(f payload.Finding) bool {
+	return isCheckedFirstPass(f) && strings.EqualFold(strings.TrimSpace(f.Severity), "low")
 }
 
 // stillReported is the set of ledger fingerprints this round still reports:
@@ -352,6 +404,94 @@ func sortBySeverity(fs []payload.Finding) {
 	})
 }
 
+func sortForPolicy(fs []payload.Finding, p Policy) {
+	if !p.SupportBar {
+		sortBySeverity(fs)
+		return
+	}
+	sort.SliceStable(fs, func(i, j int) bool {
+		a, b := fs[i], fs[j]
+		if ra, rb := severityRank(a.Severity), severityRank(b.Severity); ra != rb {
+			return ra > rb
+		}
+		if la, lb := gateLowered(a), gateLowered(b); la != lb {
+			return lb
+		}
+		if a.Support != b.Support {
+			return a.Support > b.Support
+		}
+		if fa, fb := isCheckedFirstPass(a), isCheckedFirstPass(b); fa != fb {
+			return fb
+		}
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		return a.Line < b.Line
+	})
+}
+
+func Reanchor(findings []payload.Finding, added map[string]map[int]bool, hunks map[string][]Hunk, commentable map[string]map[int]bool) ([]payload.Finding, map[string]bool) {
+	if len(findings) == 0 || (len(added) == 0 && len(hunks) == 0) {
+		return findings, nil
+	}
+	out := make([]payload.Finding, len(findings))
+	copy(out, findings)
+	var moved map[string]bool
+	for i := range out {
+		f := &out[i]
+		if f.Line <= 0 || isNarrative(*f) {
+			continue
+		}
+		fileAdded := added[f.File]
+		if len(fileAdded) == 0 || fileAdded[f.Line] {
+			continue
+		}
+		fileComm := commentable[f.File]
+		if target := nearestAddedLine(f.Line, fileAdded, fileComm, supportBarReanchorWindow, 0, 0); target > 0 {
+			f.Line = target
+			if moved == nil {
+				moved = map[string]bool{}
+			}
+			moved[f.ID] = true
+			continue
+		}
+		for _, h := range hunks[f.File] {
+			if h.NewLines <= 0 || f.Line < h.NewStart || f.Line >= h.NewStart+h.NewLines {
+				continue
+			}
+			if target := nearestAddedLine(f.Line, fileAdded, fileComm, 0, h.NewStart, h.NewStart+h.NewLines-1); target > 0 {
+				f.Line = target
+				if moved == nil {
+					moved = map[string]bool{}
+				}
+				moved[f.ID] = true
+			}
+			break
+		}
+	}
+	return out, moved
+}
+
+func nearestAddedLine(line int, added, commentable map[int]bool, maxDist, minLine, maxLine int) int {
+	best, bestDist := 0, 0
+	for cand := range added {
+		if commentable != nil && !commentable[cand] {
+			continue
+		}
+		if minLine > 0 && (cand < minLine || cand > maxLine) {
+			continue
+		}
+		d := distance(cand, line)
+		if maxDist > 0 && d > maxDist {
+			continue
+		}
+		if best == 0 || d < bestDist || (d == bestDist && cand < best) {
+			best, bestDist = cand, d
+		}
+	}
+	return best
+}
+
 func Select(findings []payload.Finding, alreadyPublished map[string]bool, commentable map[string]map[int]bool, p Policy) Selection {
 	p = p.withDefaults()
 	minRank := severityRank(p.InlineMinSeverity)
@@ -368,10 +508,10 @@ func Select(findings []payload.Finding, alreadyPublished map[string]bool, commen
 		reasons[f.ID] = reason
 	}
 	for _, f := range findings {
-		if !Shown(f) || alreadyPublished[f.ID] {
+		if !ShownForPolicy(f, p) || alreadyPublished[f.ID] {
 			continue
 		}
-		if f.Line > 0 && commentable[f.File][f.Line] && (gateEndorsed(f) || severityRank(eligibleSeverity(f)) >= minRank && worthInline(f)) {
+		if f.Line > 0 && commentable[f.File][f.Line] && (gateEndorsed(f) || supportPassed(f, p) || checkedLowPassed(f, p) || severityRank(eligibleSeverity(f)) >= minRank && worthInline(f)) {
 			candidates = append(candidates, f)
 		} else {
 			if f.Line <= 0 || !commentable[f.File][f.Line] {
@@ -382,23 +522,65 @@ func Select(findings []payload.Finding, alreadyPublished map[string]bool, commen
 			rest = append(rest, f)
 		}
 	}
-	sortBySeverity(candidates)
+	sortForPolicy(candidates, p)
 
 	var sel Selection
-	if len(candidates) > p.InlineCap {
-		for _, bumped := range candidates[p.InlineCap:] {
-			setReason(bumped, "over_inline_cap")
+	if !p.SupportBar {
+		if len(candidates) > p.InlineCap {
+			for _, bumped := range candidates[p.InlineCap:] {
+				setReason(bumped, "over_inline_cap")
+			}
+			rest = append(rest, candidates[p.InlineCap:]...)
+			candidates = candidates[:p.InlineCap]
 		}
-		rest = append(rest, candidates[p.InlineCap:]...)
-		candidates = candidates[:p.InlineCap]
+		sel.Inline = candidates
+	} else {
+		lowFPLimit := lowFirstPassLimit(p)
+		lowFPCount := 0
+		var picked []payload.Finding
+		for _, cand := range candidates {
+			if len(picked) >= p.InlineCap {
+				setReason(cand, "over_inline_cap")
+				rest = append(rest, cand)
+				continue
+			}
+			if isLowFirstPass(cand) && lowFPCount >= lowFPLimit {
+				setReason(cand, "low_first_pass_cap")
+				rest = append(rest, cand)
+				continue
+			}
+			picked = append(picked, cand)
+			if isLowFirstPass(cand) {
+				lowFPCount++
+			}
+		}
+		sel.Inline = picked
 	}
-	sel.Inline = candidates
-	sortBySeverity(rest)
+	sortForPolicy(rest, p)
 	sel.Annotations = rest
 	if len(reasons) > 0 {
 		sel.annotationReasons = reasons
 	}
 	return sel
+}
+
+func ShownForPolicy(f payload.Finding, p Policy) bool {
+	if !p.SupportBar {
+		return Shown(f)
+	}
+	if !Publishable(f) {
+		return false
+	}
+	if gateEndorsed(f) || supportPassed(f, p) || checkedLowPassed(f, p) {
+		return true
+	}
+	p = p.withDefaults()
+	severity := eligibleSeverity(f)
+	minRank := severityRank(p.InlineMinSeverity)
+	if !types.DiscountGateEnabled() && severity == "critical" && severityRank(severity) >= minRank {
+		return true
+	}
+	return severityRank(severity) >= minRank && worthInline(f)
 }
 
 // Shown is the bar for an inline comment or a summary bullet: a medium or

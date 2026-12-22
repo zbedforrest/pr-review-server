@@ -303,6 +303,8 @@ func providerStageOrder(stage string) int {
 		return 40
 	case "ensemble_merge":
 		return 45
+	case "first_pass_check":
+		return 46
 	case "verify":
 		return 50
 	case "verify_agent":
@@ -491,6 +493,13 @@ func (p *Poller) ReviewConfigDefaultsAndPolicy() (runconfig.Effective, runconfig
 		MaxWallClockSeconds: reviewPolicyMaximum(p.cfg.ReviewMaxWallClockSec, defaults.Agent.WallClockSeconds, fallbackReviewMaxWallClockSec),
 		MaxTurns:            maxTurns,
 		MaxFirstPassSamples: reviewPolicyMaximum(p.cfg.ReviewMaxFirstPassSamples, defaults.FirstPass.Samples, fallbackReviewMaxFirstPassSamples),
+	}
+	if p.liteFirstPassEnabled() {
+		lite := runconfig.FirstPass{Enabled: true, Samples: p.liteFirstPassSamples(), Provider: defaults.FirstPass.Provider, Model: defaults.FirstPass.Model}
+		if p.cfg.LiteFirstPassModel != "" {
+			lite.Model = p.cfg.LiteFirstPassModel
+		}
+		policy.LiteFirstPass = &lite
 	}
 	policy.DefaultProfile = p.admittedDefaultProfile(defaults, policy)
 	return defaults, policy, nil
@@ -735,7 +744,7 @@ func (p *Poller) reviewTimeout(cfg runconfig.Effective) time.Duration {
 	}
 	timeout := reviewTimeoutWithMargin(cfg, margin)
 	if cfg.Ensemble != nil && cfg.Ensemble.Runs > 1 {
-		timeout += p.verifyTimeoutAllowance() + p.gateTimeoutAllowance() + p.rewriteTimeoutAllowance()
+		timeout += p.liteFirstPassTimeoutAllowance() + p.verifyTimeoutAllowance() + p.gateTimeoutAllowance() + p.rewriteTimeoutAllowance()
 	}
 	return timeout
 }

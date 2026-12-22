@@ -114,7 +114,7 @@ func liteWorktree(t *testing.T) (dir, sha string) {
 
 func TestRenderedDiff_UnderCapIsVerbatim(t *testing.T) {
 	dir, _ := liteWorktree(t)
-	got := renderedDiff(context.Background(), dir, "main", "api diff", nil)
+	got := renderedDiff(context.Background(), dir, "main", "api diff", nil, nil)
 	if got.Source != diffSourceGit || got.Truncated {
 		t.Fatalf("source=%q truncated=%t", got.Source, got.Truncated)
 	}
@@ -141,7 +141,7 @@ func TestRenderedDiff_OverCapEmitsStatHeadAndPerPathHint(t *testing.T) {
 
 func TestRenderedDiff_FallsBackToAPIDiffWhenGitFails(t *testing.T) {
 	skipIfNoGit(t)
-	got := renderedDiff(context.Background(), t.TempDir(), "main", "diff --git a/api b/api\n+from api\n", nil)
+	got := renderedDiff(context.Background(), t.TempDir(), "main", "diff --git a/api b/api\n+from api\n", nil, nil)
 	if got.Source != diffSourceAPI || got.Truncated || got.Text != "diff --git a/api b/api\n+from api\n" {
 		t.Fatalf("got=%+v", got)
 	}
@@ -154,7 +154,7 @@ func TestRenderedDiff_OverCapAPIFallbackListsPathsAndReadHint(t *testing.T) {
 		fmt.Fprintf(&api, "diff --git a/pkg/f%d.go b/pkg/f%d.go\n", i, i)
 		api.WriteString(strings.Repeat("+"+strings.Repeat("y", 99)+"\n", 100))
 	}
-	got := renderedDiff(context.Background(), t.TempDir(), "main", api.String(), nil)
+	got := renderedDiff(context.Background(), t.TempDir(), "main", api.String(), nil, nil)
 	if got.Source != diffSourceAPI || !got.Truncated {
 		t.Fatalf("source=%q truncated=%t", got.Source, got.Truncated)
 	}
@@ -250,7 +250,7 @@ func TestRunAgentReview_LiteSkipsGatesAndChecksButMatchesBugMemory(t *testing.T)
 func TestRunAgentReview_LitePassesToolsToArgs(t *testing.T) {
 	_, spawner := runLite(t, AgentConfig{Model: "claude-fable-5-1", Prompt: runconfig.PromptLiteArmASub, SkipGates: true, Tools: runconfig.ToolsWithAgent}, liteResultStream(`"[]"`))
 	joined := strings.Join(spawner.args, " ")
-	if !strings.Contains(joined, "--tools Read,Grep,Glob,Bash,Agent") {
+	if !strings.Contains(joined, "--tools Read,Grep,Glob,Agent ") {
 		t.Fatalf("args=%v", spawner.args)
 	}
 	if !strings.Contains(spawner.args[1], "Spawn sub-agents") {
@@ -352,11 +352,11 @@ func TestParseAgentStream_SubAgentEventsStayOutsideTheTurnBudget(t *testing.T) {
 func TestArgsWithTools_IncludesAgentForLitePlus(t *testing.T) {
 	rt := agentRuntime{backend: AgentBackendClaude, model: "m", effort: "medium"}
 	plus := strings.Join(rt.argsWithTools("p", runconfig.ToolsWithAgent), " ")
-	if !strings.Contains(plus, "--tools Read,Grep,Glob,Bash,Agent") {
+	if !strings.Contains(plus, "--tools Read,Grep,Glob,Agent ") {
 		t.Fatalf("args=%q", plus)
 	}
 	def := strings.Join(rt.argsWithTools("p", ""), " ")
-	if !strings.Contains(def, "--tools Read,Grep,Glob,Bash ") {
+	if !strings.Contains(def, "--tools Read,Grep,Glob ") {
 		t.Fatalf("default args=%q", def)
 	}
 	if strings.Join(rt.args("p"), " ") != def {

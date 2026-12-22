@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 )
 
 // Review profiles name a complete pipeline shape. Full is the historical
@@ -31,8 +32,13 @@ const (
 	PromptLiteArmAV3       = "lite_arm_a_v3"
 	PromptLiteArmAV2Budget = "lite_arm_a_v2_budget"
 
-	ToolsDefault   = "Read,Grep,Glob,Bash"
-	ToolsWithAgent = "Read,Grep,Glob,Bash,Agent"
+	// ToolsDefault and ToolsWithAgent give a review agent no tool that runs a
+	// command or opens a connection. The Shell sets add Bash and are used
+	// only under AGENT_SHELL=on.
+	ToolsDefault        = "Read,Grep,Glob"
+	ToolsWithAgent      = "Read,Grep,Glob,Agent"
+	ToolsShell          = "Read,Grep,Glob,Bash"
+	ToolsShellWithAgent = "Read,Grep,Glob,Bash,Agent"
 
 	// LiteModel is the agent model lite_classic and lite_plus pin;
 	// deployments admit it regardless of their own agent model allowlist.
@@ -69,6 +75,40 @@ const (
 	// traced every confirmed lite false positive to a lone-run CRITICAL.
 	ensembleMinSupportCritical = 2
 )
+
+var agentShell atomic.Bool
+
+// SetAgentShell records the deployment's AGENT_SHELL switch. It is off until
+// the server sets it, so tools built on this package never get a shell.
+func SetAgentShell(on bool) { agentShell.Store(on) }
+
+// AgentShellEnabled reports whether review agents may have the Bash tool.
+func AgentShellEnabled() bool { return agentShell.Load() }
+
+// DefaultTools is the tool list a review agent gets, with the Agent tool
+// when subAgents is set.
+func DefaultTools(subAgents bool) string {
+	switch shell := AgentShellEnabled(); {
+	case shell && subAgents:
+		return ToolsShellWithAgent
+	case shell:
+		return ToolsShell
+	case subAgents:
+		return ToolsWithAgent
+	}
+	return ToolsDefault
+}
+
+// WithoutShell drops Bash from a tool list.
+func WithoutShell(tools string) string {
+	var kept []string
+	for _, tool := range strings.Split(tools, ",") {
+		if tool = strings.TrimSpace(tool); tool != "" && tool != "Bash" {
+			kept = append(kept, tool)
+		}
+	}
+	return strings.Join(kept, ",")
+}
 
 // LiteEnsembleModelEnv and LiteEnsembleEffortEnv let a deployment run lite's
 // ensemble on another OpenRouter model or reasoning effort without a build.
@@ -108,6 +148,9 @@ type Ensemble struct {
 	// MinSupportCritical downgrades a merged CRITICAL cited by fewer runs
 	// than this to MEDIUM; zero or one keeps every CRITICAL.
 	MinSupportCritical int `json:"min_support_critical,omitempty"`
+	// FirstPass is the Lite first pass the deployment runs beside the
+	// ensemble, nil when it is off, which keeps the config and hash unchanged.
+	FirstPass *FirstPass `json:"first_pass,omitempty"`
 }
 
 var profileOrder = []string{ProfileFull, ProfileLite, ProfileLiteClassic, ProfileLitePlus}
@@ -243,7 +286,7 @@ func Expand(profile string, base Effective) (Effective, error) {
 	effective.Profile = profile
 	switch profile {
 	case ProfileFull:
-		effective.Agent.Tools = ToolsDefault
+		effective.Agent.Tools = DefaultTools(false)
 		effective.Agent.Prompt = PromptPipeline
 		effective.FirstPass.Enabled = true
 		effective.Gates = true
@@ -252,12 +295,12 @@ func Expand(profile string, base Effective) (Effective, error) {
 		effective.Agent = Agent{
 			Enabled: true, Backend: liteBackend, Model: liteModel, Effort: liteEffort,
 			WallClockSeconds: liteWallClockSeconds, MaxTurns: liteMaxTurns,
-			Tools: ToolsDefault, Prompt: PromptLiteArmAV2,
+			Tools: DefaultTools(false), Prompt: PromptLiteArmAV2,
 		}
 		if profile == ProfileLitePlus {
 			effective.Agent.WallClockSeconds = litePlusWallClockSeconds
 			effective.Agent.MaxTurns = litePlusMaxTurns
-			effective.Agent.Tools = ToolsWithAgent
+			effective.Agent.Tools = DefaultTools(true)
 			effective.Agent.Prompt = PromptLiteArmAV2Sub
 		}
 		effective.FirstPass = FirstPass{}
@@ -270,7 +313,7 @@ func Expand(profile string, base Effective) (Effective, error) {
 		effective.Agent = Agent{
 			Enabled: true, Backend: ensembleBackend, Model: LiteEnsembleModel(), Effort: LiteEnsembleEffort(),
 			WallClockSeconds: ensembleWallClockSecs, MaxTurns: ensembleMaxTurns,
-			Tools: ToolsDefault, Prompt: PromptLiteArmAV2Budget,
+			Tools: DefaultTools(false), Prompt: PromptLiteArmAV2Budget,
 		}
 		effective.Ensemble = &Ensemble{
 			Runs: ensembleRuns, Quorum: ensembleQuorum, MinValid: ensembleMinValid,
@@ -384,6 +427,7 @@ func onOff(v bool) string {
 }
 
 // ValidTools reports whether a tools allowlist is one the pipeline supports.
+// Bash is accepted only while the deployment's shell switch is on.
 func ValidTools(tools string) bool {
 	if tools == "" {
 		return false
@@ -392,7 +436,11 @@ func ValidTools(tools string) bool {
 	for _, tool := range strings.Split(tools, ",") {
 		tool = strings.TrimSpace(tool)
 		switch tool {
-		case "Read", "Grep", "Glob", "Bash", "Agent":
+		case "Read", "Grep", "Glob", "Agent":
+		case "Bash":
+			if !AgentShellEnabled() {
+				return false
+			}
 		default:
 			return false
 		}
@@ -401,7 +449,7 @@ func ValidTools(tools string) bool {
 		}
 		seen[tool] = true
 	}
-	for _, required := range []string{"Read", "Grep", "Glob", "Bash"} {
+	for _, required := range []string{"Read", "Grep", "Glob"} {
 		if !seen[required] {
 			return false
 		}

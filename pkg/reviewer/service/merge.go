@@ -84,7 +84,9 @@ func MergeFindingsWithRecords(sets ...FindingSet) (merged, records []types.LineC
 			// the bare word; the set label names the source review).
 			switch {
 			case set.Provenance != "":
-				c.Provenance = set.Provenance
+				if c.Provenance != "first_pass" {
+					c.Provenance = set.Provenance
+				}
 			case si > 0:
 				c.Provenance = "first-pass"
 			}
@@ -103,6 +105,11 @@ func MergeFindingsWithRecords(sets ...FindingSet) (merged, records []types.LineC
 			// does not clear a deterministic signal. The one exception is a
 			// VIOLATED check synthesis absorbing the gate alert that spawned it.
 			if di, ok := findDuplicate(merged, origin, si, c); ok && c.Assessment == nil && dedupAllowed(merged[di], c) {
+				if origin[di] == si && (merged[di].Provenance == "first_pass") != (c.Provenance == "first_pass") {
+					merged = append(merged, c)
+					origin = append(origin, si)
+					continue
+				}
 				// Duplicates upgrade severity to the max — but an upgrade
 				// sourced from a lower-priority set is capped at MEDIUM for
 				// the same reason re-admissions are (see below): unconfirmed

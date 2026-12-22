@@ -78,7 +78,7 @@ func TestReviewScopeLeavesOutContentCopiedFromTheBase(t *testing.T) {
 	if scope.MergeBase == "" || scope.BaseTip != scopeGit(t, dir, "rev-parse", "main") {
 		t.Fatalf("scope = %+v", scope)
 	}
-	diff := renderedDiff(context.Background(), dir, "main", "", scope)
+	diff := renderedDiff(context.Background(), dir, "main", "", scope, nil)
 	if diff.Source != diffSourceGit {
 		t.Fatalf("source = %q", diff.Source)
 	}
@@ -100,13 +100,13 @@ func TestReviewScopeKeepsEveryChangeOnAnUpToDateBranch(t *testing.T) {
 	if len(scope.InheritedPaths) != 0 || scope.MergeBase != scope.BaseTip {
 		t.Fatalf("scope = %+v", scope)
 	}
-	if scopePathspec(scope) != nil || scopeNote(scope, "main") != "" {
+	if scopePathspec(scope) != nil || scopeNote(scope, "main", nil) != "" {
 		t.Fatal("an unscoped review must not change the diff or the prompt")
 	}
 }
 
 func TestScopeNoteForbidsCitingInheritedPathsAsRegressions(t *testing.T) {
-	note := scopeNote(&payload.ReviewScope{InheritedPaths: []string{"lib.go"}}, "main")
+	note := scopeNote(&payload.ReviewScope{InheritedPaths: []string{"lib.go"}}, "main", nil)
 	for _, want := range []string{"origin/main", "`lib.go`", "do not cite them as regressions"} {
 		if !strings.Contains(note, want) {
 			t.Fatalf("note missing %q:\n%s", want, note)
@@ -321,7 +321,7 @@ func TestRenderedDiffScopesTheAPIFallback(t *testing.T) {
 	api := "diff --git a/lib.go b/lib.go\n--- a/lib.go\n+++ b/lib.go\n@@ -1 +1 @@\n-v1\n+v2\n" +
 		"diff --git a/page.html b/page.html\n--- a/page.html\n+++ b/page.html\n@@ -1 +1 @@\n-old\n+new\n" +
 		"diff --git a/gone.go b/gone.go\n--- a/gone.go\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
-	got := renderedDiff(context.Background(), t.TempDir(), "main", api, &payload.ReviewScope{InheritedPaths: []string{"lib.go", "gone.go"}})
+	got := renderedDiff(context.Background(), t.TempDir(), "main", api, &payload.ReviewScope{InheritedPaths: []string{"lib.go", "gone.go"}}, nil)
 	if got.Source != diffSourceAPI || strings.Contains(got.Text, "lib.go") || strings.Contains(got.Text, "gone.go") || !strings.Contains(got.Text, "+new") {
 		t.Fatalf("fallback diff must drop inherited sections:\n%s", got.Text)
 	}

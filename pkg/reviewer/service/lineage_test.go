@@ -115,11 +115,11 @@ func TestModelBoundPromptsAndJSONExcludeLineage(t *testing.T) {
 		t.Fatalf("firstPassClaim JSON changed with lineage:\nplain:   %s\nlineage: %s", rawPlain, rawLineage)
 	}
 
-	promptPlain, err := buildAgentPromptContent("main", nil, "", plainClaims, plainGates, nil, nil, nil)
+	promptPlain, err := buildAgentPromptContent("main", nil, "", plainClaims, plainGates, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("buildAgentPromptContent plain: %v", err)
 	}
-	promptLineage, err := buildAgentPromptContent("main", nil, "", lineageClaims, lineageGates, nil, nil, nil)
+	promptLineage, err := buildAgentPromptContent("main", nil, "", lineageClaims, lineageGates, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("buildAgentPromptContent lineage: %v", err)
 	}

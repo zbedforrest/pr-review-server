@@ -1,9 +1,26 @@
 package llm
 
 import (
+	"context"
 	"fmt"
 	"strings"
 )
+
+type ReviewCall struct {
+	Content          string
+	ServedModel      string
+	GenerationID     string
+	PromptTokens     int32
+	CachedTokens     int32
+	CompletionTokens int32
+	ReasoningTokens  int32
+	TotalTokens      int32
+	CostUSD          float64
+}
+
+type DetailedReviewClient interface {
+	GetReviewDetailed(ctx context.Context, prompt string) (ReviewCall, error)
+}
 
 // ParseProvider normalizes a first-pass provider setting. Empty means the
 // historical default, Gemini.

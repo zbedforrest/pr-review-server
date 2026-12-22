@@ -95,8 +95,18 @@ func cachedPromptMessage(prompt string) anthropic.MessageParam {
 
 // GetReviewStream sends the prompt to the Claude API and streams the response with token counts.
 func (c *ClaudeClient) GetReviewStream(prompt string, w io.Writer) (string, int32, int32, int32, error) {
-	ctx := context.Background()
+	call, err := c.getReviewStreamContext(context.Background(), prompt, w)
+	if err != nil {
+		return "", 0, 0, 0, err
+	}
+	return call.Content, call.PromptTokens, call.CompletionTokens, call.TotalTokens, nil
+}
 
+func (c *ClaudeClient) GetReviewDetailed(ctx context.Context, prompt string) (ReviewCall, error) {
+	return c.getReviewStreamContext(ctx, prompt, io.Discard)
+}
+
+func (c *ClaudeClient) getReviewStreamContext(ctx context.Context, prompt string, w io.Writer) (ReviewCall, error) {
 	if c.verbose {
 		color.Yellow("Starting Claude streaming request...")
 		color.Yellow("Model: %s", c.model)
@@ -111,7 +121,8 @@ func (c *ClaudeClient) GetReviewStream(prompt string, w io.Writer) (string, int3
 
 	var reviewContent string
 	var eventCount int
-	var promptTokens, candidatesTokens, totalTokens int32
+	var promptTokens, cachedTokens, candidatesTokens, totalTokens int32
+	var servedModel string
 
 	for stream.Next() {
 		event := stream.Current()
@@ -122,7 +133,9 @@ func (c *ClaudeClient) GetReviewStream(prompt string, w io.Writer) (string, int3
 			// input_tokens excludes cached tokens once cache_control is set;
 			// include cache writes and reads for an honest input count.
 			u := eventVariant.Message.Usage
+			servedModel = string(eventVariant.Message.Model)
 			promptTokens = int32(u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens)
+			cachedTokens = int32(u.CacheReadInputTokens)
 			candidatesTokens = int32(u.OutputTokens)
 		case anthropic.ContentBlockDeltaEvent:
 			switch deltaVariant := eventVariant.Delta.AsAny().(type) {
@@ -146,14 +159,21 @@ func (c *ClaudeClient) GetReviewStream(prompt string, w io.Writer) (string, int3
 		color.Red("Stream error occurred: %v", err)
 		errMsg := err.Error()
 		if strings.Contains(errMsg, "API key") || strings.Contains(errMsg, "401") || strings.Contains(errMsg, "403") || strings.Contains(errMsg, "authentication") || strings.Contains(errMsg, "unauthorized") {
-			return "", 0, 0, 0, fmt.Errorf("Claude API authentication failed - your ANTHROPIC_API_KEY may be invalid or expired: %w", err)
+			return ReviewCall{}, fmt.Errorf("Claude API authentication failed - your ANTHROPIC_API_KEY may be invalid or expired: %w", err)
 		}
-		return "", 0, 0, 0, fmt.Errorf("Claude API stream error: %w", err)
+		return ReviewCall{}, fmt.Errorf("Claude API stream error: %w", err)
 	}
 
 	if reviewContent == "" {
-		return "", 0, 0, 0, fmt.Errorf("stream completed but no text content was received (received %d events total)", eventCount)
+		return ReviewCall{}, fmt.Errorf("stream completed but no text content was received (received %d events total)", eventCount)
 	}
 
-	return reviewContent, promptTokens, candidatesTokens, totalTokens, nil
+	return ReviewCall{
+		Content:          reviewContent,
+		ServedModel:      servedModel,
+		PromptTokens:     promptTokens,
+		CachedTokens:     cachedTokens,
+		CompletionTokens: candidatesTokens,
+		TotalTokens:      totalTokens,
+	}, nil
 }

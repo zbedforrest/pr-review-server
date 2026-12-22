@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +32,10 @@ const (
 	// DefaultOpenRouterBaseURL is OpenRouter's OpenAI-compatible API root.
 	DefaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
 )
+
+// claudeDeniedTools is denied by name on every Claude child without a shell,
+// so a sub-agent cannot be handed a tool its parent was not given.
+const claudeDeniedTools = "Bash,Write,Edit,NotebookEdit,WebFetch,WebSearch"
 
 type agentStreamParser func(SpawnedProcess, io.Writer, int) (*agentParseResult, error)
 
@@ -72,7 +78,7 @@ func resolveAgentRuntime(cfg AgentConfig) (agentRuntime, error) {
 		}
 		return agentRuntime{
 			backend:             backend,
-			command:             "claude",
+			command:             claudeCommand,
 			model:               model,
 			effort:              effort,
 			parseStream:         parseFn,
@@ -93,7 +99,7 @@ func resolveAgentRuntime(cfg AgentConfig) (agentRuntime, error) {
 		}
 		return agentRuntime{
 			backend:           backend,
-			command:           "codex",
+			command:           codexCommand,
 			model:             model,
 			effort:            effort,
 			openRouterBaseURL: baseURL,
@@ -118,7 +124,7 @@ func (r agentRuntime) args(prompt string) []string {
 }
 
 // argsWithTools is args with the Claude tool allowlist chosen by the caller
-// (empty means the default read-only set); the Codex backend's sandbox is
+// (empty means runconfig.DefaultTools); the Codex backend's sandbox is
 // fixed by its own flags.
 func (r agentRuntime) argsWithTools(prompt, tools string) []string {
 	return r.argsWithToolsAndSchema(prompt, tools, "")
@@ -128,26 +134,50 @@ func (r agentRuntime) argsWithTools(prompt, tools string) []string {
 // its structured output (--json-schema); empty means none. Codex has no
 // equivalent flag, so the schema is ignored there.
 func (r agentRuntime) argsWithToolsAndSchema(prompt, tools, jsonSchema string) []string {
+	return r.argsWithToolsSystemAndSchema(prompt, tools, "", jsonSchema)
+}
+
+func (r agentRuntime) argsWithToolsSystemAndSchema(prompt, tools, systemPrompt, jsonSchema string) []string {
 	if strings.TrimSpace(tools) == "" {
-		tools = runconfig.ToolsDefault
+		tools = runconfig.DefaultTools(false)
 	}
 	if r.backend == AgentBackendClaude {
 		args := []string{
 			"-p", prompt,
 			"--model", r.model,
 			"--effort", r.effort,
-			"--tools", tools,
-			"--permission-mode", "bypassPermissions",
+		}
+		if runconfig.AgentShellEnabled() {
+			args = append(args, "--tools", tools, "--permission-mode", "bypassPermissions")
+		} else {
+			// A stored config from a shell deployment may still name Bash.
+			tools = runconfig.WithoutShell(tools)
+			args = append(args,
+				"--tools", tools,
+				"--permission-mode", "dontAsk",
+				"--allowedTools", tools,
+				"--disallowedTools", claudeDeniedTools,
+				// Confines Read, Grep and Glob to the cwd and --add-dir, symlinks resolved.
+				"--restricted",
+			)
+		}
+		args = append(args,
 			"--output-format", "stream-json",
 			"--verbose", // required by `claude` when combining --print + stream-json
-		}
+		)
 		args = append(args, llm.ClaudeCodeIsolationArgs()...)
+		if systemPrompt != "" {
+			args = append(args, "--system-prompt", systemPrompt)
+		}
 		if jsonSchema != "" {
 			args = append(args, "--json-schema", jsonSchema)
 		}
 		return args
 	}
 
+	if systemPrompt != "" {
+		prompt = systemPrompt + "\n\n" + prompt
+	}
 	// Every provider setting is an explicit CLI override so a developer's
 	// ~/.codex/config.toml cannot silently route a review somewhere else.
 	// env_key names the environment variable; the secret itself never appears
@@ -180,6 +210,79 @@ func (r agentRuntime) argsWithToolsAndSchema(prompt, tools, jsonSchema string) [
 		"-m", r.model,
 		prompt,
 	}
+}
+
+// tomlSafePath admits the absolute paths the server builds for checkouts.
+// Anything else could change the meaning of the inline TOML profile.
+var tomlSafePath = regexp.MustCompile(`^/[A-Za-z0-9._/@+-]+$`)
+
+// confinedTo limits what the child can read to dirs: the working directory
+// first, then any extra directory. Claude takes the extras as --add-dir on
+// top of --restricted. Codex swaps its read-only sandbox, which can read the
+// whole filesystem, for a permissions profile that mounts only dirs and the
+// system paths its shell needs. With AGENT_SHELL on, args are returned as is.
+// A directory that cannot be named safely in the profile is an error: the
+// run must fail rather than start with unscoped reads.
+func (r agentRuntime) confinedTo(args []string, dirs ...string) ([]string, error) {
+	if runconfig.AgentShellEnabled() {
+		return args, nil
+	}
+	// An empty directory would resolve to the server's own working directory.
+	if len(dirs) == 0 {
+		return nil, fmt.Errorf("agent: no directory to confine the run to")
+	}
+	for _, dir := range dirs {
+		if strings.TrimSpace(dir) == "" {
+			return nil, fmt.Errorf("agent: empty directory in the confinement list")
+		}
+	}
+	if r.backend == AgentBackendClaude {
+		for _, dir := range dirs[1:] {
+			args = append(args, "--add-dir", dir)
+		}
+		return args, nil
+	}
+	roots := []string{`":minimal"="read"`}
+	for _, dir := range dirs {
+		real, err := realPath(dir)
+		if err != nil {
+			return nil, fmt.Errorf("agent: resolve %q for the Codex permissions profile: %w", dir, err)
+		}
+		if !tomlSafePath.MatchString(real) {
+			return nil, fmt.Errorf("agent: %q cannot be named in the Codex permissions profile", real)
+		}
+		roots = append(roots, strconv.Quote(real)+`="read"`)
+	}
+	profile := []string{
+		"-c", `default_permissions="review"`,
+		"-c", "permissions.review.filesystem={ " + strings.Join(roots, ", ") + " }",
+		"-c", "permissions.review.network={ enabled=false }",
+	}
+	confined := make([]string, 0, len(args)+len(profile))
+	swapped := false
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--sandbox" && i+1 < len(args) && args[i+1] == "read-only" {
+			confined = append(confined, profile...)
+			swapped = true
+			i++
+			continue
+		}
+		confined = append(confined, args[i])
+	}
+	if !swapped {
+		return nil, fmt.Errorf("agent: Codex args carry no sandbox selection to replace")
+	}
+	return confined, nil
+}
+
+// realPath is the absolute, symlink-free form of dir, which is what a mount
+// namespace matches on.
+func realPath(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
 }
 
 // parseCodexStream parses `codex exec --json` JSONL. Codex reports the final

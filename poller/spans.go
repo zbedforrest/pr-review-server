@@ -61,6 +61,9 @@ type finderSpanOverride struct {
 }
 
 func spanStatusFromAttemptEvent(ev service.ProviderAttemptEvent) string {
+	if ev.Stage == "first_pass" && ev.Status == "failed" && ev.StopReason == "cancelled" {
+		return "cancelled"
+	}
 	if ev.Stage != "agent" || ev.Status != "failed" {
 		return ev.Status
 	}

@@ -138,7 +138,7 @@ func TestResolvePriorRefs_LabelsPastTheVisibleCutAreUnlisted(t *testing.T) {
 }
 
 func TestBuildAgentPromptContent_PriorsSitAfterChecksBeforeClaims(t *testing.T) {
-	without, err := buildAgentPromptContent("main", nil, prContextSection("Title", "", nil), nil, nil, nil, nil, nil)
+	without, err := buildAgentPromptContent("main", nil, prContextSection("Title", "", nil), nil, nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,11 +146,11 @@ func TestBuildAgentPromptContent_PriorsSitAfterChecksBeforeClaims(t *testing.T) 
 		t.Fatal("no section without priors")
 	}
 	memory := []BugMemoryEntry{{ID: "bm", Pattern: "Forgot to wire the setting."}}
-	withMemory, err := buildAgentPromptContent("main", nil, prContextSection("Title", "", nil), nil, nil, memory, nil, nil)
+	withMemory, err := buildAgentPromptContent("main", nil, prContextSection("Title", "", nil), nil, nil, memory, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	with, err := buildAgentPromptContent("main", nil, prContextSection("Title", "", nil), nil, nil, memory, nil, samplePriors())
+	with, err := buildAgentPromptContent("main", nil, prContextSection("Title", "", nil), nil, nil, memory, nil, samplePriors(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

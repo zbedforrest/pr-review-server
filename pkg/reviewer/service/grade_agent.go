@@ -111,10 +111,19 @@ func RunAgentGrade(ctx context.Context, cfg AgentConfig, spawner Spawner, in Gra
 		return nil, fmt.Errorf("grade agent: child environment: %w", err)
 	}
 	defer cleanupEnv()
-	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, runtime.argsWithTools(prompt, gradeAgentTools), headDir, childEnv)
+	readable := []string{headDir}
+	if baseDir != "" {
+		readable = append(readable, baseDir)
+	}
+	args, err := runtime.confinedTo(runtime.argsWithTools(prompt, gradeAgentTools), readable...)
+	if err != nil {
+		return nil, fmt.Errorf("grade agent: %w", err)
+	}
+	proc, err := spawner.SpawnWithEnv(runCtx, runtime.command, args, headDir, childEnv)
 	if err != nil {
 		return nil, fmt.Errorf("grade agent: spawn %s: %w", runtime.command, err)
 	}
+	proc = redactChildOutput(proc, childEnv, cfg.GitHubToken)
 	stderrOutput := collectStderr(proc)
 	logFile, err := os.Create(logPath)
 	if err != nil {

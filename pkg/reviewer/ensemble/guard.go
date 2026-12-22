@@ -269,12 +269,6 @@ func memberLineageIDs(ms []Member) []string {
 // summary when the author gave none. The verdict follows severity, not the
 // author: an active critical asks for changes, and nothing less does.
 func guardSummary(s *types.SummaryBlock, findings []types.LineComment, renamed map[string]string) *types.SummaryBlock {
-	hasCritical := false
-	for _, f := range findings {
-		if strings.EqualFold(f.Importance, "CRITICAL") {
-			hasCritical = true
-		}
-	}
 	out := &types.SummaryBlock{}
 	if s != nil {
 		*out = *s
@@ -285,15 +279,30 @@ func guardSummary(s *types.SummaryBlock, findings []types.LineComment, renamed m
 			}
 		}
 	}
+	out.Verdict = VerdictFor(findings)
+	return out
+}
+
+// VerdictFor is the verdict the active findings call for: an active critical
+// asks for changes, and nothing less does.
+func VerdictFor(findings []types.LineComment) string {
+	active, hasCritical := 0, false
+	for _, f := range findings {
+		if f.Inactive {
+			continue
+		}
+		active++
+		if strings.EqualFold(f.Importance, "CRITICAL") {
+			hasCritical = true
+		}
+	}
 	switch {
 	case hasCritical:
-		out.Verdict = "request_changes"
-	case len(findings) > 0:
-		out.Verdict = "approve_suggestions"
-	default:
-		out.Verdict = "approve"
+		return "request_changes"
+	case active > 0:
+		return "approve_suggestions"
 	}
-	return out
+	return "approve"
 }
 
 func citesFile(srcs []Member, file string) bool {

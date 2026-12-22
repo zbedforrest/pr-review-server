@@ -96,7 +96,7 @@ type AgentConfig struct {
 	// empty leaves the prompt unchanged. See priorfindings.go.
 	PriorFindings []PriorFinding
 
-	// Tools is the Claude tool allowlist (empty = runconfig.ToolsDefault).
+	// Tools is the Claude tool allowlist (empty = runconfig.DefaultTools).
 	Tools string
 	// Prompt selects the prompt shape: runconfig.PromptPipeline (default,
 	// first-pass claims plus the agent's own pass) or one of the lite prompts,
@@ -368,6 +368,10 @@ func RunAgentReview(
 	diffStartedAt := time.Now().UTC()
 	scope := reviewScopeForWorktree(prepCtx, cloneDir, owner+"/"+repo, agentCfg.GitHubToken, defaultBranch, logPrefix)
 	diffFiles := scopedDiffFiles(prepCtx, cloneDir, defaultBranch, agentCfg.GitHubToken, owner+"/"+repo, agentCfg.APIDiff, scope)
+	var reviewCtx *reviewContext
+	if !runconfig.AgentShellEnabled() {
+		reviewCtx = ensureReviewContext(prepCtx, cloneDir, defaultBranch, agentCfg.APIDiff, scope, logPrefix)
+	}
 	diffDurationMS := time.Since(diffStartedAt).Milliseconds()
 
 	// Mechanical gates: cheap deterministic checks over the diff + worktree.
@@ -415,12 +419,12 @@ func RunAgentReview(
 		log.Printf("%s required checks issued: %v", logPrefix, ids)
 	}
 
-	prContext := prContextSection(agentCfg.PRTitle, agentCfg.PRBody, agentCfg.LinkedTickets) + scopeNote(scope, defaultBranch)
+	prContext := prContextSection(agentCfg.PRTitle, agentCfg.PRBody, agentCfg.LinkedTickets) + scopeNote(scope, defaultBranch, reviewCtx)
 	claims := firstPassClaims(CommentsInScope(geminiComments, scope))
 	var prompt, diffSource string
 	wallClock := agentCfg.WallClock
 	if isLitePrompt(agentCfg.Prompt) {
-		rendered := renderedDiff(prepCtx, cloneDir, defaultBranch, agentCfg.APIDiff, scope)
+		rendered := renderedDiff(prepCtx, cloneDir, defaultBranch, agentCfg.APIDiff, scope, reviewCtx)
 		diffSource = rendered.Source
 		if diffSource == diffSourceAPI {
 			log.Printf("%s worktree diff unavailable; inlining the API diff instead", logPrefix)
@@ -434,13 +438,21 @@ func RunAgentReview(
 		}
 		prompt = buildLitePrompt(agentCfg.Prompt, defaultBranch, rendered, prContext, memEntries, agentCfg.PriorFindings)
 	} else {
-		prompt, err = buildAgentPromptContent(defaultBranch, diffFiles, prContext, claims, gates, memEntries, checks, agentCfg.PriorFindings)
+		prompt, err = buildAgentPromptContent(defaultBranch, diffFiles, prContext, claims, gates, memEntries, checks, agentCfg.PriorFindings, reviewCtx)
 		if err != nil {
 			return nil, fmt.Errorf("agent: build prompt: %w", err)
 		}
 	}
 
 	args := runtime.argsWithToolsAndSchema(prompt, agentCfg.Tools, liteJSONSchema(agentCfg.Prompt))
+	readable := []string{cloneDir}
+	if reviewCtx != nil && reviewCtx.Dir != "" {
+		readable = append(readable, reviewCtx.Dir)
+	}
+	args, err = runtime.confinedTo(args, readable...)
+	if err != nil {
+		return nil, err
+	}
 	promptDurationMS := time.Since(promptStartedAt).Milliseconds()
 
 	prepDuration := time.Since(prepStart)
@@ -497,6 +509,7 @@ func RunAgentReview(
 		_ = observeProviderAttempt(agentCfg.AttemptObserver, startedEvent)
 		return nil, fmt.Errorf("agent: spawn %s: %w", runtime.command, err)
 	}
+	proc = redactChildOutput(proc, childEnv, agentCfg.GitHubToken)
 	log.Printf("%s %s spawned, streaming output to %s", logPrefix, runtime.command, logPath)
 	var agentCompletedAt time.Time
 	var parseResult *agentParseResult
@@ -1005,19 +1018,21 @@ func matchBracket(s string, start int) int {
 // the agent's own review pass diffs against the right base. Without it the
 // agent has to guess (origin/HEAD, "master"), which on a stacked PR pulls
 // parent-branch changes into scope. Empty inputs contribute nothing.
-func prScopeSection(baseBranch string, files []diffFile) string {
-	if baseBranch == "" && len(files) == 0 {
+func prScopeSection(baseBranch string, files []diffFile, rc *reviewContext) string {
+	if baseBranch == "" && len(files) == 0 && rc == nil {
 		return ""
 	}
 	var b strings.Builder
 	b.WriteString("\n--- PR SCOPE ---\n")
-	if baseBranch != "" {
+	if rc != nil {
+		b.WriteString(prScopeWithoutShell(baseBranch, rc))
+	} else if baseBranch != "" {
 		fmt.Fprintf(&b, "The PR's base branch is `origin/%s`. The change under review is exactly `git diff origin/%s...HEAD`, minus any paths listed under 'Changes inherited' below. Do not diff against origin/HEAD or any other branch — on a stacked PR that drags in parent-branch changes that are out of scope, and code the PR does not touch must not be flagged.\n", baseBranch, baseBranch)
 	}
 	if len(files) > 0 {
 		b.WriteString("Changed files (+added/-removed lines):\n")
 		// Cap the listing so a sprawling refactor can't crowd out the rest of
-		// the prompt; the agent can still enumerate the tail via git.
+		// the prompt; the complete diff still names the tail.
 		const maxListed = 100
 		for i, f := range files {
 			if i == maxListed {
@@ -1030,6 +1045,42 @@ func prScopeSection(baseBranch string, files []diffFile) string {
 	return b.String()
 }
 
+// prScopeWithoutShell is the scope paragraph for an agent that cannot run
+// git: it points at the diff file and the base snapshot instead.
+func prScopeWithoutShell(baseBranch string, rc *reviewContext) string {
+	var b strings.Builder
+	if baseBranch != "" {
+		fmt.Fprintf(&b, "The PR's base branch is `origin/%s`. ", baseBranch)
+	}
+	if rc.DiffPath != "" {
+		fmt.Fprintf(&b, "The change under review is exactly the diff in the file `%s`, which already leaves out any paths listed under 'Changes inherited' below.", rc.DiffPath)
+	} else {
+		b.WriteString("The change under review is the set of changed files listed below, minus any paths listed under 'Changes inherited' below.")
+	}
+	b.WriteString(reviewContextBaseSentences(rc))
+	b.WriteString(" Do not compare against any other branch: on a stacked PR that drags in parent-branch changes that are out of scope, and code the PR does not touch must not be flagged.\n")
+	return b.String()
+}
+
+// reviewContextBaseSentences says where the base version of the code is, or
+// that this review has none. It starts with a space.
+func reviewContextBaseSentences(rc *reviewContext) string {
+	if rc.BaseDir == "" {
+		return " The base version of the code is not available for this review, so judge what changed from the diff alone."
+	}
+	return fmt.Sprintf(" The base version of every file this PR changes or deletes is under `%s/` at the same relative path. A file with no copy there was added by this PR or not changed by it.", rc.BaseDir)
+}
+
+// reviewContextSentences names the diff file and the base snapshot for the
+// lite openings. It starts with a space.
+func reviewContextSentences(rc *reviewContext) string {
+	diff := ""
+	if rc.DiffPath != "" {
+		diff = fmt.Sprintf(" The same complete diff is in the file `%s`.", rc.DiffPath)
+	}
+	return diff + reviewContextBaseSentences(rc) + " Git does not work in this checkout, so do not run git commands: use those files."
+}
+
 // buildAgentPromptContent assembles the agent prompt: the static template,
 // the PR-scope section (base branch + changed files, if known), the PR
 // context section (title, body, linked tickets; prContext is pre-rendered by
@@ -1038,8 +1089,9 @@ func prScopeSection(baseBranch string, files []diffFile) string {
 // feature issued any), the findings already raised on the PR (if any were
 // given), then a JSON block of Gemini comments. With no scope, no context,
 // no gates, no matches, no checks and no priors the prompt is byte-identical
-// to a memoryless, checkless build.
-func buildAgentPromptContent(baseBranch string, diffFiles []diffFile, prContext string, claims []firstPassClaim, gates []types.LineComment, bugHistory []BugMemoryEntry, checks []RequiredCheck, priors []PriorFinding) (string, error) {
+// to a memoryless, checkless build. rc is the review context of an agent
+// without a shell, nil for the wording that names git commands.
+func buildAgentPromptContent(baseBranch string, diffFiles []diffFile, prContext string, claims []firstPassClaim, gates []types.LineComment, bugHistory []BugMemoryEntry, checks []RequiredCheck, priors []PriorFinding, rc *reviewContext) (string, error) {
 	if claims == nil {
 		claims = []firstPassClaim{}
 	}
@@ -1050,7 +1102,7 @@ func buildAgentPromptContent(baseBranch string, diffFiles []diffFile, prContext 
 	var b strings.Builder
 	b.WriteString(promptAgentReview)
 	b.WriteString(claimEvidenceSection())
-	b.WriteString(prScopeSection(baseBranch, diffFiles))
+	b.WriteString(prScopeSection(baseBranch, diffFiles, rc))
 	b.WriteString(prContext)
 	if len(gates) > 0 {
 		b.WriteString("\n--- MECHANICAL ALERTS (deterministic checks; explicitly address each in your review) ---\n")
@@ -1059,7 +1111,7 @@ func buildAgentPromptContent(baseBranch string, diffFiles []diffFile, prContext 
 		}
 	}
 	b.WriteString(bugMemorySection(bugHistory))
-	b.WriteString(requiredChecksSection(checks))
+	b.WriteString(requiredChecksSection(checks, rc == nil))
 	b.WriteString(priorFindingsSection(priors))
 	b.WriteString("\n--- FIRST-PASS CLAIMS (JSON; account for every source_id) ---\n")
 	b.Write(commentsJSON)
@@ -1081,15 +1133,19 @@ func isLitePrompt(prompt string) bool {
 // shapes share one builder and differ only in whether bug memory is shown;
 // the earlier findings, when given, are shown by every shape.
 func buildLitePrompt(prompt, baseBranch string, diff liteDiff, prContext string, bugHistory []BugMemoryEntry, priors []PriorFinding) string {
+	armA, budget := promptLiteReviewArmA, promptLiteReviewArmABudget
+	if diff.Context != nil {
+		armA, budget = promptLiteReviewArmANoShell, promptLiteReviewArmABudgetNoShell
+	}
 	switch prompt {
 	case runconfig.PromptLiteArmAV2:
-		return buildLitePromptV2With(promptLiteReviewArmA, baseBranch, diff, prContext, nil, priors, false)
+		return buildLitePromptV2With(armA, baseBranch, diff, prContext, nil, priors, false)
 	case runconfig.PromptLiteArmAV2Sub:
-		return buildLitePromptV2With(promptLiteReviewArmA, baseBranch, diff, prContext, nil, priors, true)
+		return buildLitePromptV2With(armA, baseBranch, diff, prContext, nil, priors, true)
 	case runconfig.PromptLiteArmAV3:
-		return buildLitePromptV2With(promptLiteReviewArmA, baseBranch, diff, prContext, bugHistory, priors, false)
+		return buildLitePromptV2With(armA, baseBranch, diff, prContext, bugHistory, priors, false)
 	case runconfig.PromptLiteArmAV2Budget:
-		return buildLitePromptV2With(promptLiteReviewArmABudget, baseBranch, diff, prContext, nil, priors, false)
+		return buildLitePromptV2With(budget, baseBranch, diff, prContext, nil, priors, false)
 	default:
 		return buildLitePromptContent(baseBranch, diff, prContext, bugHistory, priors, prompt == runconfig.PromptLiteArmASub)
 	}
@@ -1153,7 +1209,7 @@ func buildLitePromptV2With(opening, baseBranch string, diff liteDiff, prContext 
 		baseBranch = "HEAD"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, opening, baseBranch, baseBranch)
+	b.WriteString(liteOpening(opening, baseBranch, diff))
 	b.WriteString(prContext)
 	b.WriteString(bugMemorySection(bugHistory))
 	b.WriteString(priorFindingsSection(priors))
@@ -1174,8 +1230,20 @@ func buildLitePromptV2With(opening, baseBranch string, diff liteDiff, prContext 
 	return b.String()
 }
 
+// liteOpening fills a lite opening: the base branch twice for the wording
+// that names git, the base branch and the context files for the NoShell one.
+func liteOpening(opening, baseBranch string, diff liteDiff) string {
+	if diff.Context != nil {
+		return fmt.Sprintf(opening, baseBranch, reviewContextSentences(diff.Context))
+	}
+	return fmt.Sprintf(opening, baseBranch, baseBranch)
+}
+
 // liteDiff is the diff text inlined into the lite prompt and how it was made.
 type liteDiff struct {
+	// Context is set for an agent without a shell and selects the prompt
+	// wording that names its files instead of git commands.
+	Context   *reviewContext
 	Text      string
 	Source    string // diffSourceGit or diffSourceAPI
 	Truncated bool
@@ -1212,11 +1280,16 @@ func buildLitePromptContent(baseBranch string, diff liteDiff, prContext string, 
 		baseBranch = "HEAD"
 	}
 	opening := promptLiteReview
-	if diff.Truncated {
+	switch {
+	case diff.Context != nil && diff.Truncated:
+		opening = promptLiteReviewTruncatedNoShell
+	case diff.Context != nil:
+		opening = promptLiteReviewNoShell
+	case diff.Truncated:
 		opening = promptLiteReviewTruncated
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, opening, baseBranch, baseBranch)
+	b.WriteString(liteOpening(opening, baseBranch, diff))
 	b.WriteString(prContext)
 	b.WriteString(bugMemorySection(bugHistory))
 	b.WriteString(priorFindingsSection(priors))
@@ -1236,12 +1309,19 @@ func buildLitePromptContent(baseBranch string, diff liteDiff, prContext string, 
 
 // renderedDiff is the diff inlined into the lite prompt: the worktree's
 // origin/<base>...HEAD diff, or past diffInlineLimit its --stat plus the first
-// chunk and a per-path git command for the rest, so a huge PR does not blow
-// the prompt but nothing is hidden. When git cannot produce it (severed
+// chunk and a per-path git command for the rest (the diff file of rc for an
+// agent without a shell), so a huge PR does not blow the prompt but nothing
+// is hidden. When git cannot produce it (severed
 // shallow history, a missing base ref) the GitHub API diff stands in; past the
 // cap that variant lists the changed paths and tells the model to read them at
 // HEAD, since the failed git command cannot recover them.
-func renderedDiff(ctx context.Context, cloneDir, baseBranch, apiDiff string, scope *payload.ReviewScope) liteDiff {
+func renderedDiff(ctx context.Context, cloneDir, baseBranch, apiDiff string, scope *payload.ReviewScope, rc *reviewContext) liteDiff {
+	rendered := renderedDiffText(ctx, cloneDir, baseBranch, apiDiff, scope, rc)
+	rendered.Context = rc
+	return rendered
+}
+
+func renderedDiffText(ctx context.Context, cloneDir, baseBranch, apiDiff string, scope *payload.ReviewScope, rc *reviewContext) liteDiff {
 	pathspec := scopePathspec(scope)
 	base := "origin/HEAD"
 	if baseBranch != "" {
@@ -1255,9 +1335,12 @@ func renderedDiff(ctx context.Context, cloneDir, baseBranch, apiDiff string, sco
 			return liteDiff{Text: apiDiff, Source: diffSourceAPI, ChangedLines: changedLines(apiDiff)}
 		}
 		paths := diffHeaderPaths(apiDiff)
+		hint := "the worktree diff is unavailable, so Read each changed path above at HEAD and review in full every file not shown here"
+		if rc != nil && rc.DiffPath != "" {
+			hint = truncatedDiffFileHint(rc)
+		}
 		return liteDiff{
-			Text: capDiff(apiDiff, "Changed paths:\n"+paths,
-				"the worktree diff is unavailable, so Read each changed path above at HEAD and review in full every file not shown here"),
+			Text:   capDiff(apiDiff, "Changed paths:\n"+paths, hint),
 			Source: diffSourceAPI, Truncated: true, ChangedLines: changedLines(apiDiff),
 		}
 	}
@@ -1265,10 +1348,21 @@ func renderedDiff(ctx context.Context, cloneDir, baseBranch, apiDiff string, sco
 		return liteDiff{Text: full, Source: diffSourceGit, ChangedLines: changedLines(full)}
 	}
 	stat, _ := gitOutput(ctx, cloneDir, append([]string{"diff", "--stat", base + "...HEAD"}, pathspec...)...)
+	hint := fmt.Sprintf("fetch the remaining files with `git diff %s...HEAD -- <path>`", base)
+	switch {
+	case rc != nil && rc.DiffPath != "":
+		hint = truncatedDiffFileHint(rc)
+	case rc != nil:
+		hint = "read each changed path above in the checkout and review in full every file not shown here"
+	}
 	return liteDiff{
-		Text:   capDiff(full, stat, fmt.Sprintf("fetch the remaining files with `git diff %s...HEAD -- <path>`", base)),
+		Text:   capDiff(full, stat, hint),
 		Source: diffSourceGit, Truncated: true, ChangedLines: changedLines(full),
 	}
+}
+
+func truncatedDiffFileHint(rc *reviewContext) string {
+	return fmt.Sprintf("the complete diff is in the file `%s`, so read the remaining files there", rc.DiffPath)
 }
 
 // capDiff returns stat (itself capped at statInlineLimit), the first
@@ -1457,13 +1551,15 @@ func cloneForAgent(ctx context.Context, cloneRoot, dir, owner, repo, defaultBran
 }
 
 // removeWorktree is the cleanup a checkout returns: it removes the worktree
-// (files and git's registration) under a fresh background context, since the
+// (files and git's registration) and its review context directory under a
+// fresh background context, since the
 // run's ctx may already be expired by the time the deferred cleanup runs,
 // then releases the cache use and sweeps the caches.
 func removeWorktree(cloneRoot, cacheDir, absDir, logPrefix string, release func()) func() error {
 	return func() error {
 		defer maybeEvictCloneCaches(cloneRoot)
 		defer release()
+		removeReviewContext(cacheDir, absDir)
 		log.Printf("%s git worktree remove %s START", logPrefix, absDir)
 		t := time.Now()
 		if out, err := runGit(context.Background(), cacheDir, "worktree", "remove", "--force", absDir); err != nil {
@@ -1745,14 +1841,12 @@ func runGitWithToken(ctx context.Context, cwd, token string, args ...string) (st
 	return string(out), err
 }
 
-// redactToken replaces any literal occurrence of token in s with "***".
-// Used before including git output in error messages so an authenticated
-// clone URL echoed by git can't leak the GitHub installation token.
+// redactToken replaces token in s with "***", in every form redactSecrets
+// knows. Used before including git output in error messages so an
+// authenticated clone URL echoed by git can't leak the GitHub installation
+// token.
 func redactToken(s, token string) string {
-	if token == "" {
-		return s
-	}
-	return strings.ReplaceAll(s, token, "***")
+	return redactSecrets(s, token)
 }
 
 func runGit(ctx context.Context, cwd string, args ...string) (string, error) {

@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"pr-review-server/pkg/grader"
 	"pr-review-server/pkg/reviewer/html"
 	"pr-review-server/pkg/reviewer/service"
 )
@@ -47,6 +48,32 @@ func reportStages(ens *EnsembleReport, agent *service.AgentReview, agentModel st
 	} else {
 		stages = append(stages, html.StageRecord{Name: "Merge", Model: ens.MergeModel, CostUSD: ens.Merge.Call.CostUSD, DurationMS: ens.Merge.Call.Latency.Milliseconds()})
 	}
+	if fp := ens.FirstPass; fp != nil {
+		detail := fmt.Sprintf("%d of %d samples, %d claims", fp.SamplesSucceeded, fp.SamplesRequested, fp.RawClaims)
+		if fp.Status == "failed" {
+			detail = "failed"
+		}
+		stages = append(stages, html.StageRecord{
+			Name:       "First pass",
+			Model:      fp.Model,
+			Detail:     detail,
+			CostUSD:    fp.CostUSD,
+			DurationMS: fp.DurationMS,
+		})
+		if fp.CheckStatus != "" && fp.CheckStatus != "skipped" {
+			checkDetail := fmt.Sprintf("%d accepted, %d rejected", fp.Accepted, fp.Rejected)
+			if fp.CheckStatus == "failed" {
+				checkDetail = "failed"
+			}
+			stages = append(stages, html.StageRecord{
+				Name:       "First-pass check",
+				Model:      firstNonEmpty(fp.CheckModel, configured.VerifyAgent),
+				Detail:     checkDetail,
+				CostUSD:    fp.CheckCostUSD,
+				DurationMS: fp.CheckDurationMS,
+			})
+		}
+	}
 	if v := ens.Verify; v != nil && v.Sync {
 		cost, model := v.AgentCostUSD, configured.VerifyAgent
 		if v.Call != nil {
@@ -56,7 +83,7 @@ func reportStages(ens *EnsembleReport, agent *service.AgentReview, agentModel st
 		stages = append(stages, html.StageRecord{Name: "Verify", Model: model, Detail: statusDetail(v.Status, v.Skip, v.Decisions, verifyWords), CostUSD: cost, DurationMS: v.DurationMS})
 	}
 	if g := ens.Gate; g != nil {
-		stages = append(stages, html.StageRecord{Name: "Quality gate", Model: configured.Gate, Detail: modeDetail(g.Mode, statusDetail(g.Status, g.Skip, g.Grades, gateWords)), CostUSD: g.CostUSD, DurationMS: g.DurationMS})
+		stages = append(stages, html.StageRecord{Name: "Quality gate", Model: configured.Gate, Detail: modeDetail(g.Mode, gateDetail(g)), CostUSD: g.CostUSD, DurationMS: g.DurationMS})
 	}
 	if r := ens.Rewrite; r != nil {
 		detail := statusDetail(r.Status, r.Skip, nil, nil)
@@ -130,6 +157,27 @@ func statusDetail(status, skip string, counts map[string]int, words [][2]string)
 	}
 	sort.Strings(rest)
 	return strings.Join(append(parts, rest...), ", ")
+}
+
+// gateDetail counts a BAD finding folded into the one it repeats apart from
+// the bad ones still listed, so the row agrees with the pills on the page.
+func gateDetail(g *GateReport) string {
+	if g.Folded <= 0 {
+		return statusDetail(g.Status, g.Skip, g.Grades, gateWords)
+	}
+	grades := make(map[string]int, len(g.Grades))
+	for k, n := range g.Grades {
+		grades[k] = n
+	}
+	grades[grader.GradeBad] -= g.Folded
+	folded := fmt.Sprintf("%d folded as duplicates", g.Folded)
+	if g.Folded == 1 {
+		folded = "1 folded as a duplicate"
+	}
+	if detail := statusDetail(g.Status, g.Skip, grades, gateWords); detail != "" {
+		return detail + ", " + folded
+	}
+	return folded
 }
 
 func modeDetail(mode, detail string) string {

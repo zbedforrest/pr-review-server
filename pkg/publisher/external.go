@@ -201,7 +201,7 @@ func (p *Publisher) matchExternal(ctx context.Context, r *Round, rows map[string
 		if _, known := rows[f.ID]; known {
 			continue
 		}
-		if Shown(f) {
+		if r.shown(f) {
 			shownCandidates = append(shownCandidates, f)
 		} else {
 			noteCandidates = append(noteCandidates, f)
@@ -234,7 +234,7 @@ func (p *Publisher) matchExternal(ctx context.Context, r *Round, rows map[string
 			CommentText: f.Comment, FindingKind: findingKindOf(f), Subjects: subjectsColumn(f),
 			ExternalCommentID: m.External.CommentID,
 		})
-		if !Shown(f) {
+		if !r.shown(f) {
 			pass.settled++
 			log.Printf("[PUBLISH] %s/%s#%d: note %s restates %s's resolved thread %d, dropped", r.Owner, r.Repo, r.Number, f.ID, m.External.Source.Label(), m.External.CommentID)
 			continue
@@ -291,7 +291,7 @@ func withoutSettledNotes(ctx context.Context, r Round, rows map[string]*db.Publi
 	}
 	var notes []payload.Finding
 	for _, f := range r.Findings {
-		if _, known := rows[f.ID]; !known && summaryNote(f) {
+		if _, known := rows[f.ID]; !known && r.summaryNote(f) {
 			notes = append(notes, f)
 		}
 	}

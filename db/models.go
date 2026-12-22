@@ -399,6 +399,7 @@ type PublishedFindingModel struct {
 	SettledCommentID int64  `gorm:"not null;default:0"`
 	RunID            string `gorm:"size:64;not null;default:''"`
 	LineageID        string `gorm:"size:128;not null;default:''"`
+	Provenance       string `gorm:"size:32;not null;default:''"`
 }
 
 // TableName specifies the table name for PublishedFindingModel

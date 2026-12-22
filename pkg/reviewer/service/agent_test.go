@@ -1130,10 +1130,10 @@ func TestAgentPromptStatesFindingContractCrossFieldRules(t *testing.T) {
 var _ = errors.New
 
 func TestPRScopeSection_EmptyInputsContributeNothing(t *testing.T) {
-	if got := prScopeSection("", nil); got != "" {
+	if got := prScopeSection("", nil, nil); got != "" {
 		t.Errorf("empty inputs must produce no section, got %q", got)
 	}
-	prompt, err := buildAgentPromptContent("", nil, "", nil, nil, nil, nil, nil)
+	prompt, err := buildAgentPromptContent("", nil, "", nil, nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1147,7 +1147,7 @@ func TestPRScopeSection_NamesBaseAndListsFiles(t *testing.T) {
 		{Path: "a/b.go", Status: "modified", Added: []string{"x", "y"}, Removed: []string{"z"}},
 		{Path: "c.py", Status: "added", Added: []string{"q"}},
 	}
-	got := prScopeSection("feature/parent", files)
+	got := prScopeSection("feature/parent", files, nil)
 	for _, want := range []string{
 		"--- PR SCOPE ---",
 		"`git diff origin/feature/parent...HEAD`",
@@ -1165,7 +1165,7 @@ func TestPRScopeSection_FileListCapped(t *testing.T) {
 	for i := range files {
 		files[i] = diffFile{Path: fmt.Sprintf("f%03d.go", i), Status: "modified"}
 	}
-	got := prScopeSection("master", files)
+	got := prScopeSection("master", files, nil)
 	if !strings.Contains(got, "- f099.go") {
 		t.Error("file 100 should be listed")
 	}
@@ -1185,7 +1185,7 @@ func TestBuildAgentPromptContent_PRContextSitsBetweenScopeAndAlerts(t *testing.T
 		t.Fatal("prContextSection returned nothing")
 	}
 
-	got, err := buildAgentPromptContent("main", files, prContext, nil, gates, nil, nil, nil)
+	got, err := buildAgentPromptContent("main", files, prContext, nil, gates, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1205,7 +1205,7 @@ func TestBuildAgentPromptContent_PRContextSitsBetweenScopeAndAlerts(t *testing.T
 }
 
 func TestBuildAgentPromptContent_NoPRContextIsByteIdentical(t *testing.T) {
-	without, err := buildAgentPromptContent("", nil, "", nil, nil, nil, nil, nil)
+	without, err := buildAgentPromptContent("", nil, "", nil, nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1218,7 +1218,7 @@ func TestBuildAgentPromptContent_NoPRContextIsByteIdentical(t *testing.T) {
 }
 
 func TestAgentPromptAsksForAHeadline(t *testing.T) {
-	prompt, err := buildAgentPromptContent("main", nil, "", nil, nil, nil, nil, nil)
+	prompt, err := buildAgentPromptContent("main", nil, "", nil, nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

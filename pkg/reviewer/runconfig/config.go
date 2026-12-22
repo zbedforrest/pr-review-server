@@ -146,6 +146,9 @@ type Policy struct {
 	MaxFirstPassSamples int
 	// DefaultProfile applies when a caller names no profile; "" means full.
 	DefaultProfile string
+	// LiteFirstPass is the first pass the deployment runs beside the lite
+	// ensemble, nil when that switch is off. A request cannot set it.
+	LiteFirstPass *FirstPass
 }
 
 // Snapshot is the safe, durable configuration metadata attached to a run.
@@ -179,6 +182,13 @@ func Resolve(requested Overrides, defaults Effective, policy Policy) (Snapshot, 
 	effective, err := Expand(profile, defaults)
 	if err != nil {
 		return Snapshot{}, err
+	}
+	if profile == ProfileLite && policy.LiteFirstPass != nil && effective.Ensemble != nil {
+		firstPass := *policy.LiteFirstPass
+		firstPass.Enabled = true
+		firstPass.Provider = strings.ToLower(strings.TrimSpace(firstPass.Provider))
+		firstPass.Model = strings.TrimSpace(firstPass.Model)
+		effective.Ensemble.FirstPass = &firstPass
 	}
 	if profile != ProfileFull {
 		// Lite profiles fix everything but the agent knobs; a first-pass or

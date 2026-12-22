@@ -131,6 +131,9 @@ func (l *fakeLedger) UpsertPublishedFinding(pf *db.PublishedFinding) error {
 		if cp.ExternalCommentID == 0 {
 			cp.ExternalCommentID = prev.ExternalCommentID
 		}
+		if cp.Provenance == "" {
+			cp.Provenance = prev.Provenance
+		}
 		if terminalState(prev.State) {
 			cp.State = prev.State
 		}

@@ -666,6 +666,55 @@ func TestLoadReviewSpansAndTranscripts(t *testing.T) {
 	}
 }
 
+func TestLoadLiteStackSwitches(t *testing.T) {
+	t.Setenv("LITE_FIRST_PASS", "")
+	t.Setenv("LITE_FIRST_PASS_SAMPLES", "")
+	t.Setenv("PUBLISH_SUPPORT_BAR", "")
+	cfg := Load()
+	if cfg.LiteFirstPass || cfg.LiteFirstPassSamples != 2 || cfg.PublishSupportBar {
+		t.Fatalf("unexpected defaults: lite_fp=%v samples=%d support_bar=%v",
+			cfg.LiteFirstPass, cfg.LiteFirstPassSamples, cfg.PublishSupportBar)
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"", false},
+		{"off", false},
+		{"OFF", false},
+		{"on", true},
+		{" ON ", true},
+		{"true", false},
+		{"invalid", false},
+	} {
+		t.Setenv("LITE_FIRST_PASS", tc.raw)
+		t.Setenv("PUBLISH_SUPPORT_BAR", tc.raw)
+		got := Load()
+		if got.LiteFirstPass != tc.want || got.PublishSupportBar != tc.want {
+			t.Errorf("raw=%q: LiteFirstPass=%v PublishSupportBar=%v want %v",
+				tc.raw, got.LiteFirstPass, got.PublishSupportBar, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{"", 2},
+		{"1", 1},
+		{"4", 4},
+		{"0", 2},
+		{"-1", 2},
+		{"abc", 2},
+	} {
+		t.Setenv("LITE_FIRST_PASS_SAMPLES", tc.raw)
+		if got := Load().LiteFirstPassSamples; got != tc.want {
+			t.Errorf("LITE_FIRST_PASS_SAMPLES=%q: got %d want %d", tc.raw, got, tc.want)
+		}
+	}
+}
+
 func TestLoad_GitHubAppPrivateKeyFromEnv(t *testing.T) {
 	t.Setenv("GITHUB_APP_ID", "1")
 	t.Setenv("GITHUB_APP_PRIVATE_KEY_PATH", "")
@@ -749,6 +798,30 @@ func TestListenAddrDefaultsPerMode(t *testing.T) {
 			t.Setenv("SERVER_PORT", "8080")
 			if got := Load().ListenAddr(); got != tc.want {
 				t.Fatalf("ListenAddr() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAgentShellIsOffOutsideDevMode(t *testing.T) {
+	cases := []struct {
+		name, shell, devMode, clientID string
+		want                           bool
+	}{
+		{"unset is off", "", "true", "client", false},
+		{"on in dev mode", "on", "true", "client", true},
+		{"on with no OAuth is dev mode", "on", "", "", true},
+		{"on in production is refused", "on", "", "client", false},
+		{"true is not on", "true", "true", "client", false},
+		{"off", "off", "true", "client", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AGENT_SHELL", tc.shell)
+			t.Setenv("DEV_MODE", tc.devMode)
+			t.Setenv("GITHUB_APP_CLIENT_ID", tc.clientID)
+			if got := Load().AgentShell; got != tc.want {
+				t.Fatalf("AgentShell = %t, want %t", got, tc.want)
 			}
 		})
 	}

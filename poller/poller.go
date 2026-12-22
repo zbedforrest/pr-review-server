@@ -679,6 +679,16 @@ func (p *Poller) basePinFor(ctx context.Context, job ReviewJob, merged bool) (*s
 	return &service.BasePin{MergeCommitSHA: base.MergeCommitSHA, BaseSHA: base.BaseSHA, Commits: base.Commits}, nil
 }
 
+func agentStageEntryLog(number int, effective runconfig.Effective, liteFirstPass bool, comments int) string {
+	switch {
+	case effective.FirstPass.Enabled:
+		return fmt.Sprintf("[REVIEWER] PR %d: first pass done (comments=%d), entering agent stage", number, comments)
+	case liteFirstPass && effective.Ensemble != nil && effective.Ensemble.Runs > 1:
+		return fmt.Sprintf("[REVIEWER] PR %d: %s profile, entering agent stage with the Lite first pass beside it", number, effective.Profile)
+	}
+	return fmt.Sprintf("[REVIEWER] PR %d: %s profile, entering agent stage without a first pass", number, effective.Profile)
+}
+
 // runAgentStage runs the configured agent pass on a first-pass ReviewResult:
 // flips the PR status to agent_reviewing, spawns the agent against a clone of
 // the PR head, reconciles the agent's findings with the first-pass ones, and
@@ -693,12 +703,7 @@ func (p *Poller) runAgentStage(ctx context.Context, execution *reviewExecution, 
 		return nil, fmt.Errorf("agent review: concurrency slot was not reserved before execution budget started")
 	}
 
-	if execution.Job.Config.Effective.FirstPass.Enabled {
-		log.Printf("[REVIEWER] PR %d: first pass done (comments=%d), entering agent stage", pr.Number, len(result.Comments))
-	} else {
-		log.Printf("[REVIEWER] PR %d: %s profile, entering agent stage without a first pass",
-			pr.Number, execution.Job.Config.Effective.Profile)
-	}
+	log.Print(agentStageEntryLog(pr.Number, execution.Job.Config.Effective, p.liteFirstPassEnabled(), len(result.Comments)))
 	projected, setErr := p.db.SetPRAgentReviewingForReviewRun(pr.Owner, pr.Repo, pr.Number, execution.Job.RunID)
 	if setErr != nil {
 		log.Printf("[REVIEWER] WARNING: could not set agent_reviewing status for PR %d: %v", pr.Number, setErr)

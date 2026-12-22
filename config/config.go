@@ -278,6 +278,12 @@ type Config struct {
 	// default; PUBLISH_RENDER_HYGIENE is read by the publisher itself.
 	PublishNoLibraryClaimHold   bool
 	PublishNoRegressionEvidence bool
+	PublishSupportBar           bool
+	LiteFirstPass               bool
+	LiteFirstPassSamples        int
+	LiteFirstPassModel          string // empty = FirstPassModel
+	// AgentShell gives review agents the Bash tool again. Dev mode only.
+	AgentShell bool
 	// AutoReviewSyncDebounceSec of 0 admits every push at once.
 	AutoReviewSyncDebounceSec   int
 	AutoReviewSkipUnchangedDiff bool
@@ -488,7 +494,7 @@ func Load() *Config {
 	maxWallClockDefault := max(positiveOrDefault(agentWallClockSec, defaultAgentWallClockSec), runconfig.LargestSizeWallClockSeconds())
 	reviewMaxTurns, reviewMaxTurnsConfigured := getPositiveEnvInt("REVIEW_MAX_TURNS")
 
-	return &Config{
+	cfg := &Config{
 		// Legacy single-user mode
 		GitHubToken:    os.Getenv("GITHUB_TOKEN"),
 		GitHubUsername: os.Getenv("GITHUB_USERNAME"),
@@ -643,7 +649,37 @@ func Load() *Config {
 		AutoReviewNoDailyRoundCap:   !getEnvBoolOrDefault("AUTO_REVIEW_DAILY_ROUND_CAP", true),
 		ReviewSpans:                 reviewSpansEnabled(os.Getenv("REVIEW_SPANS")),
 		ReviewTranscripts:           reviewTranscriptPolicy(os.Getenv("REVIEW_TRANSCRIPTS")),
+		LiteFirstPass:               onOffSwitch("LITE_FIRST_PASS", os.Getenv("LITE_FIRST_PASS")),
+		LiteFirstPassSamples:        getPositiveEnvIntOrDefault("LITE_FIRST_PASS_SAMPLES", 2),
+		LiteFirstPassModel:          strings.TrimSpace(os.Getenv("LITE_FIRST_PASS_MODEL")),
+		PublishSupportBar:           onOffSwitch("PUBLISH_SUPPORT_BAR", os.Getenv("PUBLISH_SUPPORT_BAR")),
 	}
+	cfg.AgentShell = agentShellSwitch(os.Getenv("AGENT_SHELL"), cfg.IsDevMode())
+	return cfg
+}
+
+// agentShellSwitch reads AGENT_SHELL. A shell lets a prompt-injected review
+// agent reach the network, so it stays off outside dev mode.
+func agentShellSwitch(raw string, devMode bool) bool {
+	if !onOffSwitch("AGENT_SHELL", raw) {
+		return false
+	}
+	if !devMode {
+		log.Printf("[CONFIG] AGENT_SHELL=on is honoured only in dev mode; review agents get no shell")
+		return false
+	}
+	return true
+}
+
+func onOffSwitch(name, raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "on":
+		return true
+	case "", "off":
+	default:
+		log.Printf("[CONFIG] %s=%q is not off or on; it is off", name, raw)
+	}
+	return false
 }
 
 // MaxUserReviewDailyCap is the most runs the admission count can read, the

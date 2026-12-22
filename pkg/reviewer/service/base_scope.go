@@ -228,7 +228,8 @@ func scopePathspec(scope *payload.ReviewScope) []string {
 }
 
 // scopeNote tells the reviewer which changed paths it is not shown and why.
-func scopeNote(scope *payload.ReviewScope, baseBranch string) string {
+// rc is set for an agent without a shell, which is not told about git.
+func scopeNote(scope *payload.ReviewScope, baseBranch string, rc *reviewContext) string {
 	if scope == nil || len(scope.InheritedPaths) == 0 {
 		return ""
 	}
@@ -239,7 +240,13 @@ func scopeNote(scope *payload.ReviewScope, baseBranch string) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n## Changes inherited from %s\n\n", baseBranchLabel(baseBranch))
-	fmt.Fprintf(&b, "%d changed path(s) are out of scope because their content at HEAD is identical to the base branch's current content, so merging the PR changes nothing in them (typically a sync commit without merge ancestry picked them up). They are left out of any diff shown here, but `git diff %s...HEAD` run directly still lists them; the change under review is that diff minus these paths. Do not review these paths and do not cite them as regressions or behavior changes of this PR:\n", len(scope.InheritedPaths), baseBranchLabel(baseBranch))
+	fmt.Fprintf(&b, "%d changed path(s) are out of scope because their content at HEAD is identical to the base branch's current content, so merging the PR changes nothing in them (typically a sync commit without merge ancestry picked them up). They are left out of any diff shown here", len(scope.InheritedPaths))
+	if rc != nil {
+		b.WriteString(" and of the diff file.")
+	} else {
+		fmt.Fprintf(&b, ", but `git diff %s...HEAD` run directly still lists them; the change under review is that diff minus these paths.", baseBranchLabel(baseBranch))
+	}
+	b.WriteString(" Do not review these paths and do not cite them as regressions or behavior changes of this PR:\n")
 	for _, p := range shown {
 		fmt.Fprintf(&b, "- `%s`\n", p)
 	}

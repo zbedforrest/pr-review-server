@@ -248,6 +248,7 @@ type PublishedFinding struct {
 	SettledCommentID int64
 	RunID            string
 	LineageID        string
+	Provenance       string
 }
 
 // SettledPoint is a point a PR author settled: an intentional or won't-fix
