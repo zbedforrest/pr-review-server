@@ -38,14 +38,15 @@ func runCLIVersion(ctx context.Context, command string) (string, error) {
 	return string(out), err
 }
 
-// CheckAgentCLIVersions returns an error naming every agent CLI that is
-// missing or whose version is not the verified one. It asks the same
-// commands the review stages spawn.
-func CheckAgentCLIVersions(ctx context.Context) error {
-	return checkAgentCLIVersions(ctx, runCLIVersion)
+// CheckAgentCLIVersions returns an error naming every agent CLI whose
+// version is not the verified one. It asks the same commands the review
+// stages spawn. A missing CLI is an error only when requireInstalled is set:
+// a deployment with agent reviews off may ship without one.
+func CheckAgentCLIVersions(ctx context.Context, requireInstalled bool) error {
+	return checkAgentCLIVersions(ctx, runCLIVersion, requireInstalled)
 }
 
-func checkAgentCLIVersions(ctx context.Context, run cliVersionRunner) error {
+func checkAgentCLIVersions(ctx context.Context, run cliVersionRunner, requireInstalled bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	clis := []struct{ command, verified string }{
@@ -58,6 +59,9 @@ func checkAgentCLIVersions(ctx context.Context, run cliVersionRunner) error {
 	var problems []error
 	for _, cli := range clis {
 		out, err := run(ctx, cli.command)
+		if errors.Is(err, exec.ErrNotFound) && !requireInstalled {
+			continue
+		}
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s --version: %w", cli.command, err))
 			continue

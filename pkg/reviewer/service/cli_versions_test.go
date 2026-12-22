@@ -28,11 +28,17 @@ func TestAgentCLIVersionCheck(t *testing.T) {
 		"claude": VerifiedClaudeCodeVersion + " (Claude Code)\n",
 		"codex":  "codex-cli " + VerifiedCodexVersion + "\n",
 	}
-	if err := checkAgentCLIVersions(context.Background(), fakeCLIVersions(verified)); err != nil {
+	if err := checkAgentCLIVersions(context.Background(), fakeCLIVersions(verified), true); err != nil {
 		t.Fatalf("verified versions rejected: %v", err)
 	}
-	if err := checkAgentCLIVersions(context.Background(), fakeCLIVersions(map[string]string{"claude": verified["claude"]})); err == nil {
-		t.Fatal("a missing CLI was accepted")
+	if err := checkAgentCLIVersions(context.Background(), fakeCLIVersions(map[string]string{"claude": verified["claude"]}), true); err == nil {
+		t.Fatal("a missing CLI was accepted with agent reviews on")
+	}
+	if err := checkAgentCLIVersions(context.Background(), fakeCLIVersions(map[string]string{"claude": verified["claude"]}), false); err != nil {
+		t.Fatalf("a missing CLI was refused with agent reviews off: %v", err)
+	}
+	if err := checkAgentCLIVersions(context.Background(), fakeCLIVersions(map[string]string{"claude": verified["claude"], "codex": "codex-cli 0.155.0\n"}), false); err == nil {
+		t.Fatal("an unverified installed CLI was accepted with agent reviews off")
 	}
 	for name, versions := range map[string]map[string]string{
 		"older codex":  {"claude": verified["claude"], "codex": "codex-cli 0.155.0\n"},
@@ -41,7 +47,7 @@ func TestAgentCLIVersionCheck(t *testing.T) {
 		"failing":      {"claude": "boom", "codex": verified["codex"]},
 		"prerelease":   {"claude": verified["claude"], "codex": "codex-cli " + VerifiedCodexVersion + "-rc.1\n"},
 	} {
-		if err := checkAgentCLIVersions(context.Background(), fakeCLIVersions(versions)); err == nil {
+		if err := checkAgentCLIVersions(context.Background(), fakeCLIVersions(versions), true); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
