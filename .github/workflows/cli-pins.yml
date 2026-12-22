@@ -1,0 +1,56 @@
+name: CLI pins
+
+on:
+  schedule:
+    - cron: "0 15 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Compare pinned agent CLIs with npm
+        id: pins
+        run: |
+          set +e
+          deploy/check-cli-pins.sh > pins.txt
+          code=$?
+          cat pins.txt
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          [ "$code" -le 1 ]
+      - name: Open or update the tracking issue
+        if: steps.pins.outputs.code == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Pinned agent CLIs are behind"
+          {
+            echo "The Dockerfile pins are older than the latest npm releases."
+            echo
+            echo '```'
+            cat pins.txt
+            echo '```'
+            echo
+            echo "Bump the ARG in the Dockerfile, rebuild, and run the review benchmark before shipping. Every agent review runs on these CLIs."
+          } > body.md
+          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --body-file body.md
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file body.md
+          fi
+      - name: Close the tracking issue once the pins are current
+        if: steps.pins.outputs.code == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Pinned agent CLIs are behind"
+          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue close "$number" --repo "$GITHUB_REPOSITORY" --comment "Both pins match the latest npm releases."
+          fi
