@@ -23,6 +23,8 @@ var failureCauses = []struct{ match, label string }{
 	{"status 406", diffTooLarge},
 	{"could not read Username", "git credentials were missing for a fetch"},
 	{"context deadline exceeded", "the review ran out of time"},
+	{"Key limit exceeded", "the provider API key reached its spend limit"},
+	{"Insufficient credits", "the provider account is out of credits"},
 }
 
 // diffTooLarge fails the same way on every push, so it alerts once per PR
@@ -165,6 +167,7 @@ const (
 type finderSample struct {
 	at      time.Time
 	success bool
+	cause   finderCause
 }
 
 type finderHealthTracker struct {
@@ -176,6 +179,9 @@ type finderHealthTracker struct {
 	now        func() time.Time
 	samples    []finderSample
 	lastAlert  time.Time
+	top        finderCause
+	topCount   int
+	failed     int
 }
 
 const finderAlertRetryAfter = time.Minute
@@ -217,7 +223,7 @@ func (t *finderHealthTracker) record(runs []EnsembleRun) (alert bool, okCount, t
 			if r.ErrorClass == ensembleErrorClassCheckout {
 				continue
 			}
-			t.samples = append(t.samples, finderSample{at: now, success: false})
+			t.samples = append(t.samples, finderSample{at: now, success: false, cause: finderFailureCause(r.Status, r.Error)})
 			added++
 		}
 	}
@@ -249,7 +255,34 @@ func (t *finderHealthTracker) record(runs []EnsembleRun) (alert bool, okCount, t
 		return false, okCount, total, rate, now
 	}
 	t.lastAlert = now
+	t.tallyFailures()
 	return true, okCount, total, rate, now
+}
+
+// tallyFailures finds the most common cause among the window's failures,
+// by kind, keeping the newest label. The caller holds t.mu.
+func (t *finderHealthTracker) tallyFailures() {
+	counts := map[string]int{}
+	t.top, t.topCount, t.failed = finderCause{}, 0, 0
+	for _, s := range t.samples {
+		if s.success {
+			continue
+		}
+		t.failed++
+		counts[s.cause.kind]++
+	}
+	for _, s := range t.samples {
+		if !s.success && counts[s.cause.kind] >= t.topCount {
+			t.top, t.topCount = s.cause, counts[s.cause.kind]
+		}
+	}
+}
+
+// topFailure is the tally taken with the last alert decision.
+func (t *finderHealthTracker) topFailure() (top finderCause, topCount, failed int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.top, t.topCount, t.failed
 }
 
 // deferRetry lets a failed alert post be retried after finderAlertRetryAfter instead of the full cooldown.
@@ -293,13 +326,8 @@ func (p *Poller) recordEnsembleFinderOutcomes(runs []EnsembleRun, model string) 
 	if !fire {
 		return
 	}
-	text := fmt.Sprintf(
-		":rotating_light: PRism ensemble finder success rate dropped to %.0f%% (%d/%d in the last %s, floor %.0f%%)",
-		rate*100, okCount, total, tracker.window, tracker.floor*100,
-	)
-	if model != "" {
-		text += "\n*Model:* " + model
-	}
+	top, topCount, failed := tracker.topFailure()
+	text := finderAlertText(okCount, total, rate, tracker.floor, tracker.window, top, topCount, failed, model)
 	if p.alerts == nil {
 		log.Printf("[ALERT] %s", text)
 		return
