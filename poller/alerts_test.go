@@ -522,7 +522,7 @@ func TestFinderHealthTrackerWindowFloorCooldownAndCancelled(t *testing.T) {
 	}, "deepseek/test")
 	require.Eventually(t, func() bool { return len(rec.posts()) == 1 }, 2*time.Second, 10*time.Millisecond)
 	posts := rec.posts()
-	assert.Contains(t, posts[0], "43% (3/7")
+	assert.Contains(t, posts[0], "43%: 3 of 7")
 	assert.Contains(t, posts[0], "deepseek/test")
 
 	now = now.Add(10 * time.Minute)
@@ -553,7 +553,7 @@ func TestFinderHealthTrackerIgnoresCheckoutFailures(t *testing.T) {
 
 	p.recordEnsembleFinderOutcomes([]EnsembleRun{cloneFailed, {Status: "failed"}, {Status: "valid"}, {Status: "failed"}}, "deepseek/test")
 	require.Eventually(t, func() bool { return len(rec.posts()) == 1 }, 2*time.Second, 10*time.Millisecond)
-	assert.Contains(t, rec.posts()[0], "33% (1/3")
+	assert.Contains(t, rec.posts()[0], "33%: 1 of 3")
 }
 
 func TestRunEnsembleStageCheckoutFailureIsNotAFinderFailure(t *testing.T) {
@@ -660,7 +660,7 @@ func TestEnsembleFinderBudgetTimeoutCountsAsFailureAndAlerts(t *testing.T) {
 		assert.Equal(t, "failed", r.Status)
 	}
 	require.Eventually(t, func() bool { return len(rec.posts()) == 1 }, 2*time.Second, 10*time.Millisecond)
-	assert.Contains(t, rec.posts()[0], "0% (0/5")
+	assert.Contains(t, rec.posts()[0], "0%: 0 of 5")
 }
 
 func TestEnsembleFinderAlertDoesNotBlockReviewFallback(t *testing.T) {
