@@ -33,7 +33,10 @@ var finderFailureCauses = []struct {
 	{"rate limit", finderCause{"rate_limit", "the provider is rate limiting requests", ""}},
 	{"wall-clock", finderCause{"timeout", "finders ran out of time", ""}},
 	{"context deadline exceeded", finderCause{"timeout", "finders ran out of time", ""}},
-	{"max turns", finderCause{"turns", "finders ran out of turns", ""}},
+	{"max-turns", finderCause{"turns", "finders ran out of turns", ""}},
+	{"max_turns", finderCause{"turns", "finders ran out of turns", ""}},
+	{"spend limit", finderCause{"key_limit", "the provider account reached its spend limit", "raise the spend limit with the provider"}},
+	{"usage limit", finderCause{"key_limit", "the provider account reached its usage limit", "raise the usage limit with the provider"}},
 }
 
 // finderFailureCause labels a failed finder run from its status and error
@@ -101,6 +104,8 @@ func humanWindow(d time.Duration) string {
 	switch {
 	case d == time.Hour:
 		return "hour"
+	case d == time.Minute:
+		return "minute"
 	case d%time.Hour == 0:
 		return fmt.Sprintf("%d hours", d/time.Hour)
 	case d%time.Minute == 0:

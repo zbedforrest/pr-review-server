@@ -28,6 +28,10 @@ func TestFinderFailureCauseNamesTheKeyLimitWithoutTheLink(t *testing.T) {
 	assert.Equal(t, "finders ran out of time", timedOut.label)
 	assert.Equal(t, "finder output could not be parsed", finderFailureCause("parse_fallback", "").label)
 	assert.Equal(t, "the finder failed without an error message", finderFailureCause("failed", "").label)
+	assert.Equal(t, "turns", finderFailureCause("failed", "agent: exceeded max-turns (120)").kind)
+	assert.Equal(t, "key_limit", finderFailureCause("failed", "API Error: spend limit exceeded").kind)
+	assert.Equal(t, "key_limit", finderFailureCause("failed", "API Error: 400 You have reached your specified API usage limits").kind)
+	assert.Equal(t, "minute", humanWindow(time.Minute))
 }
 
 func TestFinderAlertCountsOneCauseAcrossChangingAmounts(t *testing.T) {
